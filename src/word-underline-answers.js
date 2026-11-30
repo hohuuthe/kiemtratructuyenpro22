@@ -44,7 +44,7 @@ export function wordMarkerCoverage(scan, from, to, marker = 'underline') {
 
 export function extractWordMarkedChoices(raw, marker = 'underline') {
   const scan = scanWordImportMarks(raw);
-  const matches = [...scan.text.matchAll(/(^|\t| {2,}|\n)([A-D])\s*[.):：]/gi)];
+  const matches = [...scan.text.matchAll(/(^|\t|\s{2,}|\n)([A-D])\s*[.):：]/gi)];
   const spans = matches.map((m,idx) => {
     const begin = m.index + m[0].length;
     const end = matches[idx+1]?.index ?? scan.text.length;
@@ -65,7 +65,7 @@ export function parseWordMarkedOptionLines(lines, startIndex, type, marker = 'un
   let active='',stemImage='',i=startIndex;
   for (;i<lines.length;i++) {
     const line=lines[i]||{}, raw=String(line.text??''), flat=stripWordImportMarks(raw).trim();
-    if (/^Câu\s*\d+[:.]?/i.test(flat)||/^Đáp án\s*[:.]?/i.test(flat))break;
+    if (/^Câu\s*\d+[:.：]?/i.test(flat)||/^Đáp án\s*[:.：]?/i.test(flat))break;
     const parsed=extractWordMarkedChoices(raw,marker);
     for(const msg of parsed.errors)issues.push('Dòng '+(i+1)+': '+msg);
     if(parsed.spans.length) {

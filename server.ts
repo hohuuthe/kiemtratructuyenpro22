@@ -6,7 +6,7 @@ import {isExamOwner,redactExamForPublic,examAccessChallenge,isProtectedExamForUs
 import {listDocumentLinks,listDocumentLinksPage,parseDocumentLinkPage,listDocumentStudentClasses,createDocumentLink,updateDocumentLink,deleteDocumentLink,DocumentLinkServiceError} from './src/document-links-service.js';
 import { accountSessionMaterial, legacyAccountSessionMaterialV1, isAccountEnabled, isUnexpiredAccountToken } from './src/security-session';
 import { getAccountAccessStatus, normalizeVietnamExpiryForStorage } from './src/account-expiry';
-import { resolveTenantRoutingFromRequest } from './src/tenant-host-map';
+import { resolveTenantFromHostname, resolveTenantRoutingFromRequest } from './src/tenant-host-map';
 import crypto from 'crypto';
 import express from "express";
 import rateLimit from "express-rate-limit";
@@ -180,16 +180,35 @@ async function startServer() {
 
   // Trusted URL-path tenant routing. Never derive a database from request headers.
   app.use((req, res, next) => {
+    const host = req.hostname || 'localhost';
+    const isViteDevAsset =
+      process.env.NODE_ENV !== 'production' &&
+      !req.originalUrl.includes('/api/') &&
+      (req.path.startsWith('/@vite/') ||
+        req.path.startsWith('/@fs/') ||
+        req.path.startsWith('/@id/') ||
+        req.path === '/@react-refresh' ||
+        req.path === '/__vite_ping' ||
+        req.path.startsWith('/node_modules/'));
     let route;
     try {
-      const host = req.hostname || 'localhost';
-      route = resolveTenantRoutingFromRequest({url: 'https://' + host + req.originalUrl},process.env);
+      if (isViteDevAsset) {
+        const hostTenant = resolveTenantFromHostname(host, process.env);
+        route = { slug: hostTenant, source: hostTenant === 'default' ? 'default' : 'hostname', prefix: '' };
+      } else {
+        route = resolveTenantRoutingFromRequest({url: 'https://' + host + req.originalUrl},process.env);
+      }
     } catch {
       return res.status(421).json({error:'Tên miền hoặc slug chưa hợp lệ'});
     }
     const slug = route.slug;
     const {url: databaseUrl} = getTenantDatabaseConfig(slug,{exactOnly:route.source==='path'});
-    if (!databaseUrl || !/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
+    const apiPathWithoutPrefix =
+      route.source === 'path' && req.path.startsWith(route.prefix + '/')
+        ? req.path.slice(route.prefix.length)
+        : req.path;
+    const isConfigEndpoint = apiPathWithoutPrefix === '/api/config';
+    if (!isConfigEndpoint && (!databaseUrl || !/^postgres(?:ql)?:\/\//i.test(databaseUrl))) {
       if (req.originalUrl.includes('/api/')) return res.status(503).json({
         error:'Không thể kết nối tới Cơ sở dữ liệu, xin vui lòng liên hệ với quản trị hệ thống.',
         db_not_configured:true
@@ -4759,9 +4778,12 @@ CLOUDFLARE_R2_PUBLIC_URL: "${r2PublicUrl}"
 
   // General routes
   app.get("/api/config", (req, res) => {
+    const store = tenantStorage.getStore();
+    const tenantDbUrl = store?.databaseUrl || '';
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
     res.json({
       isGeminiConfigured: isConfigured("GEMINI_API_KEY"),
-      isNeonConfigured: isConfigured("NEON_DATABASE_URL") || !!process.env.NEON_DATABASE_URL || !!process.env.DATABASE_URL,
+      isNeonConfigured: /^postgres(?:ql)?:\/\//i.test(tenantDbUrl) || isConfigured("NEON_DATABASE_URL") || !!process.env.NEON_DATABASE_URL || !!process.env.DATABASE_URL,
       isR2Configured: isConfigured("CLOUDFLARE_R2_ACCESS_KEY_ID") && isConfigured("CLOUDFLARE_R2_BUCKET_NAME")
     });
   });

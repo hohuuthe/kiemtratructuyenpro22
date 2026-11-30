@@ -5,6 +5,32 @@
  * Add custom default hostname as {"app.example.vn":"default"}.
  * testpro.id.vn is an explicitly approved built-in hostname for the default tenant.
  */
+function extractConfiguredAppHosts(env: any): Set<string> {
+  const allowed = new Set<string>();
+  const rawAppUrl =
+    env && Object.prototype.hasOwnProperty.call(env, 'APP_URL')
+      ? env.APP_URL
+      : typeof process !== 'undefined'
+        ? process.env?.APP_URL
+        : undefined;
+  if (!rawAppUrl) return allowed;
+  try {
+    const parsed = new URL(String(rawAppUrl).trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return allowed;
+    const appHost = parsed.hostname.trim().toLowerCase().replace(/\.$/, '');
+    if (!appHost || /[^a-z0-9.\-]/.test(appHost)) return allowed;
+    allowed.add(appHost);
+    // AI Studio pairs ais-dev-<id>.<region>.run.app with ais-pre-<id>.<region>.run.app.
+    // Match only that exact paired preview host; never allow arbitrary *.run.app domains.
+    if (/^ais-dev-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/.test(appHost)) {
+      allowed.add('ais-pre-' + appHost.slice('ais-dev-'.length));
+    }
+  } catch {
+    return allowed;
+  }
+  return allowed;
+}
+
 export function resolveTenantFromHostname(hostname: string, env: any): string {
   const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '').replace(/:\d+$/, '');
   if (!host || /[^a-z0-9.\-]/.test(host)) throw new Error('Invalid hostname');
@@ -29,8 +55,15 @@ export function resolveTenantFromHostname(hostname: string, env: any): string {
     return slug === 'root' ? 'default' : slug;
   }
 
-  // Standard platform or local origin is the default tenant; custom domains must be mapped.
-  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.pages.dev')) return 'default';
+  // Standard platform, configured preview APP_URL, or local origin is the default tenant; custom domains must be mapped.
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.pages.dev') ||
+    extractConfiguredAppHosts(env).has(host)
+  ) {
+    return 'default';
+  }
   throw new Error('Hostname is not registered in TENANT_HOST_MAP');
 }
 
@@ -47,7 +80,7 @@ export type TenantSelection = {
 };
 
 const PUBLIC_ROOT_SEGMENTS = new Set([
-  'api', 'assets', 'static', 'src', 'fonts', 'images', 'img', 'css', 'js',
+  'api', 'assets', 'components', 'static', 'src', 'fonts', 'images', 'img', 'css', 'js',
   'favicon.ico', 'favicon.png', 'robots.txt', 'manifest.json', 'sw.js',
   'index.html', 'pwa-192x192.png', 'pwa-512x512.png', 'sitemap.xml',
   '_routes.json', '_headers', '_redirects'

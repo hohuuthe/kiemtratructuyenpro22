@@ -555,21 +555,27 @@ window.ensureExcelJSReady = ensureExcelJSReady;
             
             async function fetchConfig() {
                 try {
-                    const res = await fetch(`/api/config?t=${Date.now()}`);
+                    const res = await fetch(`/api/config?t=${Date.now()}`, {
+                        cache: 'no-store',
+                        headers: { 'Accept': 'application/json' }
+                    });
                     if (!res.ok) {
-                        console.error(`[fetchConfig]: HTTP Error ${res.status}`);
+                        console.warn(`[fetchConfig]: HTTP ${res.status}`);
                         return null;
                     }
-                    let config;
-const contentTypeConfig = res.headers.get("content-type");
-if (contentTypeConfig && contentTypeConfig.includes("application/json")) {
-    config = await res.json();
-} else {
-    throw new Error("Server returned non-JSON response. Status: " + res.status);
-}
-                    return config;
+                    const contentTypeConfig = (res.headers.get("content-type") || "").toLowerCase();
+                    if (!contentTypeConfig.includes("application/json")) {
+                        const rawText = await res.text();
+                        try {
+                            const parsed = JSON.parse(rawText);
+                            if (parsed && typeof parsed === 'object') return parsed;
+                        } catch {}
+                        console.warn(`[fetchConfig]: Non-JSON response (status ${res.status})`);
+                        return null;
+                    }
+                    return await res.json();
                 } catch (e) {
-                    console.error("[fetchConfig]: Exception", e);
+                    console.warn("[fetchConfig]: Không thể tải cấu hình server:", e?.message || e);
                     return null;
                 }
             }
@@ -13506,7 +13512,7 @@ D. Phát biểu SAI</pre>
                 const sourceSha256 = Array.from(new Uint8Array(digest)).map(x=>x.toString(16).padStart(2,'0')).join('');
                 const documentReport = await inspectScientificDocx(arrayBuffer);
                 // Underline mode must use source WordprocessingML, preserving formatting provenance.
-                const useOriginalXml = answerFormat === 'underline' || answerFormat === 'bold' || documentReport.formulas.length>0 || documentReport.issues.length>0;
+                const useOriginalXml = answerFormat === 'underline' || answerFormat === 'bold' || documentReport.formulas.length>0 || documentReport.issues.length>0 || documentReport.imageCount>0 || documentReport.lines.length>0;
                 wordImportVerification = null;
                 wordImportFileMeta = {fileName:file.name,sourceSha256,report:documentReport};
 
@@ -13663,7 +13669,7 @@ D. Phát biểu SAI</pre>
                 }
                 const verification=verifyImportedWordQuestions(parsedQuestions,documentReport);
                 const headings=lines.filter(line=>
-                    /^Câu\s*\d+[:.]?/i.test(String(line.text||'').replace(/\[\[\/?(?:U|B)\]\]/g,'').trim())
+                    /^Câu\s*\d+[:.：]?/i.test(String(line.text||'').replace(/\[\[\/?(?:U|B)\]\]/g,'').trim())
                 ).length;
                 const mappedImages=parsedQuestions.reduce((total,q)=>{
                     const choices=q.options && typeof q.options==='object' ? q.options : {};
@@ -14277,10 +14283,10 @@ D. Phát biểu SAI</pre>
                 let structuralText = text.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
                 
                 // Regex linh hoạt hơn: cho phép khoảng trắng, dấu chấm/hai chấm
-                const questionMatch = structuralText.match(/^Câu\s*(\d+)[:.]?\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*(.*)/i);
+                const questionMatch = structuralText.match(/^Câu\s*(\d+)[:.：]?\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*(.*)/i);
                 
                 // Kiểm tra lỗi định dạng "Câu X" nhưng thiếu thông tin bổ trợ
-                const easyMatch = structuralText.match(/^Câu\s*(\d+)[:.]?\s*(.*)/i);
+                const easyMatch = structuralText.match(/^Câu\s*(\d+)[:.：]?\s*(.*)/i);
 
                 if (easyMatch && !questionMatch) {
                     errors.push({
@@ -14323,11 +14329,6 @@ D. Phát biểu SAI</pre>
                         i++;
                         continue;
                     }
-
-                    // Nếu nội dung trống nhưng dòng đó có ảnh, hoặc dòng tiếp theo chỉ có ảnh
-                    if (!content && qImage) {
-                        content = "(Câu hỏi hình ảnh)";
-                    }
                     
                     // Kiểm tra nếu dòng tiếp theo chỉ có ảnh và dòng hiện tại chưa có ảnh
                     if (!qImage && i + 1 < lines.length && !lines[i+1].text && lines[i+1].image) {
@@ -14340,7 +14341,7 @@ D. Phát biểu SAI</pre>
                         lesson,
                         level,
                         type,
-                        content: content || "(Câu hỏi hình ảnh)",
+                        content: content,
                         options: {},
                         answer: '',
                         image: qImage,
@@ -14354,12 +14355,24 @@ D. Phát biểu SAI</pre>
                     while (i < lines.length) {
                         const nextLineText = lines[i].text.trim();
                         let cleanNextLineText = nextLineText.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
-                        if (cleanNextLineText.match(/^[A-F][.):]/i) || cleanNextLineText.match(/^Đáp án\s*[:.]?/i) || cleanNextLineText.match(/^Câu\s*\d+[:.]?/i)) {
+                        const isChoiceHeading = (type === '4-1' || type === 'TF4') && cleanNextLineText.match(/^[A-D]\s*[.):：]/i);
+                        if (isChoiceHeading || cleanNextLineText.match(/^Đáp án\s*[:.：]?/i) || cleanNextLineText.match(/^Câu\s*\d+[:.：]?/i)) {
                             break;
                         }
                         if (nextLineText || lines[i].image) {
-                            if (nextLineText) question.content += '\n' + nextLineText;
-                            if (!question.image && lines[i].image) question.image = lines[i].image;
+                            if (nextLineText) question.content += (question.content ? '\n' : '') + nextLineText;
+                            if (lines[i].image) {
+                                if (question.image) {
+                                    errors.push({
+                                        type: 'ambiguous_image',
+                                        line: i + 1,
+                                        text: `Câu ${questionNumber}`,
+                                        message: 'Thân câu hỏi có nhiều hơn 1 hình ảnh.'
+                                    });
+                                } else {
+                                    question.image = lines[i].image;
+                                }
+                            }
                         }
                         i++;
                     }
@@ -14387,7 +14400,7 @@ D. Phát biểu SAI</pre>
                                 image:option.image || ''
                             };
                         }
-                        if (analysis.stemText) question.content += '\n' + analysis.stemText;
+                        if (analysis.stemText) question.content += (question.content ? '\n' : '') + analysis.stemText;
                         if (analysis.stemImage) {
                             if (question.image) errors.push({
                                 type:'ambiguous_image',line:startLine,text:'Câu '+questionNumber,
@@ -14408,59 +14421,75 @@ D. Phát biểu SAI</pre>
                             
                             // Lọc nhiễu trước khi check cấu trúc (Fix: Bold câu X)
                             let cleanStructuralLineText = lineText.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
-                            if (cleanStructuralLineText.match(/^Đáp án\s*[:.]?/i) || cleanStructuralLineText.match(/^Câu\s*\d+[:.]?/i)) {
+                            if (cleanStructuralLineText.match(/^Đáp án\s*[:.：]?/i) || cleanStructuralLineText.match(/^Câu\s*\d+[:.：]?/i)) {
                                 break;
                             }
                             
                             let cleanText = lineText.replace(/\[\[\/?(?:U|B)\]\]/g, '');
                             
-                            const optRegex = /(?:^\s*|\t|\s{2,})([A-D])\s*[\.\)\:]/gi;
+                            const optRegex = /(?:^\s*|\t|\s{2,})([A-D])\s*[\.\)\:：]/gi;
                             let matches = [...cleanText.matchAll(optRegex)];
                             
                             if (matches.length > 0) {
-                                let normalizedLineText = lineText.replace(/\[\[\/(?:U|B)\]\]\s*\[\[(?:U|B)\]\]/g, ''); 
-                                
-                                // Fix Góc khuất 3: Chấp nhận vô hạn thẻ kép ở đầu dòng
-                                const robustOptRegex = /(?:^\s*|\t|\s{2,}|(?:\[\[\/?(?:U|B)\]\]\s*)+)([A-D])(?:(?:\[\[\/?(?:U|B)\]\])?\s*)*(?:(?:\[\[\/?(?:U|B)\]\])?)[\.\)\:]/gi;
-                                
-                                let robustMatches = [...normalizedLineText.matchAll(robustOptRegex)];
-                                
-                                if (robustMatches.length > 0) {
-                                    for (let m = 0; m < robustMatches.length; m++) {
-                                        let optLetter = robustMatches[m][1].toUpperCase();
-                                        let startIndex = robustMatches[m].index + robustMatches[m][0].length;
-                                        let endIndex = (m + 1 < robustMatches.length) ? robustMatches[m + 1].index : normalizedLineText.length;
-                                        
-                                        let optText = normalizedLineText.substring(startIndex, endIndex).trim();
-                                        let fullMatchStr = robustMatches[m][0];
-                                        
-                                        // Phân tách Trọng số: Tiền tố vs Nội dung
-                                        let isPrefixMarked = fullMatchStr.includes(activeTag);
-                                        let isContentMarked = optText.includes(activeTag) || (isPrefixMarked && (optText.includes('[[/U]]') || optText.includes('[[/B]]')));
-                                        
-                                        if (!question.options[optLetter]) {
-                                            question.options[optLetter] = { text: '', image: '' };
-                                        }
-                                        
-                                        if (markedStatus[optLetter]) {
-                                            if (isPrefixMarked) markedStatus[optLetter].prefix = true;
-                                            if (isContentMarked) markedStatus[optLetter].content = true;
-                                        }
-                                        
-                                        question.options[optLetter].text += (question.options[optLetter].text ? '\n' : '') + optText;
-                                        currentOpt = optLetter;
+                                const beforeText = cleanText.substring(0, matches[0].index).trim();
+                                if (beforeText) {
+                                    if (currentOpt && question.options[currentOpt]) {
+                                        question.options[currentOpt].text += (question.options[currentOpt].text ? '\n' : '') + beforeText;
+                                    } else {
+                                        question.content += (question.content ? '\n' : '') + beforeText;
                                     }
-                                } else {
-                                    if (lineText) question.content += '\n' + lineText;
+                                }
+                                for (let m = 0; m < matches.length; m++) {
+                                    let optLetter = matches[m][1].toUpperCase();
+                                    let startIndex = matches[m].index + matches[m][0].length;
+                                    let endIndex = (m + 1 < matches.length) ? matches[m + 1].index : cleanText.length;
+                                    let optText = cleanText.substring(startIndex, endIndex).trim();
+
+                                    if (question.options[optLetter]) {
+                                        errors.push({
+                                            type: 'marked_source',
+                                            line: i + 1,
+                                            text: `Câu ${questionNumber}`,
+                                            message: `Phương án ${optLetter} bị lặp nhãn.`
+                                        });
+                                    } else {
+                                        question.options[optLetter] = { text: '', image: '' };
+                                    }
+
+                                    question.options[optLetter].text += (question.options[optLetter].text ? '\n' : '') + optText;
+                                    currentOpt = optLetter;
                                 }
                                 
-                                if (lines[i].image && typeof robustMatches !== 'undefined' && robustMatches.length > 0) {
-                                    let firstOptLetter = robustMatches[0][1].toUpperCase();
-                                    if (question.options[firstOptLetter] && !question.options[firstOptLetter].image) {
-                                        question.options[firstOptLetter].image = lines[i].image;
+                                if (lines[i].image && matches.length > 1) {
+                                    errors.push({
+                                        type: 'ambiguous_image',
+                                        line: i + 1,
+                                        text: `Câu ${questionNumber}`,
+                                        message: 'Ảnh nằm cùng dòng với nhiều phương án A-D. Vui lòng tách từng phương án có ảnh ra dòng riêng.'
+                                    });
+                                } else if (lines[i].image && matches.length === 1) {
+                                    let firstOptLetter = matches[0][1].toUpperCase();
+                                    if (question.options[firstOptLetter]) {
+                                        if (question.options[firstOptLetter].image) {
+                                            errors.push({
+                                                type: 'ambiguous_image',
+                                                line: i + 1,
+                                                text: `Câu ${questionNumber}`,
+                                                message: `Phương án ${firstOptLetter} có nhiều hơn 1 hình ảnh.`
+                                            });
+                                        } else {
+                                            question.options[firstOptLetter].image = lines[i].image;
+                                        }
                                     }
                                 } else if (lines[i].image && currentOpt) {
-                                    if (!question.options[currentOpt].image) {
+                                    if (question.options[currentOpt].image) {
+                                        errors.push({
+                                            type: 'ambiguous_image',
+                                            line: i + 1,
+                                            text: `Câu ${questionNumber}`,
+                                            message: `Phương án ${currentOpt} có nhiều hơn 1 hình ảnh.`
+                                        });
+                                    } else {
                                         question.options[currentOpt].image = lines[i].image;
                                     }
                                 }
@@ -14473,14 +14502,34 @@ D. Phát biểu SAI</pre>
                                     if (lineText) {
                                         question.options[currentOpt].text += (question.options[currentOpt].text ? '\n' : '') + lineText;
                                     }
-                                    if (!question.options[currentOpt].image && lines[i].image) {
-                                        question.options[currentOpt].image = lines[i].image;
+                                    if (lines[i].image) {
+                                        if (question.options[currentOpt].image) {
+                                            errors.push({
+                                                type: 'ambiguous_image',
+                                                line: i + 1,
+                                                text: `Câu ${questionNumber}`,
+                                                message: `Phương án ${currentOpt} có nhiều hơn 1 hình ảnh.`
+                                            });
+                                        } else {
+                                            question.options[currentOpt].image = lines[i].image;
+                                        }
                                     }
                                 }
                             } else {
                                 if (lineText || lines[i].image) {
-                                    if (lineText) question.content += '\n' + lineText;
-                                    if (!question.image && lines[i].image) question.image = lines[i].image;
+                                    if (lineText) question.content += (question.content ? '\n' : '') + lineText;
+                                    if (lines[i].image) {
+                                        if (question.image) {
+                                            errors.push({
+                                                type: 'ambiguous_image',
+                                                line: i + 1,
+                                                text: `Câu ${questionNumber}`,
+                                                message: 'Thân câu hỏi có nhiều hơn 1 hình ảnh.'
+                                            });
+                                        } else {
+                                            question.image = lines[i].image;
+                                        }
+                                    }
                                 }
                             }
                             i++;
@@ -14537,7 +14586,10 @@ D. Phát biểu SAI</pre>
                         }
                     }
 
-                    question.content = question.content.replace(/\[\[(?:U|B)\]\]/g, '').replace(/\[\[\/(?:U|B)\]\]/g, '');
+                    question.content = question.content.replace(/\[\[(?:U|B)\]\]/g, '').replace(/\[\[\/(?:U|B)\]\]/g, '').trim();
+                    if (!question.content) {
+                        question.content = "(Câu hỏi hình ảnh)";
+                    }
                     
                     let answerFound = false;
                     let explicitAnswerPresent = false;
@@ -14566,7 +14618,7 @@ D. Phát biểu SAI</pre>
                     
                     while (i < lines.length) {
                         let cleanAnsText = lines[i].text.trim().replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
-                        const answerMatch = cleanAnsText.match(/^Đáp án\s*[:.]?\s*(.*)/i);
+                        const answerMatch = cleanAnsText.match(/^Đáp án\s*[:.：]?\s*(.*)/i);
                         if (answerMatch) {
                             answerFound = true;
                             let ans = answerMatch[1].trim();
@@ -14574,6 +14626,11 @@ D. Phát biểu SAI</pre>
                             ans = collectedAnswer.answer;
                             let ansImage = collectedAnswer.answerImage;
                             let nextIndex = collectedAnswer.nextIndex;
+                            if (type === '4-1') {
+                                ans = ans.replace(/^([A-D])\s*[.):：]$/i, '$1');
+                            } else if ((type === 'TL' || type === 'SQ') && !ans && ansImage) {
+                                ans = '(Đáp án hình ảnh)';
+                            }
 
                             if (ans && (type === '4-1' || type === 'TF4')) {
                                 explicitAnswerPresent = true;
@@ -14600,8 +14657,7 @@ D. Phát biểu SAI</pre>
                                     });
                                     else question.answer=verdict.value;
                                 } else if (type === '4-1') {
-                                    const charMatch=ans.match(/^[A-D]/i);
-                                    question.answer=charMatch ? charMatch[0].toUpperCase() : '';
+                                    question.answer = /^[A-D]$/i.test(ans) ? ans.toUpperCase() : ans.trim();
                                 } else if (type === 'TF4') {
                                     question.answer=ans.trim().toUpperCase();
                                 } else question.answer=ans;
@@ -14614,7 +14670,7 @@ D. Phát biểu SAI</pre>
                             break;
                         }
                         
-                        if (lines[i].text.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim().match(/^Câu\s*\d+[:.]?/i)) {
+                        if (lines[i].text.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim().match(/^Câu\s*\d+[:.：]?/i)) {
                             break;
                         }
                         i++;

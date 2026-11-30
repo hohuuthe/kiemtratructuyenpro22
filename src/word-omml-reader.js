@@ -782,8 +782,11 @@ export async function inspectScientificDocx(arrayBuffer) {
         }
         for(const part of elements(node)) await visit(part);
         const text=parts.join('').trim();
+        const plainText=text.replace(/\[\[\/?(?:U|B)\]\]/g,'').trim();
+        const inlineChoices=[...plainText.matchAll(/(?:^|\t|\s{2,}|\n)([A-D])\s*[.):：]/gi)];
         if(images.length>1) issues.push({kind:'image',reason:'Đoạn Word có nhiều ảnh cần xác minh vị trí; không tự loại bỏ ảnh.'});
-        if(images.length && text) issues.push({kind:'image',reason:'Ảnh nằm cùng đoạn với văn bản; cần tách ảnh khỏi câu hoặc đối chiếu vị trí trước khi lưu.'});
+        if(images.length && inlineChoices.length>1)
+            issues.push({kind:'image',reason:'Đoạn Word có hình ảnh nằm chung dòng với nhiều phương án A-D; cần tách từng phương án có ảnh ra dòng riêng.'});
         if(images.length && text.includes('\n'))
             issues.push({kind:'image',reason:'Đoạn Word có xuống dòng và hình ảnh, vị trí cần xác minh.'});
         if(images.length){
@@ -809,24 +812,38 @@ export async function inspectScientificDocx(arrayBuffer) {
             // Safe multi-cell option rows are checked after their text is reconstructed.
             const columns=[];
             const rowImages=[];
+            const cells=[];
             for(const cell of children(row,'tc')) {
                 const oldLines=lines.length;
                 for(const item of elements(cell)) {
                     if(nameOf(item)!=='tcPr')await parseBlock(item);
                 }
                 const newLines=lines.splice(oldLines);
-                columns.push(newLines.map(x=>x.text).join(' '));
-                rowImages.push(...newLines.flatMap(x=>x.images||[]));
+                const cellText=newLines.map(x=>x.text).join(' ');
+                const cellImages=newLines.flatMap(x=>x.images||[]);
+                columns.push(cellText);
+                rowImages.push(...cellImages);
+                cells.push({text:cellText.trim(),images:cellImages});
             }
             const text=columns.join('    ').trim();
+            let eachCellIsOption=false;
             if(columns.length>1) {
-                const eachCellIsOption=columns.every(value=>
+                eachCellIsOption=columns.every(value=>
                     /^[A-D]\s*[.):：]/i.test(value.replace(/\[\[\/?(?:U|B)\]\]/g,'').trim()));
                 if(!eachCellIsOption)
                     issues.push({kind:'table',reason:'Bảng Word nhiều cột có ô không phải phương án A-D; cần xác minh cấu trúc trước khi lưu.'});
             }
-            if(rowImages.length>1) issues.push({kind:'image',reason:'Hàng bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
-            if(text || rowImages.length) lines.push({text,image:rowImages[0]||'',images:rowImages});
+            if(columns.length>1 && eachCellIsOption && rowImages.length>0) {
+                if(cells.some(c=>c.images.length>1))
+                    issues.push({kind:'image',reason:'Ô bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
+                for(const c of cells) {
+                    if(c.text || c.images.length)
+                        lines.push({text:c.text,image:c.images[0]||'',images:c.images});
+                }
+            } else {
+                if(rowImages.length>1) issues.push({kind:'image',reason:'Hàng bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
+                if(text || rowImages.length) lines.push({text,image:rowImages[0]||'',images:rowImages});
+            }
         }
     }
     async function parseBlock(block) {

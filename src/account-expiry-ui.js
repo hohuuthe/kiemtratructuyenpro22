@@ -82,9 +82,10 @@ function ensureStyle() {
 
 function installBulkExpiryFetchBridge() {
   if (window.__bulkAccountExpiryFetchBridge) return;
+  if (typeof window.fetch !== 'function') return;
   window.__bulkAccountExpiryFetchBridge = true;
   const originalFetch = window.fetch.bind(window);
-  window.fetch = async (input, init = {}) => {
+  const bridgedFetch = async (input, init = {}) => {
     try {
       const url = typeof input === 'string' ? input : String(input?.url || '');
       const method = String(init?.method || (typeof input !== 'string' ? input?.method : '') || 'GET').toUpperCase();
@@ -104,6 +105,28 @@ function installBulkExpiryFetchBridge() {
     }
     return originalFetch(input, init);
   };
+
+  try {
+    window.fetch = bridgedFetch;
+  } catch {
+    try {
+      Object.defineProperty(window, 'fetch', {
+        value: bridgedFetch,
+        writable: true,
+        configurable: true
+      });
+    } catch {
+      try {
+        Object.defineProperty(Object.getPrototypeOf(window), 'fetch', {
+          value: bridgedFetch,
+          writable: true,
+          configurable: true
+        });
+      } catch {
+        // Bỏ qua an toàn nếu môi trường trình duyệt khóa thuộc tính window.fetch
+      }
+    }
+  }
 }
 
 function boot() {

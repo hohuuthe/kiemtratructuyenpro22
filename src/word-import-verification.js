@@ -21,7 +21,7 @@ const allowedLevels = new Set(['NB','TH','VD','VDC']);
 export function collectWordImportAnswerContinuation(lines,startIndex,type,initialAnswer='') {
     const source=Array.isArray(lines)?lines:[];
     const at=Number.isInteger(startIndex)&&startIndex>=0?startIndex:0;
-    let answer=String(initialAnswer??'').trim();
+    let answer=String(initialAnswer??'').replace(/\[\[\/?(?:U|B)\]\]/g,'').trim();
     let answerImage=source[at]?.image||'';
     let nextIndex=at+1;
     const multiline=type==='TL'||(type==='SQ'&&!answer);
@@ -37,7 +37,7 @@ export function collectWordImportAnswerContinuation(lines,startIndex,type,initia
         const text=String(source[nextIndex]?.text||'').trim();
         const structural=text.replace(/\[\[\/?(?:U|B)\]\]/g,'').trim();
         if(/^Câu\s*\d+[:.]?/i.test(structural)) break;
-        if(text) parts.push(text);
+        if(structural) parts.push(structural);
         if(!answerImage && source[nextIndex]?.image) answerImage=source[nextIndex].image;
         nextIndex++;
     }

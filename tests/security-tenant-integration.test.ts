@@ -47,6 +47,37 @@ test('testpro.id.vn always routes to default Neon, without cross-tenant fallback
   assert.throws(() => resolveTenantFromHostname('testpro.id.vn', { TENANT_HOST_MAP: '{invalid' }));
 });
 
+test('configured APP_URL preview host resolves to default without opening arbitrary run.app hosts', () => {
+  const previewEnv = {
+    APP_URL: 'https://ais-dev-abc123-575333285852.asia-southeast1.run.app'
+  };
+  assert.equal(resolveTenantFromHostname('ais-dev-abc123-575333285852.asia-southeast1.run.app', previewEnv), 'default');
+  assert.equal(resolveTenantFromHostname('ais-pre-abc123-575333285852.asia-southeast1.run.app', previewEnv), 'default');
+  assert.throws(() => resolveTenantFromHostname('ais-dev-other-575333285852.asia-southeast1.run.app', previewEnv));
+  assert.throws(() => resolveTenantFromHostname('evil.asia-southeast1.run.app', previewEnv));
+  assert.throws(() => resolveTenantFromHostname('ais-dev-abc123-575333285852.asia-southeast1.run.app', { APP_URL: '' }));
+  assert.equal(
+    resolveTenantFromHostname('ais-dev-abc123-575333285852.asia-southeast1.run.app', {
+      ...previewEnv,
+      TENANT_HOST_MAP: JSON.stringify({ 'ais-dev-abc123-575333285852.asia-southeast1.run.app': 'school_a' })
+    }),
+    'school_a'
+  );
+  assert.throws(() =>
+    resolveTenantFromHostname('ais-dev-abc123-575333285852.asia-southeast1.run.app', {
+      ...previewEnv,
+      TENANT_HOST_MAP: '{invalid'
+    })
+  );
+  assert.equal(
+    resolveTenantFromRequest(
+      { url: 'https://ais-dev-abc123-575333285852.asia-southeast1.run.app/components/tab-exam.html' },
+      previewEnv
+    ),
+    'default'
+  );
+});
+
 test('locked or changed accounts invalidate previously signed state', async () => {
   const original = {id:'a1',user_id:'u1',username:'t',password:'pbkdf2:abc',role:'admin',is_active:1};
   const proof = await accountSessionState(original);
