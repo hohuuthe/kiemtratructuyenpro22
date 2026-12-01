@@ -49,7 +49,7 @@ function sanitizeGradingDetailForClient(
         const question = redacted.question && typeof redacted.question === 'object' ? redacted.question : {};
         const { answer, ...safeQuestion } = question;
         if (safeQuestion.options && typeof safeQuestion.options === 'object') {
-            const { answerImage, correctAnswer: optionCorrectAnswer, ...safeOptions } = safeQuestion.options;
+            const { answerImage, explanation, correctAnswer: optionCorrectAnswer, ...safeOptions } = safeQuestion.options;
             safeQuestion.options = safeOptions;
         }
         safeD = { ...redacted, question: safeQuestion };

@@ -6,7 +6,18 @@ import { Math as WordMath } from 'docx/math';
 import { makeWordMathRun } from '../src/exam-docx-generator.ts';
 import { DOMParser } from '@xmldom/xmldom';
 import { inspectScientificDocx, convertOmmlToLatex } from '../src/word-omml-reader.js';
-import { verifyImportedWordQuestions, checkWordImportBeforeSave, validateScientificLatexForImport, correctImportedWordEquation, collectWordImportAnswerContinuation } from '../src/word-import-verification.js';
+import {
+    verifyImportedWordQuestions,
+    checkWordImportBeforeSave,
+    validateScientificLatexForImport,
+    correctImportedWordEquation,
+    collectWordImportAnswerContinuation,
+    getQuestionImportBlockingReasons,
+    recalculateWordImportVerification,
+    buildWordImportResultRows
+} from '../src/word-import-verification.js';
+import { generateWordImportResultExcel } from '../src/exam-excel-generator.ts';
+import * as XLSX from 'xlsx';
 
 const pre='<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '+
     'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '+
@@ -260,8 +271,65 @@ test('Single inline image on stem, single option, or answer is accurately recogn
   assert.deepEqual(tableParsed.marked,['B']);
   for(const k of ['A','B','C','D']) assert.match(tableParsed.options[k].image,/^data:image\/png;base64,/);
 
+  // Multiple inline options on ONE line with inline images must now be split accurately without errors
+  const multiInlineLineReport=await inspectScientificDocx(await fixture(
+    '<w:p><w:r><w:t>Câu 1: [BÀI 1][NB][4-1] Chọn hình đúng </w:t></w:r>'+image+'</w:p>'+
+    '<w:p><w:r><w:t xml:space="preserve">A. Hình 1 </w:t></w:r>'+image+'<w:r><w:t xml:space="preserve">   </w:t></w:r><w:r><w:rPr><w:u w:val="single"/><w:b/></w:rPr><w:t>B.</w:t></w:r><w:r><w:t xml:space="preserve"> Hình 2 </w:t></w:r>'+image+'</w:p>'+
+    '<w:p><w:r><w:t xml:space="preserve">C. Hình 3</w:t></w:r><w:r><w:br/></w:r><w:r><w:t xml:space="preserve">D. Hình 4 </w:t></w:r>'+image+'</w:p>',
+    {images:true}
+  ));
+  assert.equal(multiInlineLineReport.issues.length,0);
+  assert.equal(multiInlineLineReport.imageCount,4);
+  for (const parser of [parseWordUnderlinedOptionLines, parseWordBoldOptionLines]) {
+    const parsed=parser(multiInlineLineReport.lines,1,'4-1');
+    assert.deepEqual(parsed.issues,[]);
+    assert.deepEqual(parsed.marked,['B']);
+    assert.equal(parsed.options.A.text,'Hình 1');
+    assert.match(parsed.options.A.image,/^data:image\/png;base64,/);
+    assert.equal(parsed.options.B.text,'Hình 2');
+    assert.match(parsed.options.B.image,/^data:image\/png;base64,/);
+    assert.equal(parsed.options.C.text,'Hình 3');
+    assert.equal(parsed.options.C.image,'');
+    assert.equal(parsed.options.D.text,'Hình 4');
+    assert.match(parsed.options.D.image,/^data:image\/png;base64,/);
+  }
+
+  // Zero-space and single-space inline images across split styled runs (e.g. A.[Ảnh A]<u>B</u>.[Ảnh B])
+  const tightInlineReport=await inspectScientificDocx(await fixture(
+    '<w:p><w:r><w:t>Câu 1: [BÀI 1][NB][4-1] Chọn hình </w:t></w:r>'+image+
+    '<w:r><w:t xml:space="preserve">  A.</w:t></w:r>'+image+
+    '<w:r><w:rPr><w:u w:val="single"/><w:b/></w:rPr><w:t>B</w:t></w:r><w:r><w:t>.</w:t></w:r>'+image+
+    '<w:r><w:t xml:space="preserve"> C.</w:t></w:r>'+image+
+    '<w:r><w:t xml:space="preserve"> D.</w:t></w:r>'+image+
+    '<w:r><w:t xml:space="preserve"> Đáp án: B</w:t></w:r></w:p>',
+    {images:true}
+  ));
+  assert.equal(tightInlineReport.issues.length,0);
+  assert.equal(tightInlineReport.imageCount,5);
+  assert.equal(tightInlineReport.lines.length,6);
+  assert.match(tightInlineReport.lines[0].text,/^Câu 1:/);
+  assert.match(tightInlineReport.lines[0].image,/^data:image\/png;base64,/);
+  assert.equal(tightInlineReport.lines[5].text,'Đáp án: B');
+  for (const parser of [parseWordUnderlinedOptionLines, parseWordBoldOptionLines]) {
+    const parsed=parser(tightInlineReport.lines,1,'4-1');
+    assert.deepEqual(parsed.issues,[]);
+    assert.deepEqual(parsed.marked,['B']);
+    for(const k of ['A','B','C','D']) assert.match(parsed.options[k].image,/^data:image\/png;base64,/);
+  }
+
+  // Side-by-side 2-column layout table [Câu hỏi | Hình ảnh] is also allowed cleanly
+  const sideBySideTable='<w:tbl><w:tr>'+
+    cell('<w:p><w:r><w:t>Câu 1: [BÀI 1][NB][4-1] Quan sát hình bên:</w:t></w:r></w:p>')+
+    cell('<w:p>'+image+'</w:p>')+
+    '</w:tr></w:tbl>';
+  const sideBySideReport=await inspectScientificDocx(await fixture(sideBySideTable,{images:true}));
+  assert.equal(sideBySideReport.issues.length,0);
+  assert.equal(sideBySideReport.lines.length,1);
+  assert.match(sideBySideReport.lines[0].image,/^data:image\/png;base64,/);
+
+  // Two images inside a single option AND automatic list numbering remain blockers
   const blockedReport=await inspectScientificDocx(await fixture(
-    '<w:p><w:r><w:t>A. Hình 1\u00A0\u00A0B. Hình 2 </w:t></w:r>'+image+'</w:p>'+
+    '<w:p><w:r><w:t>A. Hình 1 </w:t></w:r>'+image+image+'</w:p>'+
     '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>A.</w:t></w:r></w:p>',
     {images:true}
   ));
@@ -593,3 +661,288 @@ test('An isolated or inconsistent partial cell border cannot be inferred as a fu
     assert.throws(()=>convertOmmlToLatex(parsedMath(literalSeparator)),/xác minh/,
         'A literal ampersand cannot be mistaken for an extra array column');
 });
+
+test('Deleting or fixing a broken question dynamically recalculates verification state and unlocks import, while partial save exports full Excel report',async()=>{
+    const pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const rels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+        '<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>'+
+        '</Relationships>';
+    const pic='<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'+
+        '<a:graphic><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'+
+        '<pic:blipFill><a:blip r:embed="rIdImg1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+
+    // Build a 3-question DOCX where:
+    // - Câu 1 is 100% valid
+    // - Câu 2 has 2 images in one option (A. 1 + pic + pic) AND missing answer
+    // - Câu 3 is 100% valid
+    const zip=new JSZip();
+    zip.file('word/document.xml',pre+
+        p('Câu 1: [BÀI 1][NB][4-1] Câu hỏi hợp lệ số 1')+
+        p('A. 10')+p('B. 20')+p('C. 30')+p('D. 40')+p('Đáp án: B')+
+        p('Câu 2: [BÀI 1][TH][4-1] Câu hỏi bị lỗi nhiều ảnh trong cùng một đáp án và thiếu đáp án')+
+        '<w:p><w:r><w:t xml:space="preserve">A. 1 </w:t></w:r>'+pic+pic+'</w:p>'+
+        p('B. 2')+p('C. 3')+p('D. 4')+
+        p('Câu 3: [BÀI 2][VD][SQ] Tính 5 + 7')+
+        p('Đáp án: 12')+
+        post);
+    zip.file('word/_rels/document.xml.rels',rels);
+    zip.file('word/media/image1.png',Buffer.from(pngBase64,'base64'));
+    const report=await inspectScientificDocx(await zip.generateAsync({type:'uint8array'}));
+
+    // Notice report.issues has 1 image issue on line 8 (belonging to Câu 2)
+    assert.equal(report.issues.length,1);
+    assert.equal(report.lines[7].lineIssues.length,1);
+
+    const rawQuestions=[
+        {
+            id:'q_valid_01',type:'4-1',level:'NB',lesson:'BÀI 1',
+            content:'Câu hỏi hợp lệ số 1',answer:'B',image:'',
+            options:{A:{text:'10',image:''},B:{text:'20',image:''},C:{text:'30',image:''},D:{text:'40',image:''}},
+            __questionNumber:'1',__sourceLine:1,__questionStructuralErrors:[],
+            __ownedImageCount:0,__originalOwnedImageCount:0,__ownedFormulaTokens:[],
+            __ownedLineIssues:[],__originalOwnedLineIssues:[]
+        },
+        {
+            id:'q_broken_02',type:'4-1',level:'TH',lesson:'BÀI 1',
+            content:'Câu hỏi bị lỗi nhiều ảnh trong cùng một đáp án và thiếu đáp án',answer:'',image:'',
+            options:{A:{text:'1',image:''},B:{text:'2',image:''},C:{text:'3',image:''},D:{text:'4',image:''}},
+            __questionNumber:'2',__sourceLine:7,
+            __questionStructuralErrors:[
+                'Đoạn Word có nhiều ảnh cần xác minh vị trí; không tự loại bỏ ảnh.',
+                'Câu hỏi này thiếu dòng "Đáp án:". Bạn phải ghi rõ đáp án (ví dụ: Đáp án: A) để hệ thống nhận diện.'
+            ],
+            __ownedImageCount:2,__originalOwnedImageCount:2,__ownedFormulaTokens:[],
+            __ownedLineIssues:report.lines[7].lineIssues,
+            __originalOwnedLineIssues:[...report.lines[7].lineIssues]
+        },
+        {
+            id:'q_valid_03',type:'SQ',level:'VD',lesson:'BÀI 2',
+            content:'Tính 5 + 7',answer:'12',image:'',options:{},
+            __questionNumber:'3',__sourceLine:12,__questionStructuralErrors:[],
+            __ownedImageCount:0,__originalOwnedImageCount:0,__ownedFormulaTokens:[],
+            __ownedLineIssues:[],__originalOwnedLineIssues:[]
+        }
+    ];
+
+    const verified=verifyImportedWordQuestions(rawQuestions,report);
+    const active=[...verified.questions];
+    const deleted=[];
+
+    // Initial state: 2 valid questions, 1 broken question, 0 global-only issues
+    const initialState=recalculateWordImportVerification(active,deleted,report,{totalHeadings:3});
+    assert.equal(initialState.validQuestions.length,2);
+    assert.equal(initialState.errorQuestions.length,1);
+    assert.equal(initialState.globalOnlyDocumentIssues.length,0);
+    assert.equal(initialState.canSaveValidSubset,true,'System must allow saving the 2 valid questions while skipping the 1 broken question');
+    assert.ok(getQuestionImportBlockingReasons(active[1]).some(r=>/có nhiều ảnh/.test(r)));
+    assert.ok(getQuestionImportBlockingReasons(active[1]).some(r=>/thiếu dòng "Đáp án:"/.test(r)));
+
+    // Verify Excel export for partial save (saving validQuestions while keeping broken question skipped)
+    const partialRows=buildWordImportResultRows(active,deleted,{
+        saved:true,
+        savedIds:new Set(initialState.validQuestions.map(q=>q.id))
+    });
+    assert.equal(partialRows.length,3);
+    assert.equal(partialRows[0].status,'Đã lưu thành công');
+    assert.equal(partialRows[1].status,'Không lưu (Câu bị lỗi)');
+    assert.match(partialRows[1].errorReasons,/có nhiều ảnh/);
+    assert.equal(partialRows[2].status,'Đã lưu thành công');
+
+    const excelBytes=generateWordImportResultExcel(partialRows,{fileName:'De_Toan.docx',importKey:'batch123456'});
+    assert.ok(excelBytes instanceof Uint8Array && excelBytes.byteLength>100);
+    const wb=XLSX.read(excelBytes,{type:'array'});
+    assert.deepEqual(wb.SheetNames,['KET_QUA_IMPORT','CAU_LOI_CAN_SUA']);
+    const errorSheetRows=XLSX.utils.sheet_to_json(wb.Sheets['CAU_LOI_CAN_SUA'],{header:1});
+    const errorSheetText=JSON.stringify(errorSheetRows);
+    assert.match(errorSheetText,/Câu 2/);
+    assert.match(errorSheetText,/có nhiều ảnh/);
+
+    // Now simulate the user deleting broken Câu 2 on the Preview Modal
+    const [removedQ]=active.splice(1,1);
+    removedQ.__deletedOnPreview=true;
+    deleted.push(removedQ);
+
+    const afterDeleteState=recalculateWordImportVerification(active,deleted,report,{totalHeadings:3});
+    assert.equal(afterDeleteState.errorQuestions.length,0,'No error questions remain after deleting Câu 2');
+    assert.equal(afterDeleteState.documentIssues.length,0,'All document issues are cleared once broken Câu 2 is deleted');
+    assert.equal(afterDeleteState.validQuestions.length,2);
+    const finalGate=checkWordImportBeforeSave(afterDeleteState.validQuestions,afterDeleteState.globalOnlyDocumentIssues);
+    assert.equal(finalGate.ok,true,JSON.stringify(finalGate.errors));
+});
+
+test('Word import preview modal prevents button overflow and opens result summary modal with Excel export after save',async()=>{
+    const fs=await import('node:fs');
+    const code=fs.readFileSync('src/main.js','utf8');
+    assert.match(code,/window\.showWordImportResultSummaryModal\s*=/);
+    assert.match(code,/id="word-import-summary-saved"/);
+    assert.match(code,/id="word-import-summary-failed"/);
+    assert.match(code,/id="btn-export-word-import-result-excel"/);
+    assert.match(code,/window\.cancelWordImportPreview\s*=/);
+    assert.match(code,/id="finalize-btn-submit"[\s\S]*whitespace-normal break-words max-w-full/);
+    const finalizeSection=code.slice(code.indexOf('async function finalizeImport()'),code.indexOf('function parseQuestionsFromObjects(lines'));
+    assert.match(finalizeSection,/window\.showWordImportResultSummaryModal\(lastCompletedWordImportReport\)/);
+    assert.match(finalizeSection,/lastCompletedWordImportReport\s*=/);
+});
+
+test('Trailing content after Đáp án safely handles separators, explanations with OMML, split answers, echoes, and single answer images while failing closed on conflicts',async()=>{
+    const {
+        processWordImportTrailingLinesAfterAnswer,
+        collectWordImportAnswerContinuation,
+        extractInlineAnswerWithTrailingNote
+    } = await import('../src/word-import-verification.js');
+    const { validateBatchPayload } = await import('../functions/api/questions/import-word.ts');
+    const { getOptionText } = await import('../src/exam-docx-generator.ts');
+
+    const imgData='data:image/png;base64,'+png;
+
+    // 1. Invisible chars, section dividers, page numbers, echoes -> 0 errors, clean question
+    {
+        const q={
+            id:'trailing_safe_01',type:'4-1',level:'NB',lesson:'BÀI 12',
+            content:'Phần tử nào tạo ô nhập dữ liệu?',answer:'D',image:'',
+            options:{A:{text:'name.',image:''},B:{text:'label.',image:''},C:{text:'textarea.',image:''},D:{text:'input.',image:''}}
+        };
+        const lines=[
+            {text:'Đáp án: D',image:''},
+            {text:'\u200B\uFEFF  ',image:''},
+            {text:'input.',image:''},
+            {text:'(NB)',image:''},
+            {text:'---',image:''},
+            {text:'Trang 2/4',image:''},
+            {text:'PHẦN II. CÂU HỎI TRẮC NGHIỆM ĐÚNG SAI',image:''},
+            {text:'Câu 17: [BÀI 13][TH][TF4] Câu tiếp theo',image:''}
+        ];
+        const verdict=processWordImportTrailingLinesAfterAnswer({lines,startIndex:1,question:q,questionNumber:'16'});
+        assert.deepEqual(verdict.errors,[]);
+        assert.equal(verdict.nextIndex,7);
+        assert.equal(q.options.explanation,undefined);
+    }
+
+    // 2. Explanation + OMML formula + single trailing image -> safely preserved & passes server validateBatchPayload
+    {
+        const docBytes=await fixture(
+            p('Câu 16: [BÀI 12][NB][4-1] Kết quả là bao nhiêu?')+
+            p('A. 1')+p('B. 2')+p('C. 3')+p('D. 4')+
+            p('Đáp án: B')+
+            '<w:p><w:r><w:t xml:space="preserve">Giải thích: Áp dụng </w:t></w:r>'+eqFraction+'</w:p>'+
+            '<w:p><w:r><w:t xml:space="preserve">Hình minh họa đáp án </w:t></w:r><w:drawing><a:blip r:embed="rId8"/></w:drawing></w:p>'+
+            p('Câu 17: [BÀI 12][NB][4-1] Câu sau'),
+            {images:true}
+        );
+        const report=await inspectScientificDocx(docBytes);
+        const q={
+            id:'trailing_expl_omml_02',type:'4-1',level:'NB',lesson:'BÀI 12',
+            content:'Kết quả là bao nhiêu?',answer:'B',image:'',
+            options:{A:{text:'1',image:''},B:{text:'2',image:''},C:{text:'3',image:''},D:{text:'4',image:''}},
+            __ownedImageCount:1
+        };
+        const verdict=processWordImportTrailingLinesAfterAnswer({
+            lines:report.lines,startIndex:6,question:q,questionNumber:'16'
+        });
+        assert.deepEqual(verdict.errors,[]);
+        assert.equal(verdict.nextIndex,8);
+        assert.match(q.options.explanation,/Áp dụng __WMATH_000001__/);
+        assert.equal(q.options.answerImage,report.lines[7].image);
+
+        const verified=verifyImportedWordQuestions([q],report);
+        assert.equal(verified.documentIssues.length,0);
+        assert.equal(verified.questions[0].__wordImportIssues.length,0);
+        assert.match(verified.questions[0].options.explanation,/\$\\frac\{/);
+        assert.equal(verified.questions[0].__wordFormulaSources[0].field,'option.explanation');
+        assert.equal(checkWordImportBeforeSave(verified.questions,verified.documentIssues).ok,true);
+
+        const apiErrors=validateBatchPayload({
+            batchId:'batch-123456789012',
+            fileName:'De_Tin_12.docx',
+            sourceSha256:'a'.repeat(64),
+            questions:[{
+                ...verified.questions[0],
+                formulaSources:verified.questions[0].__wordFormulaSources,
+                importIssues:[]
+            }]
+        });
+        assert.deepEqual(apiErrors,[]);
+        // Verify getOptionText never picks explanation as option text
+        assert.equal(getOptionText({explanation:'Giải thích',answerImage:imgData}),'');
+    }
+
+    // 3. Split Đáp án: value on next line + inline explanation note
+    {
+        const lines=[
+            {text:'Đáp án:',image:''},
+            {text:'C.',image:''},
+            {text:'Lời giải: Vì C đúng theo bài học.',image:''},
+            {text:'Câu 24: [BÀI 12][TH][4-1] Tiếp theo',image:''}
+        ];
+        const collected=collectWordImportAnswerContinuation(lines,0,'4-1','');
+        assert.equal(collected.answer,'C');
+        assert.equal(collected.nextIndex,2);
+
+        const inline=extractInlineAnswerWithTrailingNote('4-1','A (Giải thích: đúng)',{A:{text:'test'}});
+        assert.deepEqual(inline,{answer:'A',note:'Giải thích: đúng'});
+
+        // Ambiguous "A hoặc B" must NEVER be trimmed to A
+        const ambiguous=extractInlineAnswerWithTrailingNote('4-1','A hoặc B',{A:{text:'x'},B:{text:'y'}});
+        assert.equal(ambiguous.answer,'A hoặc B');
+    }
+
+    // 4. Fail-safe blockers: unheaded A-D block, conflicting second Đáp án, and 2+ trailing images
+    {
+        const qBase=()=>({
+            id:'trailing_block_01',type:'4-1',level:'NB',lesson:'BÀI 12',
+            content:'Hỏi?',answer:'A',image:'',
+            options:{A:{text:'1',image:''},B:{text:'2',image:''},C:{text:'3',image:''},D:{text:'4',image:''}}
+        });
+
+        const unheaded=processWordImportTrailingLinesAfterAnswer({
+            lines:[{text:'Đáp án: A'},{text:'A. X'},{text:'B. Y'}],
+            startIndex:1,question:qBase(),questionNumber:'16'
+        });
+        assert.ok(unheaded.errors.some(e=>e.type==='orphan_content'&&/thiếu tiêu đề "Câu X:"/.test(e.message)));
+
+        const conflict=processWordImportTrailingLinesAfterAnswer({
+            lines:[{text:'Đáp án: A'},{text:'Đáp án: C'}],
+            startIndex:1,question:qBase(),questionNumber:'16'
+        });
+        assert.ok(conflict.errors.some(e=>e.type==='ambiguous_answer'&&/mâu thuẫn/.test(e.message)));
+
+        const twoImages=processWordImportTrailingLinesAfterAnswer({
+            lines:[{text:'Đáp án: A'},{text:'',image:imgData,images:[imgData,imgData]}],
+            startIndex:1,question:qBase(),questionNumber:'23'
+        });
+        assert.ok(twoImages.errors.some(e=>/hình ảnh dư thừa/.test(e.message)));
+    }
+});
+
+test('showImportModal uses compact #docx-drop-zone and pinned shrink-0 footer so buttons are never obscured', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const mainSource = fs.readFileSync(path.resolve('src/main.js'), 'utf8');
+    const startIdx = mainSource.indexOf('window.showImportModal = function showImportModal()');
+    assert.ok(startIdx !== -1, 'showImportModal must exist in src/main.js');
+    const endIdx = mainSource.indexOf('window.importQuestions = async function importQuestions()', startIdx);
+    assert.ok(endIdx > startIdx, 'showImportModal block end must be located cleanly');
+    const modalSrc = mainSource.slice(startIdx, endIdx);
+
+    const requiredIds = [
+        'tab-default', 'tab-underline', 'tab-bold', 'import-answer-format',
+        'content-default', 'content-underline', 'content-bold',
+        'docx-drop-zone', 'docx-file-name', 'import-file',
+        'import-progress-container', 'import-progress-status',
+        'import-progress-percent', 'import-progress-bar',
+        'import-btn-cancel', 'import-btn-submit'
+    ];
+    for (const id of requiredIds) {
+        assert.ok(modalSrc.includes(`id="${id}"`), `showImportModal must keep element id="${id}"`);
+    }
+
+    assert.match(modalSrc, /h-full max-h-full flex flex-col box-border overflow-hidden/, 'Modal root must use full-height flex column');
+    assert.match(modalSrc, /flex-1 min-h-0 overflow-y-auto/, 'Middle body must scroll independently inside flex column');
+    assert.match(modalSrc, /<div class="pt-3 mt-2\.5 border-t border-gray-100 flex[^"]*shrink-0[^"]*">[\s\S]*id="import-btn-cancel"[\s\S]*id="import-btn-submit"/, 'Action footer must stay shrink-0 outside the scrollable body');
+    assert.ok(!/id="docx-drop-zone"[^>]*\bp-6 md:p-8\b/.test(modalSrc), 'Drop zone should stay compact instead of oversized p-6 md:p-8');
+});
+
+
+
+

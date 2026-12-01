@@ -66,6 +66,7 @@ export function parseWordMarkedOptionLines(lines, startIndex, type, marker = 'un
   for (;i<lines.length;i++) {
     const line=lines[i]||{}, raw=String(line.text??''), flat=stripWordImportMarks(raw).trim();
     if (/^Câu\s*\d+[:.：]?/i.test(flat)||/^Đáp án\s*[:.：]?/i.test(flat))break;
+    if (letters.every(k=>options[k].present) && /^(?:Lời\s+giải(?:\s+chi\s+tiết)?\s*[:.：]?|Hướng\s+dẫn(?:\s+giải)?\s*[:.：]?|Giải\s+thích\s*[:.：]?|Ghi\s+chú\s*[:.：]?|Chú\s+ý\s*[:.：]?|PHẦN\s+(?:[IVXLCDM]+|\d+|[A-D])\b|[-_=*~•.\s]*HẾT(?:\s+(?:PHẦN|ĐỀ|BÀI)\s*[IVXLCDM0-9A-Z]*)?[-_=*~•.\s]*$|(?:Trang|Page|Tr\.?)\s*\d+(?:\s*[/\\]\s*\d+)?$)/i.test(flat))break;
     const parsed=extractWordMarkedChoices(raw,marker);
     for(const msg of parsed.errors)issues.push('Dòng '+(i+1)+': '+msg);
     if(parsed.spans.length) {

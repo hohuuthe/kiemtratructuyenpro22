@@ -206,3 +206,185 @@ export function generateExamAnswerExcel(
   const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return new Uint8Array(excelBuffer);
 }
+
+export interface WordImportResultRow {
+  stt: number;
+  questionNumber: string;
+  questionLabel: string;
+  sourceLine: number | string;
+  lesson: string;
+  level: string;
+  type: string;
+  content: string;
+  answer: string;
+  hasImage: string;
+  formulaCount: number;
+  statusCode: 'SAVED' | 'READY' | 'ERROR_SKIPPED' | 'DELETED' | string;
+  statusText: string;
+  errorReasons: string;
+}
+
+export interface WordImportResultMeta {
+  fileName?: string;
+  timestamp?: string;
+  saved?: boolean;
+  importKey?: string;
+  globalIssues?: Array<{ kind?: string; reason?: string }>;
+}
+
+/**
+ * Sinh file Excel (.xlsx) báo cáo kết quả kiểm tra / import từng câu hỏi từ file Word.
+ * Ghi rõ trạng thái từng câu (Đã lưu / Hợp lệ / Không lưu do lỗi / Đã xóa) và nguyên nhân lỗi chi tiết.
+ */
+export function generateWordImportResultExcel(
+  rows: WordImportResultRow[],
+  meta: WordImportResultMeta = {}
+): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const fileName = String(meta.fileName || 'Cau_Hoi_Word.docx');
+  const timestamp = String(
+    meta.timestamp ||
+      new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+  );
+
+  const successCount = safeRows.filter(
+    r => r.statusCode === 'SAVED' || r.statusCode === 'READY'
+  ).length;
+  const failedCount = safeRows.length - successCount;
+
+  const sheetRows: any[][] = [
+    ['BÁO CÁO KẾT QUẢ IMPORT CÂU HỎI TỪ FILE WORD (.DOCX)'],
+    ['Tệp Word nguồn:', fileName],
+    ['Thời gian thực hiện:', timestamp],
+    [
+      'Trạng thái phiên:',
+      meta.saved
+        ? `Đã hoàn tất lưu vào Ngân hàng câu hỏi${meta.importKey ? ' (Mã xác nhận: ' + meta.importKey + ')' : ''}`
+        : 'Đang xem trước / Kiểm tra trước khi lưu'
+    ],
+    ['Tổng số câu hỏi trong file:', safeRows.length],
+    [
+      meta.saved ? 'Số câu đã lưu thành công:' : 'Số câu hợp lệ (sẵn sàng lưu):',
+      successCount
+    ],
+    [
+      meta.saved
+        ? 'Số câu không lưu (do lỗi định dạng hoặc đã xóa):'
+        : 'Số câu có lỗi / đã xóa:',
+      failedCount
+    ]
+  ];
+
+  if (Array.isArray(meta.globalIssues) && meta.globalIssues.length > 0) {
+    sheetRows.push([
+      'Cảnh báo cấp tài liệu:',
+      meta.globalIssues.map(x => x.reason || '').filter(Boolean).join(' | ')
+    ]);
+  }
+
+  sheetRows.push([]);
+  sheetRows.push([
+    'STT',
+    'CÂU SỐ (WORD)',
+    'DÒNG WORD',
+    'BÀI HỌC',
+    'MỨC ĐỘ',
+    'LOẠI CÂU',
+    'TRẠNG THÁI IMPORT',
+    'NGUYÊN NHÂN LỖI / GHI CHÚ',
+    'ĐÁP ÁN NHẬN DIỆN',
+    'HÌNH ẢNH',
+    'SỐ CÔNG THỨC',
+    'NỘI DUNG CÂU HỎI'
+  ]);
+
+  for (const r of safeRows) {
+    sheetRows.push([
+      r.stt,
+      r.questionLabel,
+      r.sourceLine,
+      r.lesson || '',
+      r.level || '',
+      r.type || '',
+      r.statusText,
+      r.errorReasons || (r.statusCode === 'SAVED' ? 'Đã lưu thành công vào ngân hàng' : 'Đạt chuẩn định dạng'),
+      formatAnswerDisplay(r.type, r.answer),
+      r.hasImage,
+      r.formulaCount,
+      String(r.content || '').trim()
+    ]);
+  }
+
+  const wsMain = XLSX.utils.aoa_to_sheet(sheetRows);
+  wsMain['!cols'] = [
+    { wch: 6 },
+    { wch: 15 },
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 30 },
+    { wch: 52 },
+    { wch: 20 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 65 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsMain, 'KET_QUA_IMPORT');
+
+  const errorRows = safeRows.filter(
+    r => r.statusCode !== 'SAVED' && r.statusCode !== 'READY'
+  );
+  if (errorRows.length > 0) {
+    const errSheet: any[][] = [
+      ['DANH SÁCH CÁC CÂU HỎI BỊ LỖI HOẶC KHÔNG ĐƯỢC LƯU'],
+      ['Tệp Word nguồn:', fileName, 'Số câu lỗi / không lưu:', errorRows.length],
+      [],
+      [
+        'STT',
+        'CÂU SỐ (WORD)',
+        'DÒNG WORD',
+        'TRẠNG THÁI',
+        'NGUYÊN NHÂN LỖI CỤ THỂ',
+        'BÀI HỌC',
+        'MỨC ĐỘ',
+        'LOẠI CÂU',
+        'ĐÁP ÁN ĐANG CÓ',
+        'NỘI DUNG CÂU HỎI'
+      ]
+    ];
+    errorRows.forEach((r, idx) => {
+      errSheet.push([
+        idx + 1,
+        r.questionLabel,
+        r.sourceLine,
+        r.statusText,
+        r.errorReasons || 'Lỗi định dạng hoặc đã xóa',
+        r.lesson || '',
+        r.level || '',
+        r.type || '',
+        r.answer || '',
+        String(r.content || '').trim()
+      ]);
+    });
+    const wsErr = XLSX.utils.aoa_to_sheet(errSheet);
+    wsErr['!cols'] = [
+      { wch: 6 },
+      { wch: 15 },
+      { wch: 12 },
+      { wch: 30 },
+      { wch: 55 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 18 },
+      { wch: 65 }
+    ];
+    XLSX.utils.book_append_sheet(wb, wsErr, 'CAU_LOI_CAN_SUA');
+  }
+
+  const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Uint8Array(excelBuffer);
+}
+

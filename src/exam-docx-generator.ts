@@ -47,10 +47,11 @@ export function getOptionText(optValue: any): string {
         if (typeof optValue.value === 'string') return optValue.value;
         if (typeof optValue.label === 'string') return optValue.label;
         for (const k of Object.keys(optValue)) {
-            if (typeof optValue[k] === 'string' && k !== 'image' && k !== 'answerImage') {
+            if (typeof optValue[k] === 'string' && k !== 'image' && k !== 'answerImage' && k !== 'explanation') {
                 return optValue[k];
             }
         }
+        return '';
     }
     return String(optValue || '');
 }

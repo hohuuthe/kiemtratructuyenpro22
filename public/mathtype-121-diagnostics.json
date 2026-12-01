@@ -1,0 +1,37 @@
+{
+  "commit": null,
+  "releaseReady": true,
+  "elapsedMs": 22852,
+  "legacy": {
+    "label": "existing-word-release-gate",
+    "ok": true,
+    "exitCode": 0,
+    "error": null,
+    "failures": [],
+    "summary": [
+      "# tests 251",
+      "# pass 251",
+      "# fail 0",
+      "# cancelled 0",
+      "# skipped 0",
+      "# duration_ms 5600.745211"
+    ]
+  },
+  "previewIntegration": {
+    "label": "mathtype-preview-integration",
+    "ok": true,
+    "exitCode": 0,
+    "error": null,
+    "failures": [],
+    "summary": [
+      "# tests 12",
+      "# pass 12",
+      "# fail 0",
+      "# cancelled 0",
+      "# skipped 0",
+      "# duration_ms 13903.471649"
+    ]
+  },
+  "nativeEditorVerified": false,
+  "productionMathTypeEnabled": false
+}

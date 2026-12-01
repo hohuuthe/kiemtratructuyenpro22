@@ -55,13 +55,44 @@ const appVersionPlugin: Plugin = {
   }
 };
 
+const skipHugeDevSourcemapPlugin: Plugin = {
+  name: 'skip-huge-dev-sourcemap',
+  apply: 'serve',
+  enforce: 'post',
+  transform(code, id) {
+    const normalized = id.split('?')[0].replace(/\\/g, '/');
+    if (normalized.endsWith('/src/main.js')) {
+      // src/main.js is plain JS (~1.6MB); emitting a full inline base64 sourcemap inflates
+      // the dev response to >10MB uncompressed and causes proxy/module fetch timeouts.
+      return { code, map: { mappings: '' } };
+    }
+    return null;
+  }
+};
+
 export default defineConfig({
-  plugins: [tailwindcss(), appVersionPlugin],
+  plugins: [tailwindcss(), appVersionPlugin, skipHugeDevSourcemapPlugin],
   define: {
     '__APP_BUILD_ID__': JSON.stringify(appBuildId),
     '__APP_BUILD_TIME__': JSON.stringify(buildTimestamp),
     'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY),
     'process.env.APP_URL': JSON.stringify(process.env.APP_URL),
+  },
+  optimizeDeps: {
+    entries: ['index.html', 'src/bootstrap.js', 'src/main.js'],
+    include: [
+      '@xmldom/xmldom',
+      'docx',
+      'docx/math',
+      'html2canvas-pro',
+      'jspdf',
+      'jsqr',
+      'jszip',
+      'katex',
+      'katex/dist/contrib/mhchem.js',
+      'qrcode',
+      'xlsx',
+    ],
   },
   server: {
     port: 3000,

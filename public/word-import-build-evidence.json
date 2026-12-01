@@ -1,0 +1,10 @@
+{
+  "feature": "mathtype-121-import",
+  "commit": null,
+  "lint": "passed",
+  "tests": 251,
+  "passed": 251,
+  "failed": 0,
+  "skipped": 0,
+  "verifiedAt": "2026-12-01T03:19:34.224Z"
+}

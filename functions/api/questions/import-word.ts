@@ -17,7 +17,7 @@ const headers = {
 const reply = (value:any,status=200)=>new Response(JSON.stringify(value),{status,headers});
 export const onRequestOptions:PagesFunction<Env> = async()=>new Response(null,{status:204,headers});
 export const MAX_WORD_IMPORT_QUESTIONS=400;
-const MAX_BODY=6*1024*1024;
+const MAX_BODY=25*1024*1024;
 
 export function validateBatchPayload(body:any) {
     const errors:string[]=[];
@@ -41,7 +41,7 @@ export function validateBatchPayload(body:any) {
         const answerVerdict=normalizeWordImportAnswer(q.type,q.answer);
         if(!answerVerdict.ok||answerVerdict.value!==q.answer)errors.push(label+': '+(answerVerdict.reason||'Đáp án không đúng chuẩn chấm điểm'));
         if(typeof q.lesson!=='string'||q.lesson.length>200)errors.push(label+': tên bài không hợp lệ');
-        if(q.image && (typeof q.image!=='string'||q.image.length>1000000))errors.push(label+': ảnh không hợp lệ');
+        if(q.image && (typeof q.image!=='string'||q.image.length>11200000))errors.push(label+': ảnh không hợp lệ');
         const opts=q.options||{};
         if(typeof opts!=='object'||Array.isArray(opts))errors.push(label+': lựa chọn không hợp lệ');
         if(['4-1','TF4'].includes(q.type) && ['A','B','C','D'].some(letter=>{
@@ -51,14 +51,14 @@ export function validateBatchPayload(body:any) {
         const allContent=[q.content,q.answer,...['A','B','C','D'].map(letter=>{
             const val=opts[letter];
             return typeof val==='string'?val:(val?.text||'');
-        })].join(' ');
+        }),typeof opts.explanation==='string'?opts.explanation:''].join(' ');
         if(/__WMATH_\d{6}__/.test(allContent))errors.push(label+': vẫn còn công thức Word chưa xác minh');
         if(q.reviewPending || (Array.isArray(q.importIssues)&&q.importIssues.length))errors.push(label+': chưa hoàn tất kiểm duyệt');
         if(!Array.isArray(q.formulaSources)||q.formulaSources.length>200)errors.push(label+': metadata công thức không hợp lệ');
         const seenTokens=new Set<string>();
         for(const src of Array.isArray(q.formulaSources)?q.formulaSources:[]) {
             if(!src||!['verified','manual_verified'].includes(src.status)||
-               typeof src.field!=='string'||!['content','answer','option.A','option.B','option.C','option.D'].includes(src.field)||
+               typeof src.field!=='string'||!['content','answer','option.A','option.B','option.C','option.D','option.explanation'].includes(src.field)||
                typeof src.sourceOmml!=='string'||src.sourceOmml.length>150000||
                typeof src.latex!=='string'||!src.latex||src.latex.length>9000||
                typeof src.token!=='string'||!/^__WMATH_[0-9]{6}__$/.test(src.token)){
@@ -168,6 +168,12 @@ const verifyWithinTransactionQuery = `
         AND (SELECT COUNT(*) FROM actual)=$3
     THEN 1 ELSE 0 END AS word_import_verified
 `;
+function canonicalJson(value:any):string {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    const keys = Object.keys(value).sort();
+    return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
+}
 function questionRowsMatch(saved:any[], expected:any[]) {
     if (!Array.isArray(saved) || saved.length!==expected.length) return false;
     const expectedById=new Map(expected.map(q=>[q.id,q]));
@@ -182,7 +188,7 @@ function questionRowsMatch(saved:any[], expected:any[]) {
             String(row.creator_id)!==String(original.creator_id)) return false;
         let options;
         try {options=typeof row.options==='string'?JSON.parse(row.options):row.options;}catch{return false;}
-        if(JSON.stringify(options||{})!==JSON.stringify(original.options||{}))return false;
+        if(canonicalJson(options||{})!==canonicalJson(original.options||{}))return false;
     }
     return true;
 }
@@ -205,18 +211,24 @@ export async function persistVerifiedWordImport(sql:any,userId:string,body:any) 
 
         // The original deterministic IDs may point at questions that were
         // edited after import, or at output produced by an older parser.
-        // Never overwrite them. Instead create one deterministic safe-copy
+        // Never overwrite them. Instead use a deterministic safe-copy
         // namespace from the exact verified payload. Exact retries of that
         // payload remain idempotent and do not multiply questions.
         const fingerprint=await wordImportPayloadFingerprint(body);
-        ids=await deriveWordImportIds(
-            userId,body.sourceSha256,body.questions.length,'safe-copy:'+fingerprint
-        );
-        expected=canonicalWordQuestions(body,userId,ids);
-        existing=await sql.query(readImportedQuestionsQuery,[JSON.stringify(ids),userId]);
+        const variants=['safe-copy:'+fingerprint, 'safe-copy:'+fingerprint+':v2', 'safe-copy:'+fingerprint+':v3', 'safe-copy:'+fingerprint+':v4', 'safe-copy:'+fingerprint+':v5'];
+        let foundOpenSlot=false;
         safeCopy=true;
-        if(existing.length) {
+        for (const variant of variants) {
+            ids=await deriveWordImportIds(userId,body.sourceSha256,body.questions.length,variant);
+            expected=canonicalWordQuestions(body,userId,ids);
+            existing=await sql.query(readImportedQuestionsQuery,[JSON.stringify(ids),userId]);
+            if(!existing.length){
+                foundOpenSlot=true;
+                break;
+            }
             if(questionRowsMatch(existing,expected))return receipt(true);
+        }
+        if(!foundOpenSlot) {
             throw new WordImportConflict('Bản nhập an toàn của File Word này cũng đã bị thay đổi. Không ghi đè dữ liệu cũ.');
         }
     }
@@ -244,14 +256,17 @@ export const onRequestPost:PagesFunction<Env> = async(context)=>{
     const auth=context.request.headers.get('Authorization')||'';
     if(!auth.startsWith('Bearer '))return reply({error:'Chưa đăng nhập'},401);
     const size=Number(context.request.headers.get('content-length')||0);
-    if(size>MAX_BODY)return reply({error:'Gói dữ liệu Import quá lớn (giới hạn 6MB). Không lưu dữ liệu thiếu.'},413);
+    if(size>MAX_BODY)return reply({error:'Gói dữ liệu Import quá lớn (giới hạn 25MB). Không lưu dữ liệu thiếu.'},413);
     let db:any,user:any;
     try {
         db=getDatabase(context);
         const secret=await getDynamicSecret(db,context.env.JWT_SECRET);
         user=await verifyAuthSession(auth.slice(7), secret, db);
     } catch(e) {return reply({error:'Không xác thực được phiên đăng nhập'},401);}
-    if(!user || !(user.role==='admin'||user.target_audience==='Giáo viên'))return reply({error:'Không có quyền nhập ngân hàng câu hỏi'},403);
+    const userRole=String(user?.role||'').toLowerCase().trim();
+    const userAudience=String(user?.target_audience||'').toLocaleLowerCase('vi').trim();
+    const isStaff=!!user && (userRole==='admin'||userRole==='teacher'||userAudience==='giáo viên'||userAudience==='quản trị viên');
+    if(!isStaff)return reply({error:'Không có quyền nhập ngân hàng câu hỏi'},403);
     try {
         const raw=await context.request.text();
         if(raw.length>MAX_BODY)return reply({error:'Gói nhập Word vượt giới hạn an toàn'},413);

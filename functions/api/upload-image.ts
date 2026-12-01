@@ -15,6 +15,26 @@ interface Env {
   CLOUDFLARE_R2_PUBLIC_URL: string;
 }
 
+function cleanR2AccountId(raw?: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  const match = value.match(/([a-f0-9]{32})/i);
+  if (match) return match[1];
+  return value.replace(/^https?:\/\//i, '').replace(/\.r2\.cloudflarestorage\.com.*$/i, '').replace(/\/+$/g, '').trim();
+}
+
+function cleanR2BucketName(raw?: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (value.includes('cloudflare.com') && value.includes('/buckets/')) {
+    const parts = value.split('/buckets/');
+    if (parts.length > 1) {
+      return parts[1].split('/')[0].split('?')[0].trim();
+    }
+  }
+  return value.replace(/^https?:\/\//i, '').replace(/\/+$/g, '').trim();
+}
+
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const db = getDatabase(context);
   try {
@@ -31,10 +51,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const secret = await getDynamicSecret(db, env.JWT_SECRET);
 
     const user = await verifyAuthSession(token, secret, db);
+    const audienceLower = String(user?.target_audience || '').toLocaleLowerCase('vi').trim();
+    const roleLower = String(user?.role || '').toLowerCase().trim();
     const isStaff = !!user && (
-      String(user.role||'').toLowerCase()==='admin' ||
-      String(user.role||'').toLowerCase()==='teacher' ||
-      String(user.target_audience||'').toLocaleLowerCase('vi')==='giáo viên'
+      roleLower === 'admin' ||
+      roleLower === 'teacher' ||
+      audienceLower === 'giáo viên' ||
+      audienceLower === 'quản trị viên'
     );
 
     let examSession: any = null;
@@ -86,17 +109,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (typeof base64 !== 'string' || !base64 || base64.length > maxBase64Length) {
       return new Response(JSON.stringify({error:'Dữ liệu ảnh không hợp lệ hoặc vượt giới hạn'}), {status:413,headers:{'Content-Type':'application/json'}});
     }
-    if (!/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(base64)) {
-      return new Response(JSON.stringify({error:'Chỉ chấp nhận ảnh PNG, JPEG hoặc WebP.'}), {status:415,headers:{'Content-Type':'application/json'}});
+    const allowedMimeRegex = wordImportContentAddressed
+      ? /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i
+      : /^data:image\/(png|jpeg|jpg|webp);base64,/i;
+    if (!allowedMimeRegex.test(base64)) {
+      return new Response(JSON.stringify({error:'Chỉ chấp nhận ảnh PNG, JPEG, WebP, GIF hoặc BMP.'}), {status:415,headers:{'Content-Type':'application/json'}});
     }
 
-    let r2AccessKeyId = env.CLOUDFLARE_R2_ACCESS_KEY_ID;
-    const r2SecretAccessKey = env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
-    let r2BucketName = env.CLOUDFLARE_R2_BUCKET_NAME;
-    let r2AccountId = env.CLOUDFLARE_R2_ACCOUNT_ID;
-    let r2PublicUrl = env.CLOUDFLARE_R2_PUBLIC_URL;
+    let r2AccessKeyId = String(env.CLOUDFLARE_R2_ACCESS_KEY_ID || '').trim();
+    const r2SecretAccessKey = String(env.CLOUDFLARE_R2_SECRET_ACCESS_KEY || '').trim();
+    let r2BucketName = cleanR2BucketName(env.CLOUDFLARE_R2_BUCKET_NAME);
+    let r2AccountId = cleanR2AccountId(env.CLOUDFLARE_R2_ACCOUNT_ID);
+    let r2PublicUrl = String(env.CLOUDFLARE_R2_PUBLIC_URL || '').trim();
 
-    const isR2Configured = r2AccessKeyId && r2SecretAccessKey && r2BucketName && r2AccountId;
+    const isR2Configured = Boolean(r2AccessKeyId && r2SecretAccessKey && r2BucketName && r2AccountId);
 
     if (!isR2Configured) {
       // Exam uploads must not silently fall back to Base64: large inline images can
@@ -119,7 +145,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     let base64Data = base64;
 
     if (matches && matches.length === 3) {
-      mimeType = matches[1];
+      mimeType = matches[1].toLowerCase();
+      if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
       base64Data = matches[2];
     }
 
@@ -157,7 +184,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       CacheControl: "public, max-age=31536000, immutable",
     });
 
-    await s3.send(command);
+    try {
+      await s3.send(command);
+    } catch (r2Error: any) {
+      if (examSession) {
+        throw r2Error;
+      }
+      console.warn("[Upload Warning] R2 upload failed for staff image, falling back to Base64:", r2Error?.message || r2Error);
+      return new Response(JSON.stringify({
+        url: base64,
+        storage: "database_base64_compressed",
+        message: "Đang sử dụng fallback Base64 do kho R2 tạm thời không phản hồi."
+      }), { headers: { 'Content-Type': 'application/json' } });
+    }
 
     let finalPublicUrl = r2PublicUrl;
     if (!finalPublicUrl) {

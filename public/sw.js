@@ -1,6 +1,6 @@
 // Service Worker for HỆ THỐNG KIỂM TRA TRỰC TUYẾN
-// v3: luôn ưu tiên phiên bản mới cho navigation/version.json, không đụng dữ liệu người dùng.
-const CACHE_NAME = 'online-exam-system-v3';
+// v4: bỏ qua các đường dẫn module dev của Vite và luôn ưu tiên phiên bản mới cho navigation/version.json.
+const CACHE_NAME = 'online-exam-system-v4';
 
 const STATIC_PRECACHE = [
   '/',
@@ -53,7 +53,18 @@ self.addEventListener('fetch', (event) => {
     url.protocol.startsWith('ws') ||
     request.headers.get('Upgrade') === 'websocket';
 
-  if (isApiRequest) return;
+  const isViteDevRequest =
+    url.origin === self.location.origin && (
+      url.pathname.startsWith('/@vite/') ||
+      url.pathname.startsWith('/@fs/') ||
+      url.pathname.startsWith('/@id/') ||
+      url.pathname === '/@react-refresh' ||
+      url.pathname === '/__vite_ping' ||
+      url.pathname.startsWith('/node_modules/') ||
+      url.pathname.startsWith('/src/')
+    );
+
+  if (isApiRequest || isViteDevRequest) return;
 
   // version.json là nguồn sự thật để phát hiện bản mới: tuyệt đối không lấy từ Cache Storage.
   if (url.origin === self.location.origin && url.pathname === '/version.json') {

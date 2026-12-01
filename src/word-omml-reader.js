@@ -6,6 +6,7 @@
  */
 import JSZip from 'jszip';
 import {readMathTypeRelationship} from './word-mathtype-reader.js';
+import { scanWordImportMarks, stripWordImportMarks } from './word-underline-answers.js';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 
 export const WORD_IMPORT_ENGINE_VERSION = 'word-omml-1.3';
@@ -714,11 +715,27 @@ export async function inspectScientificDocx(arrayBuffer) {
         imageCount++;
         return 'data:' + mime + ';base64,' + data;
     }
+    function sliceMarkedText(scan, from, to) {
+        let out = '', inU = false, inB = false;
+        for (let idx = from; idx < to; idx++) {
+            const u = Boolean(scan.underline[idx]);
+            const b = Boolean(scan.bold[idx]);
+            if (inB && !b) { out += '[[/B]]'; inB = false; }
+            if (inU && !u) { out += '[[/U]]'; inU = false; }
+            if (!inU && u) { out += '[[U]]'; inU = true; }
+            if (!inB && b) { out += '[[B]]'; inB = true; }
+            out += scan.text[idx];
+        }
+        if (inB) out += '[[/B]]';
+        if (inU) out += '[[/U]]';
+        return out.trim();
+    }
     async function parseParagraph(node) {
         paragraphCount++;
+        const issueStart = issues.length;
         if(descendants(node,'numPr').length) issues.push({kind:'numbering',reason:'Có danh sách đánh số tự động Word; cần đối chiếu thứ tự A-D và số câu.'});
         if(descendants(node,'ins').length) issues.push({kind:'revision',reason:'Có nội dung Word Track Changes chưa được chấp nhận trước import.'});
-        const parts = [], images = [];
+        const tokens = [];
         const mark = n => {
             const props=wordTextStyle(node,n);
             let start='',end='';
@@ -728,32 +745,41 @@ export async function inspectScientificDocx(arrayBuffer) {
                 const tag=props.position==='subscript'?'sub':'sup';
                 start+='<'+tag+'>';end='</'+tag+'>'+end;
             }
-            return {start,end};
+            return {start,end,props};
         };
         async function visit(n) {
             const k=nameOf(n);
-            if (k==='oMath' || k==='oMathPara') { parts.push(addEquation(n)); return; }
+            if (k==='oMath' || k==='oMathPara') { tokens.push({type:'text',text:addEquation(n)}); return; }
             if (k==='t' && nameOf(n.parentNode)==='r') {
                 const style=mark(n.parentNode);
-                parts.push(style.start + textOf(n) + style.end);
+                tokens.push({type:'text',text:style.start + textOf(n) + style.end});
                 return;
             }
-            if (k==='tab') { parts.push('\t'); return; }
-            if (k==='br' || k==='cr') { parts.push('\n'); return; }
+            if (k==='tab') { tokens.push({type:'text',text:'\t'}); return; }
+            if (k==='br' || k==='cr') { tokens.push({type:'newline'}); return; }
             if(k==='object' || k==='OLEObject') {
-                parts.push(await addMathType(n));
+                tokens.push({type:'text',text:await addMathType(n)});
                 return;
             }
             if (k==='drawing' || k==='pict') {
                 // Word MathType commonly stores a bitmap/WMF preview beside
                 // the OLE source. Never import that preview as another image.
                 if(descendants(n,'OLEObject').length) {
-                    parts.push(await addMathType(n));
+                    tokens.push({type:'text',text:await addMathType(n)});
                     return;
                 }
                 if(k==='pict' && descendants(n,'OLEObject').length) return;
                 const image=await loadImage(n);
-                if(image) images.push(image);
+                if(image) {
+                    const runNode = nameOf(n.parentNode)==='r' ? n.parentNode : n;
+                    const props = wordTextStyle(node, runNode);
+                    tokens.push({
+                        type:'image',
+                        src:image,
+                        underline:Boolean(props.underline),
+                        bold:Boolean(props.bold)
+                    });
+                }
                 return;
             }
             if (k==='del' || k==='delText') {
@@ -761,7 +787,7 @@ export async function inspectScientificDocx(arrayBuffer) {
                 return;
             }
             if (k==='sym') {
-                parts.push(addUnsupported('Ký tự Symbol Font chưa được ánh xạ chắc chắn',serializer.serializeToString(n)));
+                tokens.push({type:'text',text:addUnsupported('Ký tự Symbol Font chưa được ánh xạ chắc chắn',serializer.serializeToString(n))});
                 return;
             }
             if (k==='instrText' || k==='fldChar') {
@@ -781,20 +807,169 @@ export async function inspectScientificDocx(arrayBuffer) {
             for (const c of elements(n)) await visit(c);
         }
         for(const part of elements(node)) await visit(part);
-        const text=parts.join('').trim();
-        const plainText=text.replace(/\[\[\/?(?:U|B)\]\]/g,'').trim();
-        const inlineChoices=[...plainText.matchAll(/(?:^|\t|\s{2,}|\n)([A-D])\s*[.):：]/gi)];
-        if(images.length>1) issues.push({kind:'image',reason:'Đoạn Word có nhiều ảnh cần xác minh vị trí; không tự loại bỏ ảnh.'});
-        if(images.length && inlineChoices.length>1)
-            issues.push({kind:'image',reason:'Đoạn Word có hình ảnh nằm chung dòng với nhiều phương án A-D; cần tách từng phương án có ảnh ra dòng riêng.'});
-        if(images.length && text.includes('\n'))
-            issues.push({kind:'image',reason:'Đoạn Word có xuống dòng và hình ảnh, vị trí cần xác minh.'});
-        if(images.length){
-            lines.push({text,image:images[0]||'',images});
-        } else {
-            // A Word soft line break separates choice A/B/C/D exactly like Enter.
-            for(const part of text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean))
-                lines.push({text:part,image:'',images:[]});
+
+        // Split tokens into visual lines at <w:br/> / <w:cr/> or literal newlines
+        const rawVisualLines = [[]];
+        for (const tok of tokens) {
+            if (tok.type === 'newline') {
+                rawVisualLines.push([]);
+            } else if (tok.type === 'text' && tok.text.includes('\n')) {
+                const subParts = tok.text.split(/\r?\n/);
+                for (let idx = 0; idx < subParts.length; idx++) {
+                    if (idx > 0) rawVisualLines.push([]);
+                    if (subParts[idx]) {
+                        rawVisualLines[rawVisualLines.length - 1].push({ type: 'text', text: subParts[idx] });
+                    }
+                }
+            } else {
+                rawVisualLines[rawVisualLines.length - 1].push(tok);
+            }
+        }
+
+        const baseParaIssues = issues.slice(issueStart).filter(x=>['image','numbering','field','style','table'].includes(x.kind));
+        let attachedBaseIssues = false;
+
+        for (const lineTokens of rawVisualLines) {
+            let textAcc = '';
+            let plainLen = 0;
+            const lineImages = [];
+            let prevWasImage = false;
+
+            for (const tok of lineTokens) {
+                if (tok.type === 'text') {
+                    const cleanTok = stripWordImportMarks(tok.text);
+                    // Always keep at least one whitespace character between an inline image
+                    // and subsequent non-whitespace text so image positions stay strictly
+                    // inside the preceding segment even if the author typed 0 spaces
+                    // (e.g. "A. Hình 1[Ảnh A]B. Hình 2[Ảnh B]" or "A.[Ảnh A]<u>B</u>.[Ảnh B]").
+                    if (prevWasImage && cleanTok.length > 0 && !/^[\s\u00A0]/.test(cleanTok)) {
+                        textAcc += ' ';
+                        plainLen += 1;
+                    }
+                    textAcc += tok.text;
+                    plainLen += cleanTok.length;
+                    if (cleanTok.trim().length > 0) {
+                        prevWasImage = false;
+                    }
+                } else if (tok.type === 'image') {
+                    lineImages.push({
+                        src: tok.src,
+                        pos: plainLen,
+                        underline: tok.underline,
+                        bold: tok.bold
+                    });
+                    prevWasImage = true;
+                }
+            }
+
+            const trimmedFull = textAcc.trim();
+            if (!trimmedFull && lineImages.length === 0) continue;
+
+            if (lineImages.length === 0) {
+                // Even without images, if a line starts with "Câu X:" or options and has inline
+                // options or inline "Đáp án:" on the same line (e.g. "Câu 1: ...   A. 1   B. 2"),
+                // split "Câu X: ..." from the first option and split inline "Đáp án:" onto its own line.
+                const scan = scanWordImportMarks(textAcc);
+                if (scan.errors.length === 0) {
+                    const splitMarkers = [...scan.text.matchAll(/(^|\t|[\s\u00A0]{2,})(?:([A-D])\s*[.):：]|(Đáp án\s*[:.：]))/gi)];
+                    const startsWithQuestion = /^\s*Câu\s*\d+[:.：]?/i.test(scan.text);
+                    const hasInlineAnswer = splitMarkers.some(m => Boolean(m[3]) && scan.text.slice(0, m.index + m[1].length).trim().length > 0);
+                    if ((startsWithQuestion && splitMarkers.length > 0) || hasInlineAnswer) {
+                        const boundaries = [0];
+                        for (const m of splitMarkers) {
+                            const b = m.index + m[1].length;
+                            if (b > boundaries[boundaries.length - 1] && scan.text.slice(0, b).trim().length > 0) {
+                                // Split before the first option after "Câu X:", or before inline "Đáp án:"
+                                if ((startsWithQuestion && boundaries.length === 1) || Boolean(m[3])) {
+                                    boundaries.push(b);
+                                }
+                            }
+                        }
+                        if (boundaries.length > 1) {
+                            boundaries.push(scan.text.length);
+                            for (let s = 0; s < boundaries.length - 1; s++) {
+                                const segText = sliceMarkedText(scan, boundaries[s], boundaries[s + 1]);
+                                if (!segText) continue;
+                                const segIssues = !attachedBaseIssues ? [...baseParaIssues] : [];
+                                attachedBaseIssues = true;
+                                lines.push({ text: segText, image: '', images: [], lineIssues: segIssues });
+                            }
+                            continue;
+                        }
+                    }
+                }
+                const segIssues = !attachedBaseIssues ? [...baseParaIssues] : [];
+                attachedBaseIssues = true;
+                lines.push({ text: trimmedFull, image: '', images: [], lineIssues: segIssues });
+                continue;
+            }
+
+            // Visual line has 1 or more images: split into logical segments by inline options A-D or "Đáp án:"
+            // and attach each image to the exact segment where it appears.
+            // A candidate option/answer label splits the line if preceded by start-of-line, a tab,
+            // 2+ spaces, OR an inline image sitting immediately before the label (even with 0-1 spaces
+            // and even when the letter and punctuation live in separate styled XML runs).
+            const scan = scanWordImportMarks(textAcc);
+            const boundaries = [0];
+            if (scan.errors.length === 0) {
+                const candidateMarkers = [...scan.text.matchAll(/(^|[\s\u00A0]+)(?:([A-D])\s*[.):：]|(Đáp án\s*[:.：]))/gi)];
+                for (const m of candidateMarkers) {
+                    const gapStart = m.index;
+                    const ws = m[1] || '';
+                    const b = gapStart + ws.length;
+                    const prevB = boundaries[boundaries.length - 1];
+                    const hasStandardSep = gapStart === 0 || ws.includes('\t') || ws.length >= 2;
+                    const hasImageInGap = lineImages.some(im => im.pos >= gapStart && im.pos <= b);
+                    if (!hasStandardSep && !hasImageInGap) continue;
+                    const hasTextBefore = scan.text.slice(prevB, b).trim().length > 0;
+                    const hasImageBefore = lineImages.some(im => im.pos >= prevB && im.pos < b);
+                    if (b > prevB && (hasTextBefore || (prevB > 0 && hasImageBefore))) {
+                        boundaries.push(b);
+                    }
+                }
+            }
+            boundaries.push(scan.text.length);
+
+            for (let s = 0; s < boundaries.length - 1; s++) {
+                const segStart = boundaries[s];
+                const segEnd = boundaries[s + 1];
+                const isLastSeg = s === boundaries.length - 2;
+                let segText = scan.errors.length === 0
+                    ? sliceMarkedText(scan, segStart, segEnd)
+                    : textAcc.trim();
+                const segImgs = lineImages.filter(im =>
+                    im.pos >= segStart && (isLastSeg ? im.pos <= segEnd : im.pos < segEnd)
+                );
+
+                // If an image-only option had underline/bold applied on the image run itself,
+                // propagate that formatting marker to the option prefix so answer detection works.
+                const cleanSeg = stripWordImportMarks(segText).trim();
+                if (/^[A-D]\s*[.):：]$/i.test(cleanSeg) && segImgs.length > 0) {
+                    if (segImgs.some(im => im.underline) && !segText.includes('[[U]]')) {
+                        segText = '[[U]]' + segText + '[[/U]]';
+                    }
+                    if (segImgs.some(im => im.bold) && !segText.includes('[[B]]')) {
+                        segText = '[[B]]' + segText + '[[/B]]';
+                    }
+                }
+
+                const segIssueList = !attachedBaseIssues ? [...baseParaIssues] : [];
+                attachedBaseIssues = true;
+                if (segImgs.length > 1) {
+                    const multiImgIssue = { kind: 'image', reason: 'Đoạn Word có nhiều ảnh cần xác minh vị trí; không tự loại bỏ ảnh.' };
+                    issues.push(multiImgIssue);
+                    segIssueList.push(multiImgIssue);
+                }
+                const imgUrls = segImgs.map(im => im.src);
+                if (segText || imgUrls.length > 0) {
+                    lines.push({
+                        text: segText,
+                        image: imgUrls[0] || '',
+                        images: imgUrls,
+                        lineIssues: segIssueList
+                    });
+                }
+            }
         }
     }
     async function parseTable(node) {
@@ -809,40 +984,144 @@ export async function inspectScientificDocx(arrayBuffer) {
                     issues.push({kind:'structure',reason:'Cấu trúc ô bảng Word chưa hỗ trợ: '+nameOf(item)});
                 }
             }
-            // Safe multi-cell option rows are checked after their text is reconstructed.
-            const columns=[];
-            const rowImages=[];
-            const cells=[];
+            // Parse each table cell while preserving its individual lines
+            const rawCells=[];
             for(const cell of children(row,'tc')) {
                 const oldLines=lines.length;
                 for(const item of elements(cell)) {
                     if(nameOf(item)!=='tcPr')await parseBlock(item);
                 }
                 const newLines=lines.splice(oldLines);
-                const cellText=newLines.map(x=>x.text).join(' ');
+                const cellText=newLines.map(x=>x.text).filter(Boolean).join(' ').trim();
                 const cellImages=newLines.flatMap(x=>x.images||[]);
-                columns.push(cellText);
-                rowImages.push(...cellImages);
-                cells.push({text:cellText.trim(),images:cellImages});
+                const cellIssues=newLines.flatMap(x=>x.lineIssues||[]);
+                rawCells.push({
+                    text:cellText,
+                    images:cellImages,
+                    lineIssues:cellIssues,
+                    lines:newLines
+                });
             }
-            const text=columns.join('    ').trim();
-            let eachCellIsOption=false;
-            if(columns.length>1) {
-                eachCellIsOption=columns.every(value=>
+
+            const nonEmptyCells = rawCells.filter(c => c.text || c.images.length > 0);
+            if (nonEmptyCells.length === 0) continue;
+
+            // Merge image-only cells (!c.text && c.images.length > 0) into their paired text/option cell
+            // in the same row (e.g. side-by-side [Câu 1: ... | Ảnh] or [A. ... | Ảnh A | B. ... | Ảnh B]).
+            const hasTextCell = nonEmptyCells.some(c => Boolean(c.text));
+            const hasImageOnlyCell = nonEmptyCells.some(c => !c.text && c.images.length > 0);
+            let effectiveCells = rawCells;
+
+            if (hasTextCell && hasImageOnlyCell) {
+                const merged = [];
+                let pendingImages = [];
+                let pendingIssues = [];
+                for (const c of rawCells) {
+                    if (!c.text && c.images.length === 0) continue;
+                    if (!c.text && c.images.length > 0) {
+                        if (merged.length > 0) {
+                            const target = merged[merged.length - 1];
+                            target.images.push(...c.images);
+                            target.lineIssues.push(...c.lineIssues);
+                            if (target.lines.length > 0) {
+                                const firstLine = target.lines[0];
+                                firstLine.images = [...(firstLine.images || []), ...c.images];
+                                firstLine.image = firstLine.images[0] || '';
+                                firstLine.lineIssues = [...(firstLine.lineIssues || []), ...c.lineIssues];
+                            }
+                        } else {
+                            pendingImages.push(...c.images);
+                            pendingIssues.push(...c.lineIssues);
+                        }
+                    } else {
+                        const clonedLines = c.lines.map(l => ({
+                            ...l,
+                            images: [...(l.images || [])],
+                            lineIssues: [...(l.lineIssues || [])]
+                        }));
+                        const combinedImages = [...pendingImages, ...c.images];
+                        const combinedIssues = [...pendingIssues, ...c.lineIssues];
+                        if (pendingImages.length > 0 && clonedLines.length > 0) {
+                            clonedLines[0].images = [...pendingImages, ...(clonedLines[0].images || [])];
+                            clonedLines[0].image = clonedLines[0].images[0] || '';
+                            clonedLines[0].lineIssues = [...pendingIssues, ...(clonedLines[0].lineIssues || [])];
+                        }
+                        pendingImages = [];
+                        pendingIssues = [];
+                        merged.push({
+                            text: c.text,
+                            images: combinedImages,
+                            lineIssues: combinedIssues,
+                            lines: clonedLines
+                        });
+                    }
+                }
+                effectiveCells = merged;
+            }
+
+            // If after pairing image-only cells, only 1 cell remains (e.g., 2-column [Câu hỏi + A-D | Hình vẽ]),
+            // emit its preserved paragraph lines in order.
+            if (effectiveCells.length === 1) {
+                const single = effectiveCells[0];
+                if (single.lines.length > 0) {
+                    for (const l of single.lines) {
+                        if ((l.images || []).length > 1 && !(l.lineIssues || []).some(x => x.kind === 'image')) {
+                            const imgIssue = { kind: 'image', reason: 'Ô bảng Word có nhiều ảnh cần kiểm tra vị trí.' };
+                            issues.push(imgIssue);
+                            l.lineIssues = [...(l.lineIssues || []), imgIssue];
+                        }
+                        lines.push(l);
+                    }
+                } else if (single.text || single.images.length > 0) {
+                    const rowIssueStart = issues.length;
+                    if (single.images.length > 1) {
+                        issues.push({ kind: 'image', reason: 'Hàng bảng Word có nhiều ảnh cần kiểm tra vị trí.' });
+                    }
+                    const addedRowIssues = issues.slice(rowIssueStart);
+                    lines.push({
+                        text: single.text,
+                        image: single.images[0] || '',
+                        images: single.images,
+                        lineIssues: [...single.lineIssues, ...addedRowIssues]
+                    });
+                }
+                continue;
+            }
+
+            const columns = effectiveCells.map(c => c.text);
+            const rowImages = effectiveCells.flatMap(c => c.images || []);
+            const rowChildIssues = effectiveCells.flatMap(c => c.lineIssues || []);
+            const rowIssueStart = issues.length;
+            const text = columns.join('    ').trim();
+            let eachCellIsOption = false;
+            if (columns.length > 1) {
+                eachCellIsOption = columns.every(value =>
                     /^[A-D]\s*[.):：]/i.test(value.replace(/\[\[\/?(?:U|B)\]\]/g,'').trim()));
-                if(!eachCellIsOption)
+                if (!eachCellIsOption)
                     issues.push({kind:'table',reason:'Bảng Word nhiều cột có ô không phải phương án A-D; cần xác minh cấu trúc trước khi lưu.'});
             }
-            if(columns.length>1 && eachCellIsOption && rowImages.length>0) {
-                if(cells.some(c=>c.images.length>1))
+            if (columns.length > 1 && eachCellIsOption && rowImages.length > 0) {
+                if (effectiveCells.some(c => c.images.length > 1))
                     issues.push({kind:'image',reason:'Ô bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
-                for(const c of cells) {
-                    if(c.text || c.images.length)
-                        lines.push({text:c.text,image:c.images[0]||'',images:c.images});
-                }
+                const addedRowIssues = issues.slice(rowIssueStart);
+                effectiveCells.forEach((c, idx) => {
+                    if (c.text || c.images.length)
+                        lines.push({text:c.text,image:c.images[0]||'',images:c.images,lineIssues:[...(c.lineIssues||[]),...(idx===0?addedRowIssues:[])]});
+                });
+            } else if (columns.length > 1 && eachCellIsOption && effectiveCells.some(c => c.lines.length > 1)) {
+                const addedRowIssues = issues.slice(rowIssueStart);
+                effectiveCells.forEach((c, idx) => {
+                    c.lines.forEach((l, lIdx) => {
+                        lines.push({
+                            ...l,
+                            lineIssues: [...(l.lineIssues || []), ...(idx === 0 && lIdx === 0 ? addedRowIssues : [])]
+                        });
+                    });
+                });
             } else {
-                if(rowImages.length>1) issues.push({kind:'image',reason:'Hàng bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
-                if(text || rowImages.length) lines.push({text,image:rowImages[0]||'',images:rowImages});
+                if (rowImages.length > 1) issues.push({kind:'image',reason:'Hàng bảng Word có nhiều ảnh cần kiểm tra vị trí.'});
+                const addedRowIssues = issues.slice(rowIssueStart);
+                if (text || rowImages.length) lines.push({text,image:rowImages[0]||'',images:rowImages,lineIssues:[...rowChildIssues,...addedRowIssues]});
             }
         }
     }

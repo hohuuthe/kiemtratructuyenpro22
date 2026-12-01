@@ -53,11 +53,26 @@ import { generateQuestionBankDocx } from './question-bank-docx-generator.ts';
 import { createQuestionBankWordDownload } from './question-bank-word-download.js';
 import { inspectScientificDocx, WORD_IMPORT_ENGINE_VERSION } from './word-omml-reader.js';
 import { parseWordUnderlinedOptionLines, parseWordBoldOptionLines } from './word-underline-answers.js';
-import { verifyImportedWordQuestions, checkWordImportBeforeSave, correctImportedWordEquation, normalizeWordImportAnswer, collectWordImportAnswerContinuation } from './word-import-verification.js';
+import {
+    verifyImportedWordQuestions,
+    checkWordImportBeforeSave,
+    correctImportedWordEquation,
+    normalizeWordImportAnswer,
+    collectWordImportAnswerContinuation,
+    countQuestionMappedImages,
+    getQuestionImportBlockingReasons,
+    recalculateWordImportVerification,
+    buildWordImportResultRows,
+    stripWordImportFormattingOnly,
+    parseWordImportExplanationPrefix,
+    isIgnorableTrailingSeparatorLine,
+    extractInlineAnswerWithTrailingNote,
+    processWordImportTrailingLinesAfterAnswer
+} from './word-import-verification.js';
 import { splitScientificContent } from './scientific-formula-tokenizer.js';
 import { buildRankingUnitOptions } from './ranking-unit-filter.js';
 import { splitLabeledScientificRecords } from './scientific-formula-records.js';
-import { generateExamAnswerExcel } from './exam-excel-generator.ts';
+import { generateExamAnswerExcel, generateWordImportResultExcel } from './exam-excel-generator.ts';
 import { 
     renderScientificContent, 
     renderKatexToString, 
@@ -13222,235 +13237,260 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
 
         let wordImportVerification = null;
         let wordImportFileMeta = null;
+        let wordImportDeletedQuestions = [];
+
+        function recalculateWordImportState() {
+            const report = wordImportFileMeta?.report || null;
+            const orphanErrors = wordImportFileMeta?.orphanErrors || [];
+            const totalHeadings = typeof wordImportFileMeta?.totalHeadings === 'number'
+                ? wordImportFileMeta.totalHeadings
+                : (pendingImportQuestions.length + wordImportDeletedQuestions.length);
+            const recalculated = recalculateWordImportVerification(
+                pendingImportQuestions,
+                wordImportDeletedQuestions,
+                report,
+                { orphanErrors, totalHeadings }
+            );
+            wordImportVerification = recalculated;
+            if (wordImportFileMeta) {
+                wordImportFileMeta.verification = recalculated;
+            }
+            return recalculated;
+        }
 
         window.showImportModal = function showImportModal() {
             const modalContent = `
-                <div class="p-4 sm:p-6 md:p-8 w-full">
-                    <div class="flex items-center justify-between border-b border-gray-100 pb-3 mb-4">
-                        <div class="flex items-center gap-3">
-                            <div class="w-10 h-10 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center text-xl shrink-0">
+                <div class="p-3.5 sm:p-5 w-full h-full max-h-full flex flex-col box-border overflow-hidden">
+                    <div class="flex items-center justify-between border-b border-gray-100 pb-2.5 mb-3 shrink-0 pr-10">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-9 h-9 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center text-lg shrink-0">
                                 📥
                             </div>
-                            <div>
-                                <h3 class="text-lg sm:text-xl md:text-2xl font-black text-gray-800 leading-tight">Import câu hỏi từ Word (.docx)</h3>
-                                <p class="text-xs sm:text-sm text-gray-500 mt-0.5">Hỗ trợ trích xuất đầy đủ 4 dạng câu hỏi, hình ảnh minh họa và công thức toán học</p>
+                            <div class="min-w-0">
+                                <h3 class="text-base sm:text-lg md:text-xl font-black text-gray-800 leading-tight truncate">Import câu hỏi từ Word (.docx)</h3>
+                                <p class="text-[11px] sm:text-xs text-gray-500 mt-0.5 truncate">Hỗ trợ trích xuất đầy đủ 4 dạng câu hỏi, hình ảnh minh họa và công thức toán học</p>
                             </div>
                         </div>
                     </div>
                     
                     <!-- Tabs chọn kiểu định dạng đáp án -->
-                    <div class="flex border-b border-gray-200 mb-4 bg-gray-100/70 p-1 rounded-xl gap-1">
-                        <button type="button" id="tab-default" class="flex-1 py-2 px-3 text-xs sm:text-sm font-bold text-blue-600 bg-white shadow-xs rounded-lg border-b-2 border-blue-600 focus:outline-none transition-all" onclick="switchImportTab('default')">Từ khóa "Đáp án:" (Chuẩn)</button>
-                        <button type="button" id="tab-underline" class="flex-1 py-2 px-3 text-xs sm:text-sm font-semibold text-gray-500 rounded-lg hover:text-gray-700 focus:outline-none transition-all" onclick="switchImportTab('underline')">Đáp án GẠCH CHÂN</button>
-                        <button type="button" id="tab-bold" class="flex-1 py-2 px-3 text-xs sm:text-sm font-semibold text-gray-500 rounded-lg hover:text-gray-700 focus:outline-none transition-all" onclick="switchImportTab('bold')">Đáp án IN ĐẬM</button>
+                    <div class="flex border-b border-gray-200 mb-3 bg-gray-100/70 p-1 rounded-xl gap-1 shrink-0">
+                        <button type="button" id="tab-default" class="flex-1 py-1.5 sm:py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-bold text-blue-600 bg-white shadow-xs rounded-lg border-b-2 border-blue-600 focus:outline-none transition-all" onclick="switchImportTab('default')">Từ khóa "Đáp án:" (Chuẩn)</button>
+                        <button type="button" id="tab-underline" class="flex-1 py-1.5 sm:py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold text-gray-500 rounded-lg hover:text-gray-700 focus:outline-none transition-all" onclick="switchImportTab('underline')">Đáp án GẠCH CHÂN</button>
+                        <button type="button" id="tab-bold" class="flex-1 py-1.5 sm:py-2 px-2.5 sm:px-3 text-xs sm:text-sm font-semibold text-gray-500 rounded-lg hover:text-gray-700 focus:outline-none transition-all" onclick="switchImportTab('bold')">Đáp án IN ĐẬM</button>
                     </div>
                     <input type="hidden" id="import-answer-format" value="default">
 
-                    <!-- Tab Mặc định: Từ khóa "Đáp án:" -->
-                    <div id="content-default" class="mb-5 p-4 sm:p-5 bg-blue-50/70 border border-blue-100 rounded-2xl">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mb-3">
-                            <h4 class="font-bold text-blue-800 text-sm sm:text-base flex items-center gap-2">
-                                <span class="text-base">📋</span> Cú pháp định dạng chuẩn (Từ khóa "Đáp án:")
-                            </h4>
-                            <span class="text-[11px] font-semibold text-blue-700 bg-blue-100/80 px-2.5 py-0.5 rounded-full inline-flex self-start sm:self-auto">Áp dụng cho cả 4 dạng câu hỏi</span>
+                    <!-- Phần nội dung cuộn được -->
+                    <div class="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3 custom-scrollbar">
+                        <!-- Khu vực tải file Word gọn gàng -->
+                        <div>
+                            <label for="import-file" class="block text-xs sm:text-sm font-bold text-gray-800 mb-1.5">Chọn file tài liệu Word (.docx)</label>
+                            <div id="docx-drop-zone" class="border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/25 hover:bg-blue-50/50 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 cursor-pointer transition flex flex-col sm:flex-row items-center justify-between gap-2 sm:gap-3" 
+                                 onclick="document.getElementById('import-file').click()"
+                                 ondragover="event.preventDefault(); this.classList.add('border-blue-500', 'bg-blue-50/60');"
+                                 ondragleave="this.classList.remove('border-blue-500', 'bg-blue-50/60');"
+                                 ondrop="event.preventDefault(); this.classList.remove('border-blue-500', 'bg-blue-50/60'); const f = event.dataTransfer.files[0]; if(f && f.name.toLowerCase().endsWith('.docx')){ document.getElementById('import-file').files = event.dataTransfer.files; document.getElementById('docx-file-name').textContent = 'Đã chọn: ' + f.name; document.getElementById('docx-file-name').classList.remove('hidden'); }">
+                                
+                                <div class="flex items-center gap-2.5 min-w-0 w-full sm:w-auto flex-1">
+                                    <div class="w-8 h-8 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                                        </svg>
+                                    </div>
+                                    <div class="min-w-0 flex-1 text-left">
+                                        <div class="text-xs sm:text-sm font-bold text-gray-800 truncate">Kéo thả hoặc bấm để chọn file Word (.docx)</div>
+                                        <div class="text-[11px] text-gray-500 truncate">Nhận diện công thức toán, hình ảnh & ký tự đặc biệt</div>
+                                        <span id="docx-file-name" class="mt-1 inline-flex items-center max-w-full truncate text-[11px] text-blue-700 font-bold bg-blue-100 px-2.5 py-0.5 rounded-full border border-blue-200 hidden"></span>
+                                    </div>
+                                </div>
+                                
+                                <button type="button" onclick="event.stopPropagation(); document.getElementById('import-file').click()" class="w-full sm:w-auto shrink-0 px-3 py-1.5 bg-blue-600 text-white shadow-xs hover:bg-blue-700 rounded-lg text-xs font-bold transition inline-flex items-center gap-1.5 justify-center whitespace-nowrap cursor-pointer">
+                                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"></path>
+                                    </svg>
+                                    <span>Duyệt tệp (.docx)</span>
+                                </button>
+                                
+                                <input type="file" id="import-file" accept=".docx" class="hidden" onchange="const f = this.files[0]; if(f){ document.getElementById('docx-file-name').textContent = 'Đã chọn: ' + f.name; document.getElementById('docx-file-name').classList.remove('hidden'); }">
+                            </div>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <!-- [4-1] -->
-                            <div class="bg-white p-3 rounded-xl border border-blue-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-blue-700 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-blue-500"></span> [4-1] Trắc nghiệm 4 chọn 1
-                                    </p>
-                                    <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
+
+                        <!-- Thanh tiến trình Import -->
+                        <div id="import-progress-container" class="hidden p-3 bg-blue-50/60 border border-blue-100 rounded-xl">
+                            <div class="flex justify-between items-center mb-1.5 text-xs font-semibold text-blue-600 gap-2">
+                                <span id="import-progress-status" class="flex items-center gap-1.5 min-w-0 truncate">
+                                    <svg class="animate-spin h-3.5 w-3.5 text-blue-500 shrink-0" fill="none" viewBox="0 0 24 24">
+                                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                    Đang xử lý bóc tách dữ liệu câu hỏi từ file Word...
+                                </span>
+                                <span id="import-progress-percent" class="font-bold shrink-0">0%</span>
+                            </div>
+                            <div class="w-full bg-gray-100 rounded-full h-2 overflow-hidden p-[1px] border border-gray-200">
+                                <div id="import-progress-bar" class="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                            </div>
+                        </div>
+
+                        <!-- Tab Mặc định: Từ khóa "Đáp án:" -->
+                        <div id="content-default" class="p-3 sm:p-3.5 bg-blue-50/70 border border-blue-100 rounded-xl">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                                <h4 class="font-bold text-blue-800 text-xs sm:text-sm flex items-center gap-1.5">
+                                    <span class="text-sm">📋</span> Cú pháp định dạng chuẩn (Từ khóa "Đáp án:")
+                                </h4>
+                                <span class="text-[11px] font-semibold text-blue-700 bg-blue-100/80 px-2 py-0.5 rounded-full inline-flex self-start sm:self-auto">Áp dụng cho cả 4 dạng câu hỏi</span>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                <!-- [4-1] -->
+                                <div class="bg-white p-2.5 rounded-lg border border-blue-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-blue-700 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span> [4-1] Trắc nghiệm 4 chọn 1
+                                        </p>
+                                        <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
 A. Đáp án A
 B. Đáp án B
 C. Đáp án C
 D. Đáp án D
 Đáp án: A</pre>
+                                    </div>
                                 </div>
-                            </div>
-                            
-                            <!-- [TF4] -->
-                            <div class="bg-white p-3 rounded-xl border border-blue-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-emerald-700 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-emerald-500"></span> [TF4] Đúng / Sai (4 ý)
-                                    </p>
-                                    <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
+                                
+                                <!-- [TF4] -->
+                                <div class="bg-white p-2.5 rounded-lg border border-blue-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-emerald-700 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> [TF4] Đúng / Sai (4 ý)
+                                        </p>
+                                        <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
 A. Phát biểu 1
 B. Phát biểu 2
 C. Phát biểu 3
 D. Phát biểu 4
 Đáp án: A&C</pre>
+                                    </div>
                                 </div>
-                            </div>
-                            
-                            <!-- [SQ] -->
-                            <div class="bg-white p-3 rounded-xl border border-blue-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-amber-700 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-amber-500"></span> [SQ] Trả lời ngắn
-                                    </p>
-                                    <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 3: [BAI 2][VD][SQ] Nội dung câu hỏi
+                                
+                                <!-- [SQ] -->
+                                <div class="bg-white p-2.5 rounded-lg border border-blue-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-amber-700 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> [SQ] Trả lời ngắn
+                                        </p>
+                                        <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 3: [BAI 2][VD][SQ] Nội dung câu hỏi
 Đáp án: 123</pre>
+                                    </div>
                                 </div>
-                            </div>
-                            
-                            <!-- [TL] -->
-                            <div class="bg-white p-3 rounded-xl border border-blue-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-purple-700 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-purple-500"></span> [TL] Tự luận
-                                    </p>
-                                    <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 4: [BAI 3][VD][TL] Nội dung câu hỏi
+                                
+                                <!-- [TL] -->
+                                <div class="bg-white p-2.5 rounded-lg border border-blue-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-purple-700 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span> [TL] Tự luận
+                                        </p>
+                                        <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto">Câu 4: [BAI 3][VD][TL] Nội dung câu hỏi
 Đáp án: Hướng dẫn chấm chi tiết...</pre>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
 
-                    <!-- Tab Gạch Chân -->
-                    <div id="content-underline" class="mb-5 p-4 sm:p-5 bg-purple-50/70 border border-purple-100 rounded-2xl hidden">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mb-3">
-                            <h4 class="font-bold text-purple-800 text-sm sm:text-base flex items-center gap-2">
-                                <span class="text-base">📋</span> Hướng dẫn định dạng (Đáp án GẠCH CHÂN trực tiếp trong Word)
-                            </h4>
-                            <span class="text-[11px] font-semibold text-purple-700 bg-purple-100/80 px-2.5 py-0.5 rounded-full inline-flex self-start sm:self-auto">Gạch chân chữ cái hoặc nội dung đáp án</span>
-                        </div>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div class="bg-white p-3 rounded-xl border border-purple-100 shadow-2xs flex flex-col">
-                                <p class="text-xs font-bold text-purple-700 mb-1.5 flex items-center gap-1.5">
-                                    <span class="w-2 h-2 rounded-full bg-purple-500"></span> [4-1] Trắc nghiệm 4 chọn 1:
-                                </p>
-                                <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
+                        <!-- Tab Gạch Chân -->
+                        <div id="content-underline" class="p-3 sm:p-3.5 bg-purple-50/70 border border-purple-100 rounded-xl hidden">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                                <h4 class="font-bold text-purple-800 text-xs sm:text-sm flex items-center gap-1.5">
+                                    <span class="text-sm">📋</span> Hướng dẫn định dạng (Đáp án GẠCH CHÂN trực tiếp trong Word)
+                                </h4>
+                                <span class="text-[11px] font-semibold text-purple-700 bg-purple-100/80 px-2 py-0.5 rounded-full inline-flex self-start sm:self-auto">Gạch chân chữ cái hoặc nội dung đáp án</span>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                                <div class="bg-white p-2.5 rounded-lg border border-purple-100 shadow-2xs flex flex-col">
+                                    <p class="text-[11px] font-bold text-purple-700 mb-1 flex items-center gap-1.5">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span> [4-1] Trắc nghiệm 4 chọn 1:
+                                    </p>
+                                    <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
 A. Đáp án sai
 <u><span style="font-weight:bold; color:#7e22ce;">B. Đáp án đúng (được gạch chân)</span></u>
 C. Đáp án sai
 D. Đáp án sai</pre>
-                            </div>
-                            
-                            <div class="bg-white p-3 rounded-xl border border-purple-100 shadow-2xs flex flex-col">
-                                <p class="text-xs font-bold text-purple-700 mb-1.5 flex items-center gap-1.5">
-                                    <span class="w-2 h-2 rounded-full bg-purple-500"></span> [TF4] Đúng / Sai (4 ý):
-                                </p>
-                                <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
+                                </div>
+                                
+                                <div class="bg-white p-2.5 rounded-lg border border-purple-100 shadow-2xs flex flex-col">
+                                    <p class="text-[11px] font-bold text-purple-700 mb-1 flex items-center gap-1.5">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span> [TF4] Đúng / Sai (4 ý):
+                                    </p>
+                                    <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
 <u><span style="font-weight:bold; color:#7e22ce;">A. Phát biểu ĐÚNG (gạch chân)</span></u>
 B. Phát biểu SAI
 <u><span style="font-weight:bold; color:#7e22ce;">C. Phát biểu ĐÚNG (gạch chân)</span></u>
 D. Phát biểu SAI</pre>
-                            </div>
-                            
-                            <div class="bg-white p-3 rounded-xl border border-purple-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-purple-700 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-purple-500"></span> [SQ] & [TL]:
-                                    </p>
-                                    <p class="text-xs text-gray-600 mt-1">Câu tự luận ngắn [SQ] và tự luận [TL] vẫn dùng dòng <code class="bg-purple-100 px-1.5 py-0.5 rounded text-purple-800 font-mono text-[11px]">Đáp án: ...</code> như tab mặc định.</p>
                                 </div>
-                                <div class="mt-3 p-2.5 bg-purple-50 rounded-xl text-xs text-purple-700 font-medium border border-purple-100">
-                                    💡 <b>Mẹo:</b> Có thể gạch chân toàn bộ nội dung đáp án hoặc chỉ gạch chân chữ cái đầu (A, B, C, D).
+                                
+                                <div class="bg-white p-2.5 rounded-lg border border-purple-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-purple-700 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span> [SQ] & [TL]:
+                                        </p>
+                                        <p class="text-xs text-gray-600 mt-1">Câu tự luận ngắn [SQ] và tự luận [TL] vẫn dùng dòng <code class="bg-purple-100 px-1.5 py-0.5 rounded text-purple-800 font-mono text-[11px]">Đáp án: ...</code> như tab mặc định.</p>
+                                    </div>
+                                    <div class="mt-2 p-2 bg-purple-50 rounded-lg text-[11px] text-purple-700 font-medium border border-purple-100">
+                                        💡 <b>Mẹo:</b> Có thể gạch chân toàn bộ nội dung đáp án hoặc chỉ gạch chân chữ cái đầu (A, B, C, D).
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
 
-                    <!-- Tab In Đậm -->
-                    <div id="content-bold" class="mb-5 p-4 sm:p-5 bg-amber-50/70 border border-amber-100 rounded-2xl hidden">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mb-3">
-                            <h4 class="font-bold text-amber-800 text-sm sm:text-base flex items-center gap-2">
-                                <span class="text-base">📋</span> Hướng dẫn định dạng (Đáp án IN ĐẬM trực tiếp trong Word)
-                            </h4>
-                            <span class="text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2.5 py-0.5 rounded-full inline-flex self-start sm:self-auto">In đậm chữ cái hoặc nội dung đáp án</span>
-                        </div>
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-                            <div class="bg-white p-3 rounded-xl border border-amber-100 shadow-2xs flex flex-col">
-                                <p class="text-xs font-bold text-amber-800 mb-1.5 flex items-center gap-1.5">
-                                    <span class="w-2 h-2 rounded-full bg-amber-600"></span> [4-1] Trắc nghiệm 4 chọn 1:
-                                </p>
-                                <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
+                        <!-- Tab In Đậm -->
+                        <div id="content-bold" class="p-3 sm:p-3.5 bg-amber-50/70 border border-amber-100 rounded-xl hidden">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                                <h4 class="font-bold text-amber-800 text-xs sm:text-sm flex items-center gap-1.5">
+                                    <span class="text-sm">📋</span> Hướng dẫn định dạng (Đáp án IN ĐẬM trực tiếp trong Word)
+                                </h4>
+                                <span class="text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full inline-flex self-start sm:self-auto">In đậm chữ cái hoặc nội dung đáp án</span>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                                <div class="bg-white p-2.5 rounded-lg border border-amber-100 shadow-2xs flex flex-col">
+                                    <p class="text-[11px] font-bold text-amber-800 mb-1 flex items-center gap-1.5">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span> [4-1] Trắc nghiệm 4 chọn 1:
+                                    </p>
+                                    <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 1: [BAI 1][NB][4-1] Nội dung câu hỏi
 A. Đáp án sai
 <strong><span style="color:#b45309;">B. Đáp án đúng (được in đậm)</span></strong>
 C. Đáp án sai
 D. Đáp án sai</pre>
-                            </div>
-                            
-                            <div class="bg-white p-3 rounded-xl border border-amber-100 shadow-2xs flex flex-col">
-                                <p class="text-xs font-bold text-amber-800 mb-1.5 flex items-center gap-1.5">
-                                    <span class="w-2 h-2 rounded-full bg-amber-600"></span> [TF4] Đúng / Sai (4 ý):
-                                </p>
-                                <pre class="bg-slate-50 p-2.5 rounded-lg text-[11px] font-mono leading-relaxed text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
+                                </div>
+                                
+                                <div class="bg-white p-2.5 rounded-lg border border-amber-100 shadow-2xs flex flex-col">
+                                    <p class="text-[11px] font-bold text-amber-800 mb-1 flex items-center gap-1.5">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span> [TF4] Đúng / Sai (4 ý):
+                                    </p>
+                                    <pre class="bg-slate-50 p-2 rounded-md text-[11px] font-mono leading-snug text-slate-800 border border-slate-200/60 overflow-x-auto flex-1">Câu 2: [BAI 1][TH][TF4] Nội dung câu hỏi
 <strong><span style="color:#b45309;">A. Phát biểu ĐÚNG (in đậm)</span></strong>
 B. Phát biểu SAI
 <strong><span style="color:#b45309;">C. Phát biểu ĐÚNG (in đậm)</span></strong>
 D. Phát biểu SAI</pre>
-                            </div>
-                            
-                            <div class="bg-white p-3 rounded-xl border border-amber-100 shadow-2xs flex flex-col justify-between">
-                                <div>
-                                    <p class="text-xs font-bold text-amber-800 mb-1.5 flex items-center gap-1.5">
-                                        <span class="w-2 h-2 rounded-full bg-amber-600"></span> [SQ] & [TL]:
-                                    </p>
-                                    <p class="text-xs text-gray-600 mt-1">Câu tự luận ngắn [SQ] và tự luận [TL] vẫn dùng dòng <code class="bg-amber-100 px-1.5 py-0.5 rounded text-amber-800 font-mono text-[11px]">Đáp án: ...</code> như tab mặc định.</p>
                                 </div>
-                                <div class="mt-3 p-2.5 bg-amber-50 rounded-xl text-xs text-amber-700 font-medium border border-amber-100">
-                                    💡 <b>Mẹo:</b> Chỉ in đậm chữ cái hoặc toàn bộ nội dung phương án đúng. Không in đậm cả 4 nhãn A–D để đánh dấu đáp án; nếu cần in đậm để nhấn mạnh một phần nội dung hoặc có Equation Word, hãy ghi thêm dòng <b>Đáp án: ...</b> để xác nhận. Có thể in đậm toàn bộ nội dung đáp án hoặc chỉ in đậm chữ cái đầu (A, B, C, D).
+                                
+                                <div class="bg-white p-2.5 rounded-lg border border-amber-100 shadow-2xs flex flex-col justify-between">
+                                    <div>
+                                        <p class="text-[11px] font-bold text-amber-800 mb-1 flex items-center gap-1.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span> [SQ] & [TL]:
+                                        </p>
+                                        <p class="text-xs text-gray-600 mt-1">Câu tự luận ngắn [SQ] và tự luận [TL] vẫn dùng dòng <code class="bg-amber-100 px-1.5 py-0.5 rounded text-amber-800 font-mono text-[11px]">Đáp án: ...</code> như tab mặc định.</p>
+                                    </div>
+                                    <div class="mt-2 p-2 bg-amber-50 rounded-lg text-[11px] text-amber-700 font-medium border border-amber-100">
+                                        💡 <b>Mẹo:</b> Chỉ in đậm chữ cái hoặc toàn bộ nội dung phương án đúng. Nếu có Equation Word, hãy ghi thêm dòng <b>Đáp án: ...</b> để xác nhận.
+                                    </div>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Khu vực tải file Word -->
-                    <div class="mb-5">
-                        <label class="block text-sm font-bold text-gray-800 mb-2">Chọn file tài liệu Word (.docx)</label>
-                        <div id="docx-drop-zone" class="border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/20 hover:bg-blue-50/40 rounded-2xl p-6 md:p-8 text-center cursor-pointer transition flex flex-col items-center justify-center gap-3 shadow-inner" 
-                             onclick="document.getElementById('import-file').click()"
-                             ondragover="event.preventDefault(); this.classList.add('border-blue-500', 'bg-blue-50/60');"
-                             ondragleave="this.classList.remove('border-blue-500', 'bg-blue-50/60');"
-                             ondrop="event.preventDefault(); this.classList.remove('border-blue-500', 'bg-blue-50/60'); const f = event.dataTransfer.files[0]; if(f && f.name.endsWith('.docx')){ document.getElementById('import-file').files = event.dataTransfer.files; document.getElementById('docx-file-name').textContent = 'Đã chọn: ' + f.name; document.getElementById('docx-file-name').classList.remove('hidden'); }">
-                            
-                            <div class="w-14 h-14 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center shadow-sm">
-                                <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-                                </svg>
-                            </div>
-                            
-                            <div class="flex flex-col gap-1 items-center">
-                                <span class="text-sm md:text-base font-bold text-gray-800">Kéo thả file Word (.docx) vào đây hoặc bấm để tải lên</span>
-                                <span class="text-xs text-gray-500">Tự động nhận diện công thức toán học, ký tự đặc biệt và trích xuất hình ảnh câu hỏi</span>
-                                <button type="button" class="mt-2 px-5 py-2.5 bg-blue-600 text-white shadow-md hover:bg-blue-700 rounded-xl text-xs sm:text-sm font-bold transition inline-flex items-center gap-2 justify-center">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"></path>
-                                    </svg>
-                                    Duyệt tệp từ thiết bị (.docx)
-                                </button>
-                            </div>
-                            
-                            <span id="docx-file-name" class="text-xs md:text-sm text-blue-700 font-bold bg-blue-100 px-4 py-1.5 rounded-full border border-blue-200 mt-1 hidden"></span>
-                            <input type="file" id="import-file" accept=".docx" class="hidden" onchange="const f = this.files[0]; if(f){ document.getElementById('docx-file-name').textContent = 'Đã chọn: ' + f.name; document.getElementById('docx-file-name').classList.remove('hidden'); }">
-                        </div>
-                    </div>
-
-                    <!-- Thanh tiến trình Import -->
-                    <div id="import-progress-container" class="mb-5 hidden p-4 bg-blue-50/50 border border-blue-100 rounded-2xl">
-                        <div class="flex justify-between items-center mb-1.5 text-xs font-semibold text-blue-600">
-                            <span id="import-progress-status" class="flex items-center gap-1.5">
-                                <svg class="animate-spin h-3.5 w-3.5 text-blue-500" fill="none" viewBox="0 0 24 24">
-                                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                </svg>
-                                Đang xử lý bóc tách dữ liệu câu hỏi từ file Word...
-                            </span>
-                            <span id="import-progress-percent" class="font-bold">0%</span>
-                        </div>
-                        <div class="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden p-[1px] border border-gray-200">
-                            <div id="import-progress-bar" class="bg-blue-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
-                        </div>
-                    </div>
-
-                    <!-- Nút thao tác -->
-                    <div class="flex justify-end items-center gap-2.5 pt-3 border-t border-gray-100">
-                        <button id="import-btn-cancel" onclick="closeModal()" class="px-5 py-2.5 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition text-sm">Hủy bỏ</button>
-                        <button id="import-btn-submit" onclick="importQuestions()" class="px-6 py-2.5 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition shadow-md text-sm flex items-center gap-2">
+                    <!-- Nút thao tác luôn ghim ở cuối modal -->
+                    <div class="pt-3 mt-2.5 border-t border-gray-100 flex flex-wrap sm:flex-nowrap justify-end items-center gap-2.5 shrink-0 bg-white">
+                        <button id="import-btn-cancel" type="button" onclick="closeModal()" class="flex-1 sm:flex-none px-4 sm:px-5 py-2.5 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition text-xs sm:text-sm whitespace-nowrap cursor-pointer">Hủy bỏ</button>
+                        <button id="import-btn-submit" type="button" onclick="importQuestions()" class="flex-1 sm:flex-none px-5 sm:px-6 py-2.5 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition shadow-md text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer">
                             <span>📥</span>
                             <span>Bắt đầu Import</span>
                         </button>
@@ -13655,14 +13695,21 @@ D. Phát biểu SAI</pre>
                 updateProgress('Đang phân tích cấu trúc câu hỏi & đối soát định dạng...', 85);
                 await new Promise(resolve => setTimeout(resolve, 200));
 
-                const { questions: parsedQuestions, errors } = parseQuestionsFromObjects(lines, answerFormat);
+                const { questions: parsedQuestions, errors, orphanErrors } = parseQuestionsFromObjects(lines, answerFormat);
                 // Normalize answer keys before source-equation token mapping.
                 // Student TF4 grading expects an '&'-joined list of true statements.
                 for (const [index, q] of parsedQuestions.entries()) {
                     const answerVerdict = normalizeWordImportAnswer(q.type,q.answer);
                     if (!answerVerdict.ok) {
-                        errors.push({type:'answer',line:index+1,
-                            message:'Đáp án câu '+(index+1)+': '+answerVerdict.reason});
+                        const msg = 'Đáp án câu '+(q.__questionNumber || (index+1))+': '+answerVerdict.reason;
+                        errors.push({type:'answer',line:q.__sourceLine || (index+1),message:msg});
+                        if (!Array.isArray(q.__questionStructuralErrors)) q.__questionStructuralErrors = [];
+                        if (!q.__questionStructuralErrors.some(x =>
+                            String(x).includes(answerVerdict.reason) ||
+                            /thiếu dòng "Đáp án:"|Không tìm thấy đáp án đúng/i.test(String(x))
+                        )) {
+                            q.__questionStructuralErrors.push(msg);
+                        }
                     } else {
                         q.answer = answerVerdict.value;
                     }
@@ -13671,58 +13718,38 @@ D. Phát biểu SAI</pre>
                 const headings=lines.filter(line=>
                     /^Câu\s*\d+[:.：]?/i.test(String(line.text||'').replace(/\[\[\/?(?:U|B)\]\]/g,'').trim())
                 ).length;
-                const mappedImages=parsedQuestions.reduce((total,q)=>{
-                    const choices=q.options && typeof q.options==='object' ? q.options : {};
-                    const optionImages=['A','B','C','D'].filter(k=>Boolean(choices[k]?.image)).length;
-                    return total + Number(Boolean(q.image)) + optionImages + Number(Boolean(choices.answerImage));
-                },0);
-                if(documentReport.imageCount!==mappedImages){
-                    verification.documentIssues.push({
-                        kind:'image_count',
-                        reason:'Word có '+documentReport.imageCount+' ảnh nhưng câu hỏi phân tích chỉ liên kết '+
-                            mappedImages+' ảnh. Không được bỏ mất hoặc tự ghép nhầm ảnh.'
-                    });
-                }
-                if(headings!==parsedQuestions.length){
-                    verification.documentIssues.push({
-                        kind:'count',
-                        reason:'Phát hiện '+headings+' tiêu đề câu hỏi trong Word nhưng chỉ phân tích được '+
-                            parsedQuestions.length+' câu. Không được tự động bỏ sót.'
-                    });
-                }
-                for(const err of errors){
-                    verification.documentIssues.push({
-                        kind:'structure',
-                        reason:'Dòng '+(err.line||'?')+': '+(err.message||err.type||'Lỗi cấu trúc câu hỏi')
-                    });
-                }
-                verification.stats.documentIssues=verification.documentIssues.length;
-                wordImportVerification=verification;
-                wordImportFileMeta.verification=verification;
-
-
-                if (errors.length > 0) {
-                    showImportErrorModal(errors);
-                    // Vẫn cho phép xem trước những câu hợp lệ nếu có
-                    if (parsedQuestions.length === 0) return;
-                }
-
-                if (parsedQuestions.length === 0) {
-                    showToast('Không tìm thấy dữ liệu câu hỏi hợp lệ!', 'warning');
-                    return;
-                }
 
                 if (currentUser) {
-                    parsedQuestions.forEach(q => {
+                    verification.questions.forEach(q => {
                         q.creatorId = currentUser.id;
                     });
+                }
+
+                pendingImportQuestions = verification.questions;
+                wordImportDeletedQuestions = [];
+                wordImportFileMeta.orphanErrors = orphanErrors || [];
+                wordImportFileMeta.totalHeadings = headings;
+                const state = recalculateWordImportState();
+
+                if (pendingImportQuestions.length === 0) {
+                    if (errors.length > 0) {
+                        showImportErrorModal(errors);
+                    } else {
+                        showToast('Không tìm thấy dữ liệu câu hỏi hợp lệ!', 'warning');
+                    }
+                    return;
                 }
 
                 updateProgress('Nạp câu hỏi thành công! Đang tải bản xem trước...', 100);
                 await new Promise(resolve => setTimeout(resolve, 200));
 
-                pendingImportQuestions = verification.questions;
                 showImportPreviewModal();
+                if (state.errorQuestions.length > 0) {
+                    showToast(
+                        `Phát hiện ${state.errorQuestions.length}/${pendingImportQuestions.length} câu có lỗi định dạng. Bạn có thể Sửa/Xóa câu lỗi hoặc Lưu ${state.validQuestions.length} câu hợp lệ & xuất Excel báo cáo.`,
+                        'warning'
+                    );
+                }
             } catch (error) {
                 console.error('Import error:', error);
                 showToast('Lỗi đọc hoặc kiểm chứng Word: '+(error.message||error),'error');
@@ -13739,52 +13766,304 @@ D. Phát biểu SAI</pre>
     }
 }
 
+        let lastCompletedWordImportReport = null;
+
+        window.exportCurrentWordImportExcel = function exportCurrentWordImportExcel(savedMode = false, savedIds = null, importKey = '') {
+            try {
+                let rows = [];
+                let fileName = wordImportFileMeta?.fileName || 'File_Word.docx';
+                let resolvedImportKey = importKey || '';
+                let resolvedSavedMode = Boolean(savedMode);
+
+                if (resolvedSavedMode && (!pendingImportQuestions || pendingImportQuestions.length === 0) && lastCompletedWordImportReport?.rows?.length) {
+                    rows = lastCompletedWordImportReport.rows;
+                    fileName = lastCompletedWordImportReport.fileName || fileName;
+                    resolvedImportKey = resolvedImportKey || lastCompletedWordImportReport.importKey || '';
+                } else {
+                    recalculateWordImportState();
+                    rows = buildWordImportResultRows(
+                        pendingImportQuestions,
+                        wordImportDeletedQuestions,
+                        { saved: resolvedSavedMode, savedIds }
+                    );
+                }
+
+                if (!rows.length) {
+                    showToast('Không có dữ liệu câu hỏi để xuất báo cáo Excel.', 'warning');
+                    return;
+                }
+                const bytes = generateWordImportResultExcel(rows, {
+                    fileName,
+                    saved: resolvedSavedMode,
+                    importKey: resolvedImportKey
+                });
+                const blob = new Blob([bytes], {
+                    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                const cleanBase = String(fileName).replace(/\.docx$/i, '').replace(/[^\w\d_-]+/g, '_').slice(0, 60) || 'Word';
+                a.href = url;
+                a.download = `Ket_Qua_Import_Word_${cleanBase}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 400);
+            } catch (err) {
+                console.error('Lỗi xuất Excel kết quả import Word:', err);
+                showToast('Không thể xuất file Excel kết quả import: ' + (err.message || err), 'error');
+            }
+        };
+
+        window.showWordImportResultSummaryModal = function showWordImportResultSummaryModal(report) {
+            if (report) {
+                lastCompletedWordImportReport = report;
+            }
+            const data = report || lastCompletedWordImportReport;
+            if (!data) return;
+            const totalCount = Number(data.totalCount || 0);
+            const savedCount = Number(data.savedCount || 0);
+            const failedCount = Number(data.failedCount || 0);
+            const skippedErrorCount = Number(data.skippedErrorCount || 0);
+            const deletedCount = Number(data.deletedCount || 0);
+            const savedRows = Array.isArray(data.savedRows) ? data.savedRows : [];
+            const failedRows = Array.isArray(data.failedRows) ? data.failedRows : [];
+            const hasFailures = failedCount > 0;
+
+            const failedBreakdownText = hasFailures
+                ? [
+                    skippedErrorCount > 0 ? `${skippedErrorCount} câu lỗi định dạng` : '',
+                    deletedCount > 0 ? `${deletedCount} câu đã xóa khi xem trước` : ''
+                ].filter(Boolean).join(' • ')
+                : 'Không có câu lỗi';
+
+            const failedItemsHtml = failedRows.length > 0 ? `
+                <div class="rounded-2xl border border-red-200 bg-red-50/60 p-3.5 sm:p-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                        <h4 class="text-xs sm:text-sm font-black text-red-900 flex items-center gap-1.5">
+                            <span>❌</span>
+                            <span>Danh sách câu thất bại / không lưu (${failedRows.length} câu)</span>
+                        </h4>
+                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-800">${escapeHTML(failedBreakdownText)}</span>
+                    </div>
+                    <div class="space-y-2 max-h-48 overflow-y-auto pr-1 custom-scrollbar">
+                        ${failedRows.map(r => `
+                            <div class="p-2.5 rounded-xl bg-white border border-red-100 text-xs shadow-2xs">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span class="font-black text-red-700">${escapeHTML(r.questionLabel)}${r.sourceLine ? ` (Dòng ${escapeHTML(String(r.sourceLine))})` : ''}</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${r.statusCode === 'DELETED' ? 'bg-gray-100 text-gray-700' : 'bg-red-100 text-red-800'}">${escapeHTML(r.statusText)}</span>
+                                </div>
+                                <p class="mt-1 text-red-800 font-medium leading-relaxed">• Nguyên nhân: ${escapeHTML(r.errorReasons || 'Lỗi định dạng câu hỏi/đáp án')}</p>
+                                ${r.content ? `<p class="mt-1 text-[11px] text-gray-500 truncate">Nội dung: ${escapeHTML(String(r.content).slice(0, 140))}</p>` : ''}
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            ` : '';
+
+            const savedItemsHtml = savedRows.length > 0 ? `
+                <div class="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 sm:p-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                        <h4 class="text-xs sm:text-sm font-black text-emerald-900 flex items-center gap-1.5">
+                            <span>✅</span>
+                            <span>Danh sách câu đã import thành công (${savedRows.length} câu)</span>
+                        </h4>
+                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">Đã lưu vào Ngân hàng câu hỏi</span>
+                    </div>
+                    <div class="space-y-1.5 max-h-48 overflow-y-auto pr-1 custom-scrollbar">
+                        ${savedRows.map(r => `
+                            <div class="px-3 py-2 rounded-xl bg-white border border-emerald-100 text-xs flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2 min-w-0 flex-1">
+                                    <span class="font-black text-emerald-700 shrink-0">${escapeHTML(r.questionLabel)}</span>
+                                    <span class="px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded text-[10px] font-bold shrink-0">${escapeHTML(r.type || '4-1')}</span>
+                                    <span class="px-1.5 py-0.5 bg-purple-50 text-purple-700 rounded text-[10px] font-bold shrink-0">${escapeHTML(r.level || 'NB')}</span>
+                                    <span class="text-gray-600 truncate">${escapeHTML(String(r.content || '').slice(0, 100) || '(Câu hỏi có hình ảnh/công thức)')}</span>
+                                </div>
+                                <span class="text-[11px] font-bold text-emerald-700 shrink-0">Đáp án: ${escapeHTML(String(r.answer || '').slice(0, 24) || 'Đã lưu')}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            ` : '';
+
+            const modalContent = `
+                <div id="word-import-result-summary-modal" class="p-4 sm:p-6 w-full h-full max-h-full flex flex-col box-border overflow-hidden">
+                    <div class="flex items-start gap-3.5 pb-4 border-b border-gray-100 shrink-0 pr-8">
+                        <div class="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl ${hasFailures ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'} flex items-center justify-center text-2xl shrink-0 shadow-xs">
+                            ${hasFailures ? '📋' : '✅'}
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <h3 class="text-lg sm:text-xl font-black text-gray-800 leading-tight">
+                                Kết quả Import câu hỏi từ file Word
+                            </h3>
+                            <p class="text-xs sm:text-sm text-gray-500 mt-0.5 truncate">
+                                Tệp: <b class="text-gray-700">${escapeHTML(data.fileName || 'File_Word.docx')}</b>
+                                ${data.importKey ? ` • Mã xác nhận: <span class="font-mono text-indigo-600 font-semibold">${escapeHTML(String(data.importKey).slice(0, 12))}</span>` : ''}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex-1 min-h-0 overflow-y-auto py-4 pr-1 space-y-4 custom-scrollbar">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div class="p-3.5 rounded-2xl border border-indigo-100 bg-indigo-50/70 flex flex-col justify-between">
+                                <span class="text-xs font-bold text-indigo-700 uppercase tracking-wide">Tổng số câu trong file</span>
+                                <div class="mt-1 flex items-baseline gap-1.5">
+                                    <span id="word-import-summary-total" class="text-2xl sm:text-3xl font-black text-indigo-900">${totalCount}</span>
+                                    <span class="text-xs font-bold text-indigo-700">câu hỏi</span>
+                                </div>
+                                <span class="mt-1 text-[11px] text-indigo-600 font-medium">Đã đối soát toàn bộ file Word</span>
+                            </div>
+
+                            <div class="p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 flex flex-col justify-between">
+                                <span class="text-xs font-bold text-emerald-700 uppercase tracking-wide">Import thành công</span>
+                                <div class="mt-1 flex items-baseline gap-1.5">
+                                    <span id="word-import-summary-saved" class="text-2xl sm:text-3xl font-black text-emerald-700">${savedCount}</span>
+                                    <span class="text-xs font-bold text-emerald-700">câu đã lưu</span>
+                                </div>
+                                <span class="mt-1 text-[11px] text-emerald-700 font-medium">Đã lưu an toàn vào Ngân hàng</span>
+                            </div>
+
+                            <div class="p-3.5 rounded-2xl border ${hasFailures ? 'border-red-200 bg-red-50/80' : 'border-gray-200 bg-gray-50'} flex flex-col justify-between">
+                                <span class="text-xs font-bold ${hasFailures ? 'text-red-700' : 'text-gray-600'} uppercase tracking-wide">Thất bại / Không lưu</span>
+                                <div class="mt-1 flex items-baseline gap-1.5">
+                                    <span id="word-import-summary-failed" class="text-2xl sm:text-3xl font-black ${hasFailures ? 'text-red-600' : 'text-gray-700'}">${failedCount}</span>
+                                    <span class="text-xs font-bold ${hasFailures ? 'text-red-700' : 'text-gray-600'}">câu</span>
+                                </div>
+                                <span class="mt-1 text-[11px] ${hasFailures ? 'text-red-700' : 'text-gray-500'} font-medium">${escapeHTML(failedBreakdownText)}</span>
+                            </div>
+                        </div>
+
+                        <div class="p-3.5 sm:p-4 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="min-w-0 flex-1">
+                                <p class="text-xs sm:text-sm font-black text-emerald-900 flex items-center gap-1.5">
+                                    <span>📊</span>
+                                    <span>Báo cáo Excel chi tiết từng câu thành công & câu lỗi</span>
+                                </p>
+                                <p class="text-xs text-emerald-800 mt-0.5 leading-relaxed">
+                                    File Excel gồm bảng tổng hợp trạng thái toàn bộ <b>${totalCount} câu</b> (${savedCount} câu thành công, ${failedCount} câu thất bại/không lưu) và sheet riêng ghi rõ nguyên nhân lỗi cụ thể của từng câu để chỉnh sửa dễ dàng.
+                                </p>
+                            </div>
+                            <button id="btn-export-word-import-result-excel" type="button" onclick="exportCurrentWordImportExcel(true)" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition flex items-center justify-center gap-2 shrink-0 cursor-pointer">
+                                <span>📥</span>
+                                <span>Xuất Excel kết quả chi tiết</span>
+                            </button>
+                        </div>
+
+                        ${failedItemsHtml}
+                        ${savedItemsHtml}
+                    </div>
+
+                    <div class="pt-3 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+                        <span class="text-xs text-gray-500 italic">
+                            ${escapeHTML(data.statusMessage || `Đã lưu thành công ${savedCount}/${totalCount} câu hỏi vào ngân hàng.`)}
+                        </span>
+                        <div class="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2.5">
+                            <button type="button" onclick="exportCurrentWordImportExcel(true)" class="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer">
+                                📊 Tải file Excel chi tiết
+                            </button>
+                            <button id="btn-close-word-import-summary" type="button" onclick="closeModal()" class="flex-1 sm:flex-none px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition cursor-pointer">
+                                Hoàn tất & Đóng
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            showModal(modalContent, 'question-authoring', true);
+        };
+
+        window.deleteAllErrorPendingQuestions = function deleteAllErrorPendingQuestions() {
+            const state = recalculateWordImportState();
+            if (!state.errorQuestions.length) {
+                showToast('Không còn câu hỏi nào bị lỗi!', 'info');
+                return;
+            }
+            const kept = [];
+            let removedCount = 0;
+            for (const q of pendingImportQuestions) {
+                if (q.__isImportValid) {
+                    kept.push(q);
+                } else {
+                    q.__deletedOnPreview = true;
+                    wordImportDeletedQuestions.push(q);
+                    removedCount++;
+                }
+            }
+            pendingImportQuestions = kept;
+            const nextState = recalculateWordImportState();
+            renderImportPreview();
+            showToast(
+                `Đã xóa ${removedCount} câu lỗi. Hiện còn ${nextState.validQuestions.length} câu hợp lệ sẵn sàng lưu!`,
+                'success'
+            );
+        };
+
         window.showImportPreviewModal = function showImportPreviewModal() {
             const modalContent = `
-                <div class="p-4 md:p-6 w-full">
-                    <div class="flex justify-between items-center mb-4">
-                        <h3 class="text-xl font-bold text-gray-800 flex items-center gap-2">
-                            <span class="text-2xl">🔍</span></u> Xem trước câu hỏi nhập từ file
+                <div class="p-4 sm:p-5 w-full h-full max-h-full flex flex-col box-border overflow-hidden">
+                    <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2.5 pb-3 border-b border-gray-100 shrink-0 pr-8">
+                        <h3 class="text-lg sm:text-xl font-bold text-gray-800 flex items-center gap-2 min-w-0">
+                            <span class="text-2xl shrink-0">🔍</span>
+                            <span class="truncate">Xem trước câu hỏi nhập từ file</span>
                         </h3>
-                        <span id="import-total-count" class="px-4 py-1.5 bg-indigo-100 text-indigo-700 rounded-full text-sm font-black shadow-sm">
-                            Tổng cộng: ${pendingImportQuestions.length} câu
-                        </span></u>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" onclick="exportCurrentWordImportExcel(false)" class="px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition shadow-sm flex items-center gap-1.5 cursor-pointer shrink-0">
+                                <span>📊</span>
+                                <span>Xuất Excel kết quả kiểm tra</span>
+                            </button>
+                            <button type="button" id="import-delete-all-errors-btn" onclick="deleteAllErrorPendingQuestions()" class="hidden px-3 py-1.5 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 transition shadow-sm flex items-center gap-1.5 cursor-pointer shrink-0">
+                                <span>🗑️</span>
+                                <span id="import-delete-all-errors-text">Xóa tất cả câu lỗi</span>
+                            </button>
+                            <span id="import-total-count" class="px-3.5 py-1.5 bg-indigo-100 text-indigo-700 rounded-full text-xs font-black shadow-sm">
+                                Tổng cộng: ${pendingImportQuestions.length} câu
+                            </span>
+                        </div>
                     </div>
                     
-                    <div id="import-preview-container" class="space-y-4 h-[calc(100vh-220px)] md:h-[calc(100vh-250px)] overflow-y-auto pr-2 mb-6 border-y border-gray-100 py-4 custom-scrollbar">
+                    <div id="import-preview-container" class="space-y-3.5 flex-1 min-h-0 overflow-y-auto pr-1.5 my-3 py-1 custom-scrollbar">
                         <!-- Preview items will be rendered here -->
                     </div>
                     
-                    <div id="finalize-progress-container" class="mb-5 hidden p-4 bg-blue-50/70 border border-blue-100 rounded-xl">
-                        <div class="flex justify-between items-center mb-2.5 text-sm font-semibold text-blue-700">
-                            <span id="finalize-progress-status" class="flex items-center gap-1.5">
-                                <svg class="animate-spin h-4 w-4 text-blue-600" fill="none" viewBox="0 0 24 24">
+                    <div id="finalize-progress-container" class="mb-3 hidden p-3.5 bg-blue-50/70 border border-blue-100 rounded-xl shrink-0">
+                        <div class="flex justify-between items-center mb-2 text-xs sm:text-sm font-semibold text-blue-700 gap-2">
+                            <span id="finalize-progress-status" class="flex items-center gap-1.5 min-w-0 truncate">
+                                <svg class="animate-spin h-4 w-4 text-blue-600 shrink-0" fill="none" viewBox="0 0 24 24">
                                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                                 </svg>
                                 Đang nén & đồng bộ dữ liệu hình ảnh lên R2...
-                            </span></u>
-                            <span id="finalize-progress-percent" class="text-blue-800 font-bold bg-white px-2.5 py-0.5 rounded-full border border-blue-100 text-xs">0%</span></u>
+                            </span>
+                            <span id="finalize-progress-percent" class="text-blue-800 font-bold bg-white px-2.5 py-0.5 rounded-full border border-blue-100 text-xs shrink-0">0%</span>
                         </div>
-                        <div class="w-full bg-white rounded-full h-3 overflow-hidden p-[2px] border border-blue-100">
-                            <div id="finalize-progress-bar" class="bg-blue-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                        <div class="w-full bg-white rounded-full h-2.5 overflow-hidden p-[2px] border border-blue-100">
+                            <div id="finalize-progress-bar" class="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style="width: 0%"></div>
                         </div>
                     </div>
 
-                    <div class="flex flex-col md:flex-row justify-between items-center gap-4">
-                        <p class="text-sm text-gray-500 italic text-center md:text-left">
-                            <span class="font-bold text-amber-600">💡 Mẹo:</span></u> Có thể chỉnh sửa nội dung bằng cách nhấn nút "Cập nhật" ở từng câu.
+                    <div class="pt-3 border-t border-gray-100 flex flex-col lg:flex-row lg:justify-between lg:items-center gap-3 shrink-0 min-w-0">
+                        <p class="text-xs sm:text-[13px] text-gray-500 italic text-center lg:text-left flex-1 min-w-0 leading-snug">
+                            <span class="font-bold text-amber-600 not-italic">💡 Mẹo:</span> Có thể <b>Sửa</b> hoặc <b>Xóa</b> trực tiếp câu lỗi trên form xem trước, hoặc nhấn lưu ngay các câu hợp lệ.
                         </p>
-                        <div class="flex gap-3 w-full md:w-auto">
-                            <button id="finalize-btn-cancel" onclick="pendingImportQuestions = []; closeModal();" class="flex-1 md:flex-none px-6 py-2 bg-gray-200 text-gray-700 font-bold rounded-xl hover:bg-gray-300 transition">Hủy bỏ</button>
-                            <button id="finalize-btn-submit" onclick="finalizeImport()" class="flex-1 md:flex-none px-8 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-black rounded-xl hover:from-blue-700 hover:to-indigo-700 transition">LƯU VÀO NGÂN HÀNG</button>
+                        <div class="flex flex-wrap items-center justify-end gap-2.5 w-full lg:w-auto min-w-0 max-w-full">
+                            <button id="finalize-btn-cancel" type="button" onclick="cancelWordImportPreview()" class="flex-1 sm:flex-none px-4 sm:px-5 py-2.5 bg-gray-100 text-gray-700 text-xs sm:text-sm font-bold rounded-xl hover:bg-gray-200 transition shrink-0 cursor-pointer">Hủy bỏ</button>
+                            <button id="finalize-btn-submit" type="button" onclick="finalizeImport()" class="flex-1 sm:flex-none px-5 sm:px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs sm:text-sm font-black rounded-xl hover:from-blue-700 hover:to-indigo-700 transition shadow-md hover:shadow-lg text-center leading-tight whitespace-normal break-words max-w-full cursor-pointer">LƯU VÀO NGÂN HÀNG</button>
                         </div>
                     </div>
                 </div>
             `;
             showModal(modalContent, 'question-authoring', true);
             renderImportPreview();
-        }
+        };
+
+        window.cancelWordImportPreview = function cancelWordImportPreview() {
+            pendingImportQuestions = [];
+            wordImportDeletedQuestions = [];
+            wordImportVerification = null;
+            wordImportFileMeta = null;
+            closeModal();
+        };
 
         function showImportErrorModal(errors) {
             const errorItems = errors.map(err => `
@@ -13851,50 +14130,146 @@ D. Phát biểu SAI</pre>
         function renderImportPreview() {
             const container = document.getElementById('import-preview-container');
             const totalCountEl = document.getElementById('import-total-count');
+            const deleteAllBtn = document.getElementById('import-delete-all-errors-btn');
+            const deleteAllText = document.getElementById('import-delete-all-errors-text');
+            const submitBtn = document.getElementById('finalize-btn-submit');
             if (!container) return;
 
+            const state = recalculateWordImportState();
+            const validCount = state.validQuestions.length;
+            const errorCount = state.errorQuestions.length;
+            const deletedCount = state.deletedQuestions.length;
+            const formulas = pendingImportQuestions.flatMap(q => q.__wordFormulaSources || []).length;
+
             if (totalCountEl) {
-                const remaining=pendingImportQuestions.filter(q=>q.__wordImportIssues?.length&&!q.__wordReviewed).length;
-                const formulas=pendingImportQuestions.flatMap(q=>q.__wordFormulaSources||[]).length;
-                totalCountEl.textContent='Tổng '+pendingImportQuestions.length+
-                    ' câu | '+formulas+' Equation | '+remaining+' câu cần kiểm tra';
+                totalCountEl.textContent =
+                    `Hiện có ${pendingImportQuestions.length} câu | Hợp lệ: ${validCount} | Lỗi: ${errorCount}` +
+                    (deletedCount > 0 ? ` | Đã xóa: ${deletedCount}` : '') +
+                    (formulas > 0 ? ` | ${formulas} Equation` : '');
+            }
+
+            if (deleteAllBtn && deleteAllText) {
+                if (errorCount > 0) {
+                    deleteAllBtn.classList.remove('hidden');
+                    deleteAllText.textContent = `Xóa tất cả câu lỗi (${errorCount})`;
+                } else {
+                    deleteAllBtn.classList.add('hidden');
+                }
+            }
+
+            if (submitBtn) {
+                if (state.globalOnlyDocumentIssues.length > 0 || validCount === 0) {
+                    submitBtn.disabled = true;
+                    submitBtn.classList.add('opacity-50', 'cursor-not-allowed');
+                    submitBtn.textContent = validCount === 0
+                        ? 'CHƯA CÓ CÂU HỢP LỆ ĐỂ LƯU'
+                        : 'CÒN LỖI CẤU TRÚC TOÀN FILE';
+                } else {
+                    submitBtn.disabled = false;
+                    submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                    submitBtn.textContent = errorCount > 0
+                        ? `💾 LƯU ${validCount} CÂU HỢP LỆ (BỎ QUA ${errorCount} CÂU LỖI)`
+                        : `💾 LƯU ${validCount} CÂU VÀO NGÂN HÀNG`;
+                }
             }
 
             if (pendingImportQuestions.length === 0) {
-                container.innerHTML = '<p class="text-center text-gray-500 py-8">Không có câu hỏi nào để hiển thị.</p>';
+                container.innerHTML = `
+                    <div class="text-center py-10 space-y-3">
+                        <p class="text-gray-600 font-semibold">Không còn câu hỏi nào trong danh sách xem trước${deletedCount > 0 ? ` (đã xóa ${deletedCount} câu)` : ''}.</p>
+                        ${deletedCount > 0 ? `
+                            <button type="button" onclick="exportCurrentWordImportExcel(false)" class="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition shadow-sm">
+                                📊 Xuất Excel danh sách ${deletedCount} câu đã xóa
+                            </button>
+                        ` : ''}
+                    </div>
+                `;
                 return;
             }
 
             container.replaceChildren();
-            const blockers=(wordImportVerification?.documentIssues||[]);
-            if(blockers.length) {
-                const alert=document.createElement('div');
-                alert.className='mb-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm';
-                alert.innerHTML='<p class="font-black text-red-800">⚠️ File Word còn '+
-                    blockers.length+' lỗi cấu trúc / hình ảnh; chưa được phép lưu.</p>'+
-                    blockers.slice(0,20).map(x=>
-                        '<p class="mt-1 text-xs text-red-700">• '+
-                        escapeHTML(String(x.reason||'Lỗi không xác định').slice(0,300))+'</p>'
+
+            if (state.globalOnlyDocumentIssues.length > 0) {
+                const globalAlert = document.createElement('div');
+                globalAlert.className = 'mb-3 rounded-xl border border-red-300 bg-red-50 p-3.5 text-sm';
+                globalAlert.innerHTML =
+                    '<p class="font-black text-red-800">⚠️ File Word còn ' +
+                    state.globalOnlyDocumentIssues.length +
+                    ' lỗi cấu trúc toàn cục (nằm ngoài phạm vi từng câu hỏi); cần khắc phục trong file Word trước khi lưu:</p>' +
+                    state.globalOnlyDocumentIssues.slice(0, 15).map(x =>
+                        '<p class="mt-1 text-xs text-red-700">• ' +
+                        escapeHTML(String(x.reason || 'Lỗi không xác định').slice(0, 300)) + '</p>'
                     ).join('');
-                container.replaceChildren(alert);
+                container.appendChild(globalAlert);
+            } else if (errorCount > 0) {
+                const questionAlert = document.createElement('div');
+                questionAlert.className = 'mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm';
+                questionAlert.innerHTML =
+                    '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                        '<p class="font-black text-amber-900">⚠️ Phát hiện ' + errorCount + ' câu hỏi còn lỗi định dạng / đáp án / công thức (' + validCount + ' câu đã hợp lệ 100%):</p>' +
+                        '<div class="flex flex-wrap gap-2">' +
+                            '<button type="button" onclick="deleteAllErrorPendingQuestions()" class="px-3 py-1 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 transition cursor-pointer">🗑️ Xóa nhanh ' + errorCount + ' câu lỗi</button>' +
+                            '<button type="button" onclick="exportCurrentWordImportExcel(false)" class="px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition cursor-pointer">📊 Xuất Excel chi tiết lỗi</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div class="mt-2 max-h-36 overflow-y-auto space-y-1 pr-1">' +
+                        state.questionDocumentIssues.slice(0, 30).map(x =>
+                            '<p class="text-xs text-red-700 font-medium">• ' +
+                            escapeHTML(String(x.reason || 'Lỗi không xác định').slice(0, 300)) + '</p>'
+                        ).join('') +
+                    '</div>' +
+                    '<p class="mt-2 text-xs text-amber-800 bg-white/80 p-2 rounded-lg border border-amber-200">' +
+                        '👉 <b>Cách xử lý:</b> Bạn có thể nhấn <b>Sửa</b> hoặc <b>Xóa</b> trực tiếp ở từng câu bị lỗi bên dưới để cập nhật lại trạng thái. ' +
+                        (validCount > 0
+                            ? 'Hoặc nhấn nút <b>"LƯU ' + validCount + ' CÂU HỢP LỆ (BỎ QUA ' + errorCount + ' CÂU LỖI)"</b> ở góc dưới để chỉ lưu các câu đúng và xem bảng tổng kết kèm nút xuất file Excel chi tiết.'
+                            : 'Vui lòng sửa ít nhất 1 câu hợp lệ để lưu vào ngân hàng.') +
+                    '</p>';
+                container.appendChild(questionAlert);
+            } else {
+                const okBanner = document.createElement('div');
+                okBanner.className = 'mb-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-sm flex flex-wrap items-center justify-between gap-2';
+                okBanner.innerHTML =
+                    '<div>' +
+                        '<p class="font-black text-emerald-800">✅ Tất cả ' + validCount + ' câu hỏi hiện tại đều hợp lệ 100% và sẵn sàng lưu vào ngân hàng!</p>' +
+                        (deletedCount > 0
+                            ? '<p class="text-xs text-emerald-700 mt-0.5">Đã xóa ' + deletedCount + ' câu lỗi trên form xem trước. Sau khi lưu, hệ thống sẽ hiển thị bảng kết quả tổng hợp và cho phép xuất file Excel chi tiết của toàn bộ ' + (validCount + deletedCount) + ' câu.</p>'
+                            : '<p class="text-xs text-emerald-700 mt-0.5">Sau khi lưu, hệ thống sẽ hiển thị bảng kết quả tổng hợp và nút xuất file Excel báo cáo chi tiết từng câu.</p>') +
+                    '</div>';
+                container.appendChild(okBanner);
             }
-            const cards = pendingImportQuestions.map((q, index) => `
-                <div class="p-4 border-2 border-gray-100 rounded-xl bg-white hover:border-blue-100 transition shadow-sm">
-                    <div class="flex justify-between items-start mb-3">
-                        <div class="flex flex-wrap gap-2">
-                            <span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-[10px] font-bold uppercase">${q.type}</span></u>
-                            <span class="px-2 py-0.5 bg-purple-100 text-purple-700 rounded text-[10px] font-bold uppercase">${q.level}</span></u>
-                            <span class="px-2 py-0.5 bg-gray-100 text-gray-700 rounded text-[10px] font-bold uppercase">${q.lesson || 'N/A'}</span></u>
+
+            const cards = pendingImportQuestions.map((q, index) => {
+                const qNumLabel = q.__questionNumber || (index + 1);
+                const isQValid = Boolean(q.__isImportValid);
+                const blockingReasons = Array.isArray(q.__blockingReasons) ? q.__blockingReasons : [];
+                return `
+                <div class="p-4 border-2 ${isQValid ? 'border-gray-100 bg-white hover:border-blue-100' : 'border-red-300 bg-red-50/30'} rounded-xl transition shadow-sm">
+                    <div class="flex justify-between items-start mb-3 gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-2.5 py-0.5 ${isQValid ? 'bg-emerald-100 text-emerald-800' : 'bg-red-600 text-white'} rounded-full text-[11px] font-black">
+                                ${isQValid ? '✓ Hợp lệ — Sẵn sàng lưu' : '⚠️ Câu bị lỗi — Không lưu nếu chưa sửa'}
+                            </span></u>
+                            <span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-[10px] font-bold uppercase">${escapeHTML(q.type || 'N/A')}</span></u>
+                            <span class="px-2 py-0.5 bg-purple-100 text-purple-700 rounded text-[10px] font-bold uppercase">${escapeHTML(q.level || 'N/A')}</span></u>
+                            <span class="px-2 py-0.5 bg-gray-100 text-gray-700 rounded text-[10px] font-bold uppercase">${escapeHTML(q.lesson || 'CHƯA CÓ TÊN BÀI')}</span></u>
                         </div>
-                        <div class="flex gap-1">
-                            <button onclick="editPendingQuestion(${index})" class="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition" title="Sửa">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg>
+                        <div class="flex gap-1.5 shrink-0">
+                            <button onclick="editPendingQuestion(${index})" class="px-2.5 py-1 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition flex items-center gap-1" title="Sửa câu này">
+                                <span>✏️</span><span>Sửa</span>
                             </button>
-                            <button onclick="deletePendingQuestion(${index})" class="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg transition" title="Xóa">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                            <button onclick="deletePendingQuestion(${index})" class="px-2.5 py-1 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition flex items-center gap-1" title="Xóa câu này khỏi danh sách import">
+                                <span>🗑️</span><span>Xóa câu</span>
                             </button>
                         </div>
                     </div>
+                    ${!isQValid && blockingReasons.length ? `
+                        <div class="mb-3 rounded-lg p-3 bg-red-50 border border-red-200 text-xs">
+                            <div class="font-bold text-red-900 mb-1">❌ Nguyên nhân lỗi của Câu ${escapeHTML(String(qNumLabel))}:</div>
+                            ${blockingReasons.map(reason =>
+                                `<p class="mt-1 text-red-800 font-medium">• ${escapeHTML(String(reason))}</p>`
+                            ).join('')}
+                        </div>
+                    ` : ''}
                     ${(q.__wordImportIssues||[]).length ?
                         '<div class="mb-2 rounded-lg p-3 bg-amber-50 border border-amber-200 text-xs">' +
                         '<div class="font-bold text-amber-900">⚠️ Có ' + q.__wordImportIssues.length +
@@ -13915,34 +14290,41 @@ D. Phát biểu SAI</pre>
                         '<label class="block mt-2 font-semibold"><input type="checkbox" '+
                         (q.__wordReviewed ? 'checked ' : '')+
                         'onchange="acknowledgeWordImportQuestion('+index+',this.checked)" /> Tôi đã đối chiếu Word gốc và chỉnh sửa chính xác công thức của câu này</label>' +
-                        '</div>' : '<div class="mb-2 text-xs text-emerald-700">✓ Đã kiểm tra cấu trúc công thức</div>'}
+                        '</div>' : (isQValid ? '<div class="mb-2 text-xs text-emerald-700 font-medium">✓ Đã kiểm tra cấu trúc câu hỏi & công thức</div>' : '')}
                     <div class="mb-3">
                         <div class="text-sm font-semibold text-gray-800 mb-2">
-                            <span class="text-blue-600">Câu ${index + 1}:</span></u> ${formatContent(q.content)}
+                            <span class="text-blue-600">Câu ${escapeHTML(String(qNumLabel))} (Thứ tự #${index + 1}):</span></u> ${formatContent(q.content)}
                         </div>
                         ${q.image ? `<img src="${escapeHTML(safeImageUrl(q.image))}" class="max-w-xs h-auto rounded-lg border border-gray-200 mb-2 cursor-zoom-in" onclick="zoomImage('${escapeHTML(safeImageUrl(q.image))}')">` : ''}
                     </div>
                     
-                    ${(q.type === '4-1' || q.type === 'TF4') ? `
+                    ${(q.type === '4-1' || q.type === 'TF4' || (q.options && (q.options.A || q.options.B || q.options.C || q.options.D))) ? `
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mb-3">
                             ${['A', 'B', 'C', 'D'].map(opt => `
-                                <div class="flex items-start gap-2 p-2 rounded-lg ${q.answer.includes(opt) ? 'bg-green-50 border border-green-200' : 'bg-gray-50 border border-gray-100'}">
-                                    <span class="w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-full text-[10px] font-bold ${q.answer.includes(opt) ? 'bg-green-500 text-white' : 'bg-gray-300 text-gray-700'}">${opt}</span></u>
+                                <div class="flex items-start gap-2 p-2 rounded-lg ${(q.answer || '').includes(opt) ? 'bg-green-50 border border-green-200' : 'bg-gray-50 border border-gray-100'}">
+                                    <span class="w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-full text-[10px] font-bold ${(q.answer || '').includes(opt) ? 'bg-green-500 text-white' : 'bg-gray-300 text-gray-700'}">${opt}</span></u>
                                     <div class="flex-1">
-                                        <div class="text-xs ${q.answer.includes(opt) ? 'text-green-800 font-bold' : 'text-gray-600'}">${formatContent(q.options[opt]?.text || '')}</div>
-                                        ${q.options[opt]?.image ? `<img src="${q.options[opt].image}" class="mt-1 max-w-[100px] h-auto rounded border border-gray-200 cursor-zoom-in" onclick="zoomImage('${q.options[opt].image}')">` : ''}
+                                        <div class="text-xs ${(q.answer || '').includes(opt) ? 'text-green-800 font-bold' : 'text-gray-600'}">${formatContent(q.options?.[opt]?.text || '')}</div>
+                                        ${q.options?.[opt]?.image ? `<img src="${q.options[opt].image}" class="mt-1 max-w-[100px] h-auto rounded border border-gray-200 cursor-zoom-in" onclick="zoomImage('${q.options[opt].image}')">` : ''}
                                     </div>
                                 </div>
                             `).join('')}
                         </div>
+                        ${(q.options && (q.options.answerImage || q.options.explanation)) ? `
+                            <div class="p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg mb-3 text-xs space-y-1.5">
+                                ${q.options.explanation ? `<div class="text-emerald-900"><span class="font-bold">💡 Giải thích / Ghi chú:</span> ${formatContent(q.options.explanation)}</div>` : ''}
+                                ${q.options.answerImage ? `<div><span class="font-bold text-emerald-800 block mb-1">🖼️ Hình ảnh đáp án:</span><img src="${escapeHTML(safeImageUrl(q.options.answerImage))}" class="max-w-xs h-auto rounded border border-emerald-200 cursor-zoom-in" onclick="zoomImage('${escapeHTML(safeImageUrl(q.options.answerImage))}')"></div>` : ''}
+                            </div>
+                        ` : ''}
                     ` : `
-                        <div class="p-2 bg-green-50 border border-green-200 rounded-lg mb-3">
-                            <div class="text-xs font-bold text-green-700">Đáp án: ${formatContent(q.answer)}</div>
+                        <div class="p-2 ${q.answer ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'} border rounded-lg mb-3">
+                            <div class="text-xs font-bold ${q.answer ? 'text-green-700' : 'text-red-700'}">Đáp án: ${q.answer ? formatContent(q.answer) : '(Chưa có đáp án)'}</div>
+                            ${(q.options && q.options.explanation) ? `<div class="mt-1.5 text-xs text-emerald-900"><span class="font-bold">💡 Giải thích / Ghi chú:</span> ${formatContent(q.options.explanation)}</div>` : ''}
                             ${q.options && q.options.answerImage ? `<img src="${q.options.answerImage}" class="mt-2 max-w-xs h-auto rounded border border-green-200 cursor-zoom-in" onclick="zoomImage('${q.options.answerImage}')">` : ''}
                         </div>
                     `}
                 </div>
-            `).join('');
+            `}).join('');
             container.insertAdjacentHTML('beforeend',cards);
 
             queueMathJax(container);
@@ -13955,6 +14337,7 @@ D. Phát biểu SAI</pre>
             try {
                 const text=String(input?.value||'').trim();
                 correctImportedWordEquation(q,sourceToken,text);
+                recalculateWordImportState();
                 renderImportPreview();
                 showToast('Đã chuyển Equation sang LaTeX được kiểm chứng; cần đối chiếu lại Word gốc.','success');
             } catch(error) {
@@ -13973,28 +14356,51 @@ D. Phát biểu SAI</pre>
                     showToast('Câu chưa thể duyệt: '+validation.errors.slice(0,2).join('; '),'warning');
                 }
             }
+            recalculateWordImportState();
             renderImportPreview();
         };
 
         function deletePendingQuestion(index) {
-            pendingImportQuestions.splice(index, 1);
-            if (pendingImportQuestions.length === 0) {
-                closeModal();
-            } else {
-                renderImportPreview();
+            const removed = pendingImportQuestions.splice(index, 1)[0];
+            if (removed) {
+                removed.__deletedOnPreview = true;
+                wordImportDeletedQuestions.push(removed);
+            }
+            const state = recalculateWordImportState();
+            renderImportPreview();
+            if (removed) {
+                const qLabel = removed.__questionNumber || (index + 1);
+                if (state.errorQuestions.length === 0 && state.validQuestions.length > 0 && state.globalOnlyDocumentIssues.length === 0) {
+                    showToast(`Đã xóa Câu ${qLabel}. Toàn bộ ${state.validQuestions.length} câu còn lại đều hợp lệ và sẵn sàng lưu!`, 'success');
+                } else {
+                    showToast(`Đã xóa Câu ${qLabel} khỏi danh sách import.`, 'info');
+                }
             }
         }
 
+        window.toggleEditPendingOptionsSection = function(selectedType) {
+            const optSection = document.getElementById('edit-pending-options-wrapper');
+            if (!optSection) return;
+            if (selectedType === '4-1' || selectedType === 'TF4') {
+                optSection.classList.remove('hidden');
+            } else {
+                optSection.classList.add('hidden');
+            }
+        };
+
         function editPendingQuestion(index) {
             const q = pendingImportQuestions[index];
+            if (!q) return;
+            const qNumLabel = q.__questionNumber || (index + 1);
+            const isChoiceType = q.type === '4-1' || q.type === 'TF4';
             const modalContent = `
                 <div class="p-6 max-w-2xl w-full">
-                    <h3 class="text-xl font-bold text-gray-800 mb-4">✏️ Sửa Câu ${index + 1}</h3>
+                    <h3 class="text-xl font-bold text-gray-800 mb-4">✏️ Sửa Câu ${escapeHTML(String(qNumLabel))}</h3>
                     <div class="space-y-4">
                         <div class="grid md:grid-cols-3 gap-4">
                             <div>
                                 <label class="block text-sm font-semibold text-gray-700 mb-1">Bài học</label>
-                                <input type="text" id="edit-pending-lesson" value="${escapeHTML(q.lesson) || ''}" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none">
+                                <input type="text" id="edit-pending-lesson" value="${escapeHTML(q.lesson) || ''}" placeholder="VD: BÀI 1" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none">
                             </div>
                             <div>
                                 <label class="block text-sm font-semibold text-gray-700 mb-1">Mức độ</label>
@@ -14002,11 +14408,17 @@ D. Phát biểu SAI</pre>
                                     <option value="NB" ${q.level === 'NB' ? 'selected' : ''}>Nhận biết (NB)</option>
                                     <option value="TH" ${q.level === 'TH' ? 'selected' : ''}>Thông hiểu (TH)</option>
                                     <option value="VD" ${q.level === 'VD' ? 'selected' : ''}>Vận dụng (VD)</option>
+                                    <option value="VDC" ${q.level === 'VDC' ? 'selected' : ''}>Vận dụng cao (VDC)</option>
                                 </select>
                             </div>
                             <div>
                                 <label class="block text-sm font-semibold text-gray-700 mb-1">Loại</label>
-                                <input type="text" value="${q.type}" disabled class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-gray-100">
+                                <select id="edit-pending-type" onchange="toggleEditPendingOptionsSection(this.value)" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none">
+                                    <option value="4-1" ${q.type === '4-1' ? 'selected' : ''}>Trắc nghiệm 4 chọn 1 (4-1)</option>
+                                    <option value="TF4" ${q.type === 'TF4' ? 'selected' : ''}>Đúng / Sai 4 ý (TF4)</option>
+                                    <option value="SQ" ${q.type === 'SQ' ? 'selected' : ''}>Trả lời ngắn (SQ)</option>
+                                    <option value="TL" ${q.type === 'TL' ? 'selected' : ''}>Tự luận (TL)</option>
+                                </select>
                             </div>
                         </div>
                         <div>
@@ -14022,30 +14434,28 @@ D. Phát biểu SAI</pre>
                             </div>
                         </div>
                         
-                        ${q.type === '4-1' || q.type === 'TF4' ? `
-                            <div class="space-y-3">
-                                <p class="text-sm font-semibold text-gray-700">Các đáp án:</p>
-                                ${['A', 'B', 'C', 'D'].map(opt => `
-                                    <div class="p-3 border border-gray-200 rounded-lg bg-gray-50">
-                                        <div class="flex items-center gap-2 mb-2">
-                                            <span class="w-8 h-8 flex items-center justify-center bg-gray-200 rounded-full font-bold text-xs">${opt}</span></u>
-                                            <input type="text" id="edit-pending-opt-${opt}" value="${escapeHTML(q.options[opt]?.text || '')}" class="flex-1 px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none" placeholder="Nội dung đáp án ${opt}">
-                                        </div>
-                                        <div>
-                                            <label class="block text-xs font-semibold text-gray-600 mb-1">Hình ảnh đáp án ${opt}</label>
-                                            <div class="flex items-center gap-2">
-                                                <input type="file" id="edit-pending-opt-img-${opt}" accept="image/*" onchange="handleImageUpload(event, 'edit-pending-opt-preview-${opt}')" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg text-sm bg-white">
-                                                <button onclick="document.getElementById('edit-pending-opt-preview-${opt}').src=''; document.getElementById('edit-pending-opt-preview-${opt}').classList.add('hidden');" class="px-2 py-1 bg-red-100 text-purple-600 rounded text-xs hover:bg-red-200">Xóa ảnh</button>
-                                            </div>
-                                            <img id="edit-pending-opt-preview-${opt}" src="${q.options[opt]?.image || ''}" class="${q.options[opt]?.image ? '' : 'hidden'} mt-2 max-w-[150px] rounded-lg border border-gray-300 shadow-sm">
-                                        </div>
+                        <div id="edit-pending-options-wrapper" class="${isChoiceType ? '' : 'hidden'} space-y-3">
+                            <p class="text-sm font-semibold text-gray-700">Các đáp án:</p>
+                            ${['A', 'B', 'C', 'D'].map(opt => `
+                                <div class="p-3 border border-gray-200 rounded-lg bg-gray-50">
+                                    <div class="flex items-center gap-2 mb-2">
+                                        <span class="w-8 h-8 flex items-center justify-center bg-gray-200 rounded-full font-bold text-xs">${opt}</span></u>
+                                        <input type="text" id="edit-pending-opt-${opt}" value="${escapeHTML(q.options?.[opt]?.text || '')}" class="flex-1 px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none" placeholder="Nội dung đáp án ${opt}">
                                     </div>
-                                `).join('')}
-                            </div>
-                        ` : ''}
+                                    <div>
+                                        <label class="block text-xs font-semibold text-gray-600 mb-1">Hình ảnh đáp án ${opt}</label>
+                                        <div class="flex items-center gap-2">
+                                            <input type="file" id="edit-pending-opt-img-${opt}" accept="image/*" onchange="handleImageUpload(event, 'edit-pending-opt-preview-${opt}')" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg text-sm bg-white">
+                                            <button onclick="document.getElementById('edit-pending-opt-preview-${opt}').src=''; document.getElementById('edit-pending-opt-preview-${opt}').classList.add('hidden');" class="px-2 py-1 bg-red-100 text-purple-600 rounded text-xs hover:bg-red-200">Xóa ảnh</button>
+                                        </div>
+                                        <img id="edit-pending-opt-preview-${opt}" src="${q.options?.[opt]?.image || ''}" class="${q.options?.[opt]?.image ? '' : 'hidden'} mt-2 max-w-[150px] rounded-lg border border-gray-300 shadow-sm">
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
                         
                         <div>
-                            <label class="block text-sm font-semibold text-gray-700 mb-1">Đáp án đúng</label>
+                            <label class="block text-sm font-semibold text-gray-700 mb-1">Đáp án đúng (VD: A cho 4-1; A&C cho TF4; số hoặc nội dung cho SQ/TL)</label>
                             <textarea id="edit-pending-answer" rows="3" class="w-full px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none">${escapeHTML(q.answer)}</textarea>
                             <div class="mt-2">
                                 <label class="block text-xs font-semibold text-gray-600 mb-1">Hình ảnh đi kèm đáp án (tùy chọn)</label>
@@ -14079,9 +14489,12 @@ D. Phát biểu SAI</pre>
                 }
                 q.content = document.getElementById('edit-pending-content')?.value?.trim() || '';
                 q.lesson = document.getElementById('edit-pending-lesson')?.value?.trim().toUpperCase() || '';
-                q.level = document.getElementById('edit-pending-level')?.value || '';
+                q.level = document.getElementById('edit-pending-level')?.value || q.level || 'NB';
+                const editedType = document.getElementById('edit-pending-type')?.value;
+                if (editedType) q.type = editedType;
                 const answerRaw = document.getElementById('edit-pending-answer')?.value?.trim() || '';
-                q.answer = q.type === 'TL' ? answerRaw : answerRaw.toUpperCase();
+                const verdict = normalizeWordImportAnswer(q.type, answerRaw);
+                q.answer = verdict.ok ? verdict.value : (q.type === 'TL' ? answerRaw : answerRaw.toUpperCase());
 
                 // Update image
                 const imgPreview = document.getElementById('edit-pending-image-preview');
@@ -14091,6 +14504,7 @@ D. Phát biểu SAI</pre>
                     q.image = '';
                 }
 
+                if (!q.options) q.options = {};
                 if (q.type === '4-1' || q.type === 'TF4') {
                     ['A', 'B', 'C', 'D'].forEach(opt => {
                         const optInput = document.getElementById(`edit-pending-opt-${opt}`);
@@ -14102,24 +14516,35 @@ D. Phát biểu SAI</pre>
                             optImg = optImgPreview.src;
                         }
 
-                        if (!q.options) q.options = {};
                         if (!q.options[opt]) q.options[opt] = { text: '', image: '' };
-                        q.options[opt].text = optText;
+                        q.options[opt].text = optText || (optImg ? '(Xem hình ảnh)' : '');
                         q.options[opt].image = optImg;
                     });
+                }
+                const ansImgPreview = document.getElementById('edit-pending-answer-image-preview');
+                if (ansImgPreview && !ansImgPreview.classList.contains('hidden') && ansImgPreview.getAttribute('src')) {
+                    q.options.answerImage = ansImgPreview.src;
                 } else {
-                    const ansImgPreview = document.getElementById('edit-pending-answer-image-preview');
-                    if (!q.options) q.options = {};
-                    if (ansImgPreview && !ansImgPreview.classList.contains('hidden') && ansImgPreview.getAttribute('src')) {
-                        q.options.answerImage = ansImgPreview.src;
-                    } else {
-                        delete q.options.answerImage;
-                    }
+                    delete q.options.answerImage;
                 }
 
-                q.__wordReviewed=false;
+                // Clear structural/line parse errors that the teacher just edited on the preview form;
+                // recalculateWordImportState() will re-run checkWordImportBeforeSave([q], []) to verify all fields.
+                q.__questionStructuralErrors = [];
+                q.__ownedLineIssues = [];
+                q.__ownedImageCount = countQuestionMappedImages(q);
+                if (!(q.__wordImportIssues || []).length) {
+                    q.__wordReviewed = true;
+                } else {
+                    q.__wordReviewed = false;
+                }
+                recalculateWordImportState();
                 showImportPreviewModal();
-                showToast('Đã cập nhật. Kiểm tra và xác nhận công thức trước khi lưu.','success');
+                if (q.__isImportValid) {
+                    showToast(`Đã cập nhật Câu ${q.__questionNumber || (index + 1)} hợp lệ!`, 'success');
+                } else {
+                    showToast(`Đã cập nhật Câu ${q.__questionNumber || (index + 1)}, nhưng vẫn còn lỗi: ${(q.__blockingReasons || [])[0] || 'Cần kiểm tra lại'}`, 'warning');
+                }
             } catch (err) {
                 console.error('Lỗi khi cập nhật câu hỏi xem trước:', err);
                 showToast('❌ Có lỗi: ' + err.message, 'error');
@@ -14132,8 +14557,17 @@ D. Phát biểu SAI</pre>
             const button=document.getElementById('finalize-btn-submit');
             const cancel=document.getElementById('finalize-btn-cancel');
             if(button?.disabled)return;
+
+            const state = recalculateWordImportState();
+            const validQuestions = state.validQuestions;
+            const errorQuestions = state.errorQuestions;
+
+            if (!validQuestions.length) {
+                showToast('Chưa có câu hỏi hợp lệ nào để lưu. Vui lòng sửa câu lỗi trước khi lưu.', 'error');
+                return;
+            }
             const check=checkWordImportBeforeSave(
-                pendingImportQuestions,wordImportVerification?.documentIssues||[]
+                validQuestions,state.globalOnlyDocumentIssues||[]
             );
             if(!check.ok){
                 showToast('Chưa thể lưu: '+check.errors.slice(0,3).join('; '),'error');
@@ -14143,7 +14577,7 @@ D. Phát biểu SAI</pre>
                 showToast('Thiếu phiên import đã xác minh. Vui lòng nhập lại file Word.','error');
                 return;
             }
-            if(pendingImportQuestions.length>400){
+            if(validQuestions.length>400){
                 showToast('Mỗi lượt tối đa 400 câu. Hãy chia file Word thay vì nhập thiếu.','error');
                 return;
             }
@@ -14155,7 +14589,7 @@ D. Phát biểu SAI</pre>
                 if(status)status.textContent=message;
             };
             try{
-                const records=pendingImportQuestions.map(q=>({
+                const records=validQuestions.map(q=>({
                     id:q.id,type:q.type,level:q.level,lesson:q.lesson,
                     content:q.content,answer:q.answer,image:q.image||'',
                     options:JSON.parse(JSON.stringify(q.options||{})),
@@ -14179,7 +14613,11 @@ D. Phát biểu SAI</pre>
                         },
                         body:JSON.stringify({base64:source,wordImportContentAddressed:true})
                     });
-                    if(!response.ok)throw new Error('Không tải được hình gốc lên R2 tại '+where);
+                    if(!response.ok){
+                        let errMsg='';
+                        try{const errJson=await response.json();errMsg=errJson?.error||'';}catch{}
+                        throw new Error('Không tải được hình gốc lên R2 tại '+where+(errMsg?' ('+errMsg+')':''));
+                    }
                     const result=await response.json();
                     if(result.storage==='cloudflare_r2' && /^https:\/\//.test(result.url||'')){
                         return result.url;
@@ -14187,7 +14625,7 @@ D. Phát biểu SAI</pre>
                     // Only accept the server's uncompressed exact-data fallback,
                     // with explicit database size validation later.
                     if(result.storage==='database_base64_compressed' &&
-                        result.url===source && source.length<=900000){
+                        result.url===source && source.length<=11200000){
                         return source;
                     }
                     throw new Error('R2 chưa sẵn sàng; không thể bảo toàn ảnh gốc tại '+where);
@@ -14206,7 +14644,7 @@ D. Phát biểu SAI</pre>
                         }
                     }
                 }
-                update('Đang ghi nguyên vẹn '+records.length+' câu vào Neon PostgreSQL...');
+                update('Đang ghi nguyên vẹn '+records.length+' câu hợp lệ vào Neon PostgreSQL...');
                 const response=await fetch('/api/questions/import-word',{
                     method:'POST',
                     headers:{
@@ -14221,17 +14659,65 @@ D. Phát biểu SAI</pre>
                         questions:records
                     })
                 });
-                const receipt=await response.json();
+                const rawReceiptText=await response.text();
+                let receipt;
+                try{
+                    receipt=JSON.parse(rawReceiptText);
+                }catch{
+                    throw new Error('Máy chủ trả về phản hồi không hợp lệ (HTTP '+response.status+')');
+                }
                 if(!response.ok||!receipt.success||
                     receipt.count!==records.length||receipt.expected!==records.length){
                     const detail=(receipt.issues||[]).slice(0,3).join('; ');
-                    throw new Error(receipt.error||detail||'CSDL không xác nhận đủ số câu');
+                    const fullErr=receipt.error && detail ? (receipt.error+': '+detail) : (receipt.error||detail||'CSDL không xác nhận đủ số câu');
+                    throw new Error(fullErr);
                 }
                 const count=records.length;
+                const skippedErrorCount = errorQuestions.length;
+                const deletedCount = wordImportDeletedQuestions.length;
+                const savedIdSet = new Set(validQuestions.map(q => q.id));
+                const completedFileName = wordImportFileMeta?.fileName || 'File_Word.docx';
+                const completedImportKey = String(receipt.importKey || receipt.batchId || '');
+                const completedRows = buildWordImportResultRows(
+                    pendingImportQuestions,
+                    wordImportDeletedQuestions,
+                    { saved: true, savedIds: savedIdSet }
+                );
+                const savedRows = completedRows.filter(r => r.statusCode === 'SAVED');
+                const failedRows = completedRows.filter(r => r.statusCode !== 'SAVED');
+
+                const skippedNotice = (skippedErrorCount > 0 || deletedCount > 0)
+                    ? ` (Thành công: ${count} câu | Thất bại/Không lưu: ${failedRows.length} câu).`
+                    : ` (Thành công: ${count}/${completedRows.length || count} câu).`;
+                const baseMessage=receipt.duplicate
+                    ?(receipt.safeCopy
+                        ?'Bản nhập an toàn của tệp Word đã tồn tại: '+count+' câu khớp dữ liệu.'
+                        :'Tệp Word đã được nhập trước đó: '+count+' câu khớp dữ liệu.')
+                    :(receipt.safeCopy
+                        ?'Đã lưu bản nhập an toàn '+count+' câu; dữ liệu cũ không bị ghi đè.'
+                        :'Đã lưu và đối chiếu thành công '+count+' câu hợp lệ.') + skippedNotice;
+
+                lastCompletedWordImportReport = {
+                    fileName: completedFileName,
+                    importKey: completedImportKey,
+                    timestamp: new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }),
+                    totalCount: completedRows.length || (count + skippedErrorCount + deletedCount),
+                    savedCount: count,
+                    failedCount: failedRows.length,
+                    skippedErrorCount,
+                    deletedCount,
+                    duplicate: Boolean(receipt.duplicate),
+                    safeCopy: Boolean(receipt.safeCopy),
+                    statusMessage: baseMessage,
+                    rows: completedRows,
+                    savedRows,
+                    failedRows
+                };
+
                 pendingImportQuestions=[];
+                wordImportDeletedQuestions=[];
                 wordImportVerification=null;
                 wordImportFileMeta=null;
-                closeModal();
                 // Persistence was independently confirmed by the server.
                 // A subsequent UI refresh failure must never be reported as an
                 // import failure, otherwise a teacher may unknowingly retry.
@@ -14245,13 +14731,7 @@ D. Phát biểu SAI</pre>
                 } catch(refreshError) {
                     console.warn('[WordImport] Bank refresh failed AFTER successful save:',refreshError);
                 }
-                const baseMessage=receipt.duplicate
-                    ?(receipt.safeCopy
-                        ?'Bản nhập an toàn của tệp Word đã tồn tại: '+count+' câu khớp dữ liệu.'
-                        :'Tệp Word đã được nhập trước đó: '+count+' câu khớp dữ liệu.')
-                    :(receipt.safeCopy
-                        ?'Đã lưu bản nhập an toàn '+count+' câu; dữ liệu cũ không bị ghi đè.'
-                        :'Đã lưu và đối chiếu thành công '+count+' câu.');
+                window.showWordImportResultSummaryModal(lastCompletedWordImportReport);
                 showToast(baseMessage+(refreshed
                     ?' Mã xác nhận: '+String(receipt.importKey||receipt.batchId).slice(0,12)
                     :' Không tải lại được danh sách; dữ liệu đã lưu, hãy tải lại trang.'),refreshed?'success':'warning');
@@ -14260,7 +14740,7 @@ D. Phát biểu SAI</pre>
                 showToast('Import chưa hoàn tất: '+(error.message||error)+
                     '. Dữ liệu xem trước vẫn được giữ.','error');
             }finally{
-                if(button?.isConnected){button.disabled=false;button.textContent='LƯU VÀO NGÂN HÀNG';}
+                if(button?.isConnected){button.disabled=false;renderImportPreview();}
                 if(cancel?.isConnected)cancel.disabled=false;
             }
         }
@@ -14268,19 +14748,20 @@ D. Phát biểu SAI</pre>
         function parseQuestionsFromObjects(lines, answerFormat = 'default') {
             const parsedQuestions = [];
             const errors = [];
+            const orphanErrors = [];
             let i = 0;
 
             while (i < lines.length) {
                 const lineObj = lines[i];
                 const text = lineObj.text.trim();
                 
-                if (!text && !lineObj.image) {
+                if (!stripWordImportFormattingOnly(text) && !lineObj.image) {
                     i++;
                     continue;
                 }
 
                 // Regex linh hoạt hơn: cho phép khoảng trắng, dấu chấm/hai chấm
-                let structuralText = text.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
+                let structuralText = stripWordImportFormattingOnly(text);
                 
                 // Regex linh hoạt hơn: cho phép khoảng trắng, dấu chấm/hai chấm
                 const questionMatch = structuralText.match(/^Câu\s*(\d+)[:.：]?\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*\[([^\]]+)\]\s*(.*)/i);
@@ -14288,46 +14769,81 @@ D. Phát biểu SAI</pre>
                 // Kiểm tra lỗi định dạng "Câu X" nhưng thiếu thông tin bổ trợ
                 const easyMatch = structuralText.match(/^Câu\s*(\d+)[:.：]?\s*(.*)/i);
 
-                if (easyMatch && !questionMatch) {
-                    errors.push({
-                        type: 'format',
-                        line: i + 1,
-                        text: text,
-                        message: `Câu ${easyMatch[1]} thiếu thẻ phân loại [Tên Bài][Mức Độ][Loại]. Vui lòng sửa lại đúng cấu trúc: Câu ${easyMatch[1]}: [Tên Bài][NB][4-1]...`
-                    });
-                    i++;
-                    continue;
-                }
-
-                if (questionMatch) {
-                    const questionNumber = questionMatch[1];
-                    const lesson = questionMatch[2].trim().toUpperCase();
-                    let level = questionMatch[3].trim().toUpperCase();
-                    let type = questionMatch[4].trim().toUpperCase();
-                    let content = questionMatch[5].trim();
-                    let qImage = lineObj.image;
+                if (questionMatch || easyMatch) {
+                    const qStartIndex = i;
                     const startLine = i + 1;
+                    const qErrors = [];
+                    const pushQError = (errObj) => {
+                        errors.push(errObj);
+                        qErrors.push(errObj);
+                    };
 
                     const validTypes = ['4-1', 'TF4', 'SQ', 'TL'];
                     const validLevels = ['NB', 'TH', 'VD', 'VDC'];
 
-                    // Hỗ trợ hoán đổi nếu người dùng hoặc AI ghi ngược thứ tự cột loại và mức độ
-                    if (validLevels.includes(type) && validTypes.includes(level)) {
-                        const temp = type;
-                        type = level;
-                        level = temp;
+                    let questionNumber = '';
+                    let lesson = '';
+                    let level = 'NB';
+                    let type = '4-1';
+                    let rawLevel = 'NB';
+                    let rawType = '4-1';
+                    let content = '';
+                    let qImage = lineObj.image;
+                    let hasValidClassification = true;
+
+                    if (questionMatch) {
+                        questionNumber = questionMatch[1];
+                        lesson = questionMatch[2].trim().toUpperCase();
+                        level = questionMatch[3].trim().toUpperCase();
+                        type = questionMatch[4].trim().toUpperCase();
+                        content = questionMatch[5].trim();
+
+                        // Hỗ trợ hoán đổi nếu người dùng hoặc AI ghi ngược thứ tự cột loại và mức độ
+                        if (validLevels.includes(type) && validTypes.includes(level)) {
+                            const temp = type;
+                            type = level;
+                            level = temp;
+                        }
+                        rawLevel = level;
+                        rawType = type;
+
+                        // No guessing: an invalid classification is a source error attached to this question.
+                        if (!validTypes.includes(type) || !validLevels.includes(level)) {
+                            hasValidClassification = false;
+                            pushQError({
+                                type:'format',
+                                line:startLine,
+                                text:'Câu '+questionNumber,
+                                message:'Loại/mức độ không hợp lệ ['+type+']['+level+']. Không tự đổi sang [4-1][NB].'
+                            });
+                        }
+                    } else if (easyMatch) {
+                        hasValidClassification = false;
+                        questionNumber = easyMatch[1];
+                        content = (easyMatch[2] || '').trim();
+                        lesson = '';
+                        rawLevel = '';
+                        rawType = '4-1';
+                        pushQError({
+                            type: 'format',
+                            line: i + 1,
+                            text: text,
+                            message: `Câu ${easyMatch[1]} thiếu thẻ phân loại [Tên Bài][Mức Độ][Loại]. Vui lòng sửa lại đúng cấu trúc: Câu ${easyMatch[1]}: [Tên Bài][NB][4-1]...`
+                        });
                     }
 
-                    // No guessing: an invalid classification is a source error.
-                    if(!validTypes.includes(type)||!validLevels.includes(level)){
-                        errors.push({
-                            type:'format',
-                            line:startLine,
-                            text:'Câu '+questionNumber,
-                            message:'Loại/mức độ không hợp lệ ['+type+']['+level+']. Không tự đổi sang [4-1][NB].'
-                        });
-                        i++;
-                        continue;
+                    // Nếu loại câu chưa hợp lệ, kiểm tra xem thân câu có các phương án A. B. C. D. không để hiển thị xem trước
+                    if (!validTypes.includes(type)) {
+                        let hasOptionLinesAhead = false;
+                        for (let peek = i + 1; peek < lines.length; peek++) {
+                            const peekClean = String(lines[peek]?.text || '').replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
+                            if (/^Câu\s*\d+[:.：]?/i.test(peekClean) || /^Đáp án\s*[:.：]?/i.test(peekClean)) break;
+                            if (/^[A-D]\s*[.):：]/i.test(peekClean)) {
+                                hasOptionLinesAhead = true;
+                                break;
+                            }
+                        }
+                        type = hasOptionLinesAhead ? '4-1' : 'TL';
                     }
                     
                     // Kiểm tra nếu dòng tiếp theo chỉ có ảnh và dòng hiện tại chưa có ảnh
@@ -14339,8 +14855,8 @@ D. Phát biểu SAI</pre>
                     const question = {
                         id: generateUUID(),
                         lesson,
-                        level,
-                        type,
+                        level: rawLevel,
+                        type: rawType,
                         content: content,
                         options: {},
                         answer: '',
@@ -14363,7 +14879,7 @@ D. Phát biểu SAI</pre>
                             if (nextLineText) question.content += (question.content ? '\n' : '') + nextLineText;
                             if (lines[i].image) {
                                 if (question.image) {
-                                    errors.push({
+                                    pushQError({
                                         type: 'ambiguous_image',
                                         line: i + 1,
                                         text: `Câu ${questionNumber}`,
@@ -14402,14 +14918,14 @@ D. Phát biểu SAI</pre>
                         }
                         if (analysis.stemText) question.content += (question.content ? '\n' : '') + analysis.stemText;
                         if (analysis.stemImage) {
-                            if (question.image) errors.push({
+                            if (question.image) pushQError({
                                 type:'ambiguous_image',line:startLine,text:'Câu '+questionNumber,
                                 message:'Thân câu hỏi có nhiều ảnh, cần xác minh vị trí trong Word.'
                             });
                             else question.image=analysis.stemImage;
                         }
                         markedOptionsFound=analysis.marked;
-                        for (const problem of analysis.issues) errors.push({
+                        for (const problem of analysis.issues) pushQError({
                             type:'marked_source',line:startLine,text:'Câu '+questionNumber,
                             message:'Nhận diện '+(answerFormat==='bold'?'in đậm':'gạch chân')+': '+problem
                         });
@@ -14446,7 +14962,7 @@ D. Phát biểu SAI</pre>
                                     let optText = cleanText.substring(startIndex, endIndex).trim();
 
                                     if (question.options[optLetter]) {
-                                        errors.push({
+                                        pushQError({
                                             type: 'marked_source',
                                             line: i + 1,
                                             text: `Câu ${questionNumber}`,
@@ -14461,7 +14977,7 @@ D. Phát biểu SAI</pre>
                                 }
                                 
                                 if (lines[i].image && matches.length > 1) {
-                                    errors.push({
+                                    pushQError({
                                         type: 'ambiguous_image',
                                         line: i + 1,
                                         text: `Câu ${questionNumber}`,
@@ -14471,7 +14987,7 @@ D. Phát biểu SAI</pre>
                                     let firstOptLetter = matches[0][1].toUpperCase();
                                     if (question.options[firstOptLetter]) {
                                         if (question.options[firstOptLetter].image) {
-                                            errors.push({
+                                            pushQError({
                                                 type: 'ambiguous_image',
                                                 line: i + 1,
                                                 text: `Câu ${questionNumber}`,
@@ -14483,7 +14999,7 @@ D. Phát biểu SAI</pre>
                                     }
                                 } else if (lines[i].image && currentOpt) {
                                     if (question.options[currentOpt].image) {
-                                        errors.push({
+                                        pushQError({
                                             type: 'ambiguous_image',
                                             line: i + 1,
                                             text: `Câu ${questionNumber}`,
@@ -14504,7 +15020,7 @@ D. Phát biểu SAI</pre>
                                     }
                                     if (lines[i].image) {
                                         if (question.options[currentOpt].image) {
-                                            errors.push({
+                                            pushQError({
                                                 type: 'ambiguous_image',
                                                 line: i + 1,
                                                 text: `Câu ${questionNumber}`,
@@ -14520,7 +15036,7 @@ D. Phát biểu SAI</pre>
                                     if (lineText) question.content += (question.content ? '\n' : '') + lineText;
                                     if (lines[i].image) {
                                         if (question.image) {
-                                            errors.push({
+                                            pushQError({
                                                 type: 'ambiguous_image',
                                                 line: i + 1,
                                                 text: `Câu ${questionNumber}`,
@@ -14569,15 +15085,15 @@ D. Phát biểu SAI</pre>
                             }
                         }
                         
-                        if (foundOptions < 4 && type === '4-1') {
-                            errors.push({
+                        if (hasValidClassification && foundOptions < 4 && type === '4-1') {
+                            pushQError({
                                 type: 'missing_options',
                                 line: startLine,
                                 text: `Câu ${questionNumber}`,
                                 message: `Câu hỏi Trắc nghiệm [4-1] nhưng chỉ tìm thấy ${foundOptions}/4 lựa chọn (A, B, C, D). Yêu cầu mỗi lựa chọn bắt đầu bằng A. B. C. D. và cách nhau rõ ràng.`
                             });
-                        } else if (foundOptions === 0 && type === 'TF4') {
-                             errors.push({
+                        } else if (hasValidClassification && foundOptions === 0 && type === 'TF4') {
+                            pushQError({
                                 type: 'missing_options',
                                 line: startLine,
                                 text: `Câu ${questionNumber}`,
@@ -14599,7 +15115,7 @@ D. Phát biểu SAI</pre>
                             // Cảnh báo False-Positive: Nếu có nhiều hơn 1 đáp án trong câu 4-1
                             if (type === '4-1' && markedOptionsFound.length > 1) {
                                 const modeName = answerFormat === 'underline' ? 'gạch chân' : 'in đậm';
-                                errors.push({
+                                pushQError({
                                     type: 'ambiguous_answer',
                                     line: startLine,
                                     text: `Câu ${questionNumber}`,
@@ -14616,20 +15132,30 @@ D. Phát biểu SAI</pre>
                         }
                     }
                     
+                    const preAnswerLoopIndex = i;
+                    let explicitAnswerMatchedInLoop = false;
                     while (i < lines.length) {
-                        let cleanAnsText = lines[i].text.trim().replace(/\[\[\/?(?:U|B)\]\]/g, '').trim();
-                        const answerMatch = cleanAnsText.match(/^Đáp án\s*[:.：]?\s*(.*)/i);
+                        let cleanAnsText = stripWordImportFormattingOnly(lines[i].text);
+                        const answerMatch = cleanAnsText.match(/^Đáp\s*án\s*(?:đúng|chính\s*xác)?\s*(?:là)?\s*[:.：]?\s*(.*)/i);
                         if (answerMatch) {
+                            explicitAnswerMatchedInLoop = true;
                             answerFound = true;
                             let ans = answerMatch[1].trim();
                             const collectedAnswer = collectWordImportAnswerContinuation(lines, i, type, ans);
                             ans = collectedAnswer.answer;
                             let ansImage = collectedAnswer.answerImage;
                             let nextIndex = collectedAnswer.nextIndex;
+                            let inlineNote = '';
                             if (type === '4-1') {
-                                ans = ans.replace(/^([A-D])\s*[.):：]$/i, '$1');
+                                const extractedInline = extractInlineAnswerWithTrailingNote(type, ans, question.options);
+                                ans = extractedInline.answer;
+                                inlineNote = extractedInline.note;
                             } else if ((type === 'TL' || type === 'SQ') && !ans && ansImage) {
                                 ans = '(Đáp án hình ảnh)';
+                            }
+                            if (inlineNote) {
+                                if (!question.options) question.options = {};
+                                question.options.explanation = [question.options.explanation, inlineNote].filter(Boolean).join('\n');
                             }
 
                             if (ans && (type === '4-1' || type === 'TF4')) {
@@ -14638,7 +15164,7 @@ D. Phát biểu SAI</pre>
                                     const explicit = normalizeWordImportAnswer(type, ans);
                                     const detected = normalizeWordImportAnswer(type, question.answer);
                                     if (!explicit.ok || !detected.ok || explicit.value !== detected.value) {
-                                        errors.push({
+                                        pushQError({
                                             type:'ambiguous_answer',line:startLine,text:'Câu '+questionNumber,
                                             message:'Đáp án '+(answerFormat==='bold'?'in đậm':'gạch chân')+' ('+question.answer+') mâu thuẫn với dòng Đáp án: '+ans+'. Không tự ghi đè hoặc chọn thay.'
                                         });
@@ -14651,7 +15177,7 @@ D. Phát biểu SAI</pre>
                                 (type !== '4-1' && type !== 'TF4')) {
                                 if ((type==='4-1' || type==='TF4') && answerFormat!=='default') {
                                     const verdict=normalizeWordImportAnswer(type,ans);
-                                    if (!verdict.ok) errors.push({
+                                    if (!verdict.ok) pushQError({
                                         type:'invalid_answer',line:startLine,text:'Câu '+questionNumber,
                                         message:'Dòng Đáp án: không hợp lệ: '+verdict.reason
                                     });
@@ -14670,20 +15196,43 @@ D. Phát biểu SAI</pre>
                             break;
                         }
                         
-                        if (lines[i].text.replace(/\[\[\/?(?:U|B)\]\]/g, '').trim().match(/^Câu\s*\d+[:.：]?/i)) {
+                        if (/^Câu\s*\d+[:.：]?/i.test(cleanAnsText)) {
+                            break;
+                        }
+                        if (answerFound && (/^[A-D]\s*[.):：]/i.test(cleanAnsText) ||
+                            parseWordImportExplanationPrefix(cleanAnsText) ||
+                            isIgnorableTrailingSeparatorLine(cleanAnsText, {
+                                hasImage: Boolean(lines[i]?.image || (Array.isArray(lines[i]?.images) && lines[i].images.length > 0)),
+                                hasFormulaToken: /__WMATH_[0-9]{6}__/.test(cleanAnsText)
+                            }))) {
                             break;
                         }
                         i++;
                     }
+                    if (!explicitAnswerMatchedInLoop && answerFound) {
+                        i = preAnswerLoopIndex;
+                    }
+                    // Safely check & handle trailing lines after Đáp án: (separators, explanations, split notes, single answer image)
+                    // while failing closed on ambiguous conflicting answers, hidden unheaded A-D blocks, or excess unplaceable images.
+                    const trailingVerdict = processWordImportTrailingLinesAfterAnswer({
+                        lines,
+                        startIndex: i,
+                        question,
+                        questionNumber
+                    });
+                    for (const trailingErr of trailingVerdict.errors) {
+                        pushQError(trailingErr);
+                    }
+                    i = trailingVerdict.nextIndex;
                     if (answerFormat === 'underline' && underlineAnalysis) {
                         if (type === 'TF4' && underlineAnalysis.allFourMarked && !explicitAnswerPresent) {
-                            errors.push({
+                            pushQError({
                                 type:'ambiguous_answer',line:startLine,text:'Câu '+questionNumber,
                                 message:'Cả bốn phương án Đúng/Sai đều gạch chân; cần dòng Đáp án: A&B&C&D để phân biệt với định dạng trang trí.'
                             });
                         }
                         if (underlineAnalysis.marked.length === 0 && underlineAnalysis.partialOnly.length > 0 && !explicitAnswerPresent) {
-                            errors.push({
+                            pushQError({
                                 type:'ambiguous_answer',line:startLine,text:'Câu '+questionNumber,
                                 message:'Chỉ gạch chân một phần nội dung ('+underlineAnalysis.partialOnly.join(', ')+'); hãy gạch chân chữ cái hoặc toàn bộ đáp án, hoặc ghi dòng Đáp án: để xác nhận.'
                             });
@@ -14694,12 +15243,12 @@ D. Phát biểu SAI</pre>
                         // A valid explicit "Đáp án:" line may resolve styling ambiguity;
                         // a conflicting explicit answer is rejected above.
                         if (!explicitAnswerPresent) {
-                            for (const reason of boldAnalysis.ambiguities) errors.push({
+                            for (const reason of boldAnalysis.ambiguities) pushQError({
                                 type:'ambiguous_answer',line:startLine,text:'Câu '+questionNumber,
                                 message:'Đáp án IN ĐẬM chưa rõ: '+reason
                             });
                             if (!boldAnalysis.marked.length && boldAnalysis.partialOnly.length)
-                                errors.push({
+                                pushQError({
                                     type:'ambiguous_answer',line:startLine,text:'Câu '+questionNumber,
                                     message:'Chỉ in đậm một phần nội dung ('+boldAnalysis.partialOnly.join(', ')+'). In đậm chữ cái hoặc toàn bộ phương án đúng, hoặc thêm Đáp án:.'
                                 });
@@ -14708,38 +15257,57 @@ D. Phát biểu SAI</pre>
                     if (!answerFound || !question.answer) {
                         if ((answerFormat === 'underline' || answerFormat === 'bold') && (type === '4-1' || type === 'TF4')) {
                             const modeName = answerFormat === 'underline' ? 'GẠCH CHÂN' : 'IN ĐẬM';
-                            errors.push({
+                            pushQError({
                                 type: 'missing_answer',
                                 line: startLine,
                                 text: `Câu ${questionNumber}`,
                                 message: `Chế độ nhận diện ${modeName}: Không tìm thấy đáp án đúng nào được đánh dấu trong các lựa chọn A, B, C, D.`
                             });
                         } else {
-                            errors.push({
+                            pushQError({
                                 type: 'missing_answer',
                                 line: startLine,
                                 text: `Câu ${questionNumber}`,
                                 message: `Câu hỏi này thiếu dòng "Đáp án:". Bạn phải ghi rõ đáp án (ví dụ: Đáp án: A) để hệ thống nhận diện.`
                             });
                         }
-                    } else {
-                        parsedQuestions.push(question);
                     }
+
+                    const qLines = lines.slice(qStartIndex, i);
+                    question.__questionNumber = String(questionNumber);
+                    question.__sourceLine = startLine;
+                    question.__questionStructuralErrors = qErrors.map(e => e.message);
+                    question.__ownedImageCount = qLines.reduce((sum, l) => {
+                        if (Array.isArray(l?.images) && l.images.length > 0) return sum + l.images.length;
+                        return sum + (l?.image ? 1 : 0);
+                    }, 0);
+                    question.__originalOwnedImageCount = question.__ownedImageCount;
+                    question.__ownedFormulaTokens = qLines.flatMap(l =>
+                        [...String(l?.text || '').matchAll(/__WMATH_[0-9]{6}__/g)].map(m => m[0])
+                    );
+                    question.__ownedLineIssues = qLines.flatMap(l =>
+                        Array.isArray(l?.lineIssues) ? l.lineIssues : []
+                    );
+                    question.__originalOwnedLineIssues = [...question.__ownedLineIssues];
+
+                    parsedQuestions.push(question);
                 } else {
-                    // Kiểm tra nếu là một dòng rác hoặc keyword bị bỏ quên
+                    // Kiểm tra nếu là một dòng rác hoặc keyword bị bỏ quên trước Câu 1
                     const textLower = structuralText.toLowerCase();
-                    if (textLower.startsWith('đáp án') || textLower.match(/^[a-d][.):]/)) {
-                         errors.push({
+                    if (textLower.startsWith('đáp án') || textLower.match(/^[a-d][.):]/) || lineObj.image) {
+                         const orphanErr = {
                              type: 'orphan_content',
                              line: i + 1,
-                             text: text,
+                             text: text || '(Hình ảnh)',
                              message: `Nội dung này dường như thuộc về một câu hỏi nhưng vị trí không hợp lệ (không nằm sau tiêu đề Câu X).`
-                         });
+                         };
+                         errors.push(orphanErr);
+                         orphanErrors.push(orphanErr);
                     }
                     i++;
                 }
             }
-            return { questions: parsedQuestions, errors };
+            return { questions: parsedQuestions, errors, orphanErrors };
         }
 
         function parseHtmlToTextRuns(html, baseOptions = {}) {

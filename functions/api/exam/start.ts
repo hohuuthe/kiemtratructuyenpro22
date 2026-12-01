@@ -213,7 +213,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
       const { answer, ...withoutAnswer } = q || {};
       if (withoutAnswer?.options && typeof withoutAnswer.options === 'object') {
-        const { answerImage, ...safeOptions } = withoutAnswer.options;
+        const { answerImage, explanation, ...safeOptions } = withoutAnswer.options;
         withoutAnswer.options = safeOptions;
       }
       if (contestParticipantId) return stripContestAnswerHints(withoutAnswer);
