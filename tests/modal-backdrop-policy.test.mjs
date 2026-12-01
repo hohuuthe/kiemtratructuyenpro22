@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isModalBackdropTarget, isModalSurface } from '../src/modal-behavior.js';
+import { isModalBackdropTarget, isModalSurface, isProgrammaticBlobDownloadAnchor } from '../src/modal-behavior.js';
 
 const read = path => readFileSync(path, 'utf8');
 
@@ -14,6 +14,37 @@ test('backdrop predicate is true only for the overlay or its descendants', () =>
   assert.equal(isModalBackdropTarget(child, modal), true);
   assert.equal(isModalBackdropTarget(unrelated, modal), false);
   assert.equal(isModalBackdropTarget(null, modal), false);
+});
+
+test('programmatic blob/data download anchor guard allows only untrusted <a download> blob/data clicks', () => {
+  const blobAnchor = {
+    tagName: 'A',
+    hasAttribute: name => name === 'download',
+    getAttribute: name => (name === 'href' ? 'blob:http://localhost:3000/1234' : null)
+  };
+  const dataAnchor = {
+    tagName: 'A',
+    hasAttribute: name => name === 'download',
+    getAttribute: name => (name === 'href' ? 'data:application/octet-stream;base64,UEs=' : null)
+  };
+  const httpAnchor = {
+    tagName: 'A',
+    hasAttribute: name => name === 'download',
+    getAttribute: name => (name === 'href' ? 'https://example.com/file.xlsx' : null)
+  };
+  const plainLink = {
+    tagName: 'A',
+    hasAttribute: () => false,
+    getAttribute: () => 'blob:http://localhost:3000/1234'
+  };
+
+  assert.equal(isProgrammaticBlobDownloadAnchor(blobAnchor, { type: 'click', isTrusted: false }), true);
+  assert.equal(isProgrammaticBlobDownloadAnchor(dataAnchor, { type: 'click', isTrusted: false }), true);
+  assert.equal(isProgrammaticBlobDownloadAnchor(blobAnchor, { type: 'click', isTrusted: true }), false);
+  assert.equal(isProgrammaticBlobDownloadAnchor(blobAnchor, { type: 'mousedown', isTrusted: false }), false);
+  assert.equal(isProgrammaticBlobDownloadAnchor(httpAnchor, { type: 'click', isTrusted: false }), false);
+  assert.equal(isProgrammaticBlobDownloadAnchor(plainLink, { type: 'click', isTrusted: false }), false);
+  assert.equal(isProgrammaticBlobDownloadAnchor({ tagName: 'BUTTON' }, { type: 'click', isTrusted: false }), false);
 });
 
 test('ordinary fixed banners are not treated as modal surfaces', () => {

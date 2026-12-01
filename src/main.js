@@ -13767,6 +13767,19 @@ D. Phát biểu SAI</pre>
 }
 
         let lastCompletedWordImportReport = null;
+        let lastWordImportExcelDownloadUrl = null;
+        let lastWordImportExcelRevokeTimer = null;
+
+        function clearWordImportExcelObjectUrl() {
+            if (lastWordImportExcelRevokeTimer !== null) {
+                clearTimeout(lastWordImportExcelRevokeTimer);
+                lastWordImportExcelRevokeTimer = null;
+            }
+            if (lastWordImportExcelDownloadUrl) {
+                try { URL.revokeObjectURL(lastWordImportExcelDownloadUrl); } catch {}
+                lastWordImportExcelDownloadUrl = null;
+            }
+        }
 
         window.exportCurrentWordImportExcel = function exportCurrentWordImportExcel(savedMode = false, savedIds = null, importKey = '') {
             try {
@@ -13775,8 +13788,14 @@ D. Phát biểu SAI</pre>
                 let resolvedImportKey = importKey || '';
                 let resolvedSavedMode = Boolean(savedMode);
 
-                if (resolvedSavedMode && (!pendingImportQuestions || pendingImportQuestions.length === 0) && lastCompletedWordImportReport?.rows?.length) {
-                    rows = lastCompletedWordImportReport.rows;
+                if (resolvedSavedMode && (!pendingImportQuestions || pendingImportQuestions.length === 0) && lastCompletedWordImportReport) {
+                    const reportRows = Array.isArray(lastCompletedWordImportReport.rows) && lastCompletedWordImportReport.rows.length
+                        ? lastCompletedWordImportReport.rows
+                        : [
+                            ...(Array.isArray(lastCompletedWordImportReport.savedRows) ? lastCompletedWordImportReport.savedRows : []),
+                            ...(Array.isArray(lastCompletedWordImportReport.failedRows) ? lastCompletedWordImportReport.failedRows : [])
+                        ];
+                    rows = reportRows;
                     fileName = lastCompletedWordImportReport.fileName || fileName;
                     resolvedImportKey = resolvedImportKey || lastCompletedWordImportReport.importKey || '';
                 } else {
@@ -13797,20 +13816,52 @@ D. Phát biểu SAI</pre>
                     saved: resolvedSavedMode,
                     importKey: resolvedImportKey
                 });
+                if (!bytes || !bytes.length) {
+                    throw new Error('Dữ liệu file Excel tạo ra bị rỗng.');
+                }
                 const blob = new Blob([bytes], {
                     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                 });
+                clearWordImportExcelObjectUrl();
                 const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
+                lastWordImportExcelDownloadUrl = url;
                 const cleanBase = String(fileName).replace(/\.docx$/i, '').replace(/[^\w\d_-]+/g, '_').slice(0, 60) || 'Word';
+                const downloadName = `Ket_Qua_Import_Word_${cleanBase}.xlsx`;
+
+                const a = document.createElement('a');
                 a.href = url;
-                a.download = `Ket_Qua_Import_Word_${cleanBase}.xlsx`;
-                document.body.appendChild(a);
+                a.download = downloadName;
+                a.rel = 'noopener';
+                a.style.display = 'none';
+                const host = document.getElementById('modal-content') || document.body;
+                host.appendChild(a);
                 a.click();
                 setTimeout(() => {
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                }, 400);
+                    try { a.remove(); } catch {}
+                }, 1000);
+                lastWordImportExcelRevokeTimer = setTimeout(() => {
+                    clearWordImportExcelObjectUrl();
+                }, 120000);
+
+                const fallbackWrap = document.getElementById('word-import-result-excel-fallback-wrap');
+                if (fallbackWrap) {
+                    fallbackWrap.classList.remove('hidden');
+                    fallbackWrap.innerHTML = '';
+                    const label = document.createElement('span');
+                    label.textContent = `Đã tạo tệp ${downloadName}. Nếu trình duyệt chưa tự tải xuống, `;
+                    const link = document.createElement('a');
+                    link.id = 'word-import-result-excel-direct-link';
+                    link.href = url;
+                    link.download = downloadName;
+                    link.rel = 'noopener';
+                    link.className = 'font-black underline text-emerald-700 hover:text-emerald-900 cursor-pointer';
+                    link.textContent = 'bấm vào đây để lưu trực tiếp';
+                    fallbackWrap.appendChild(label);
+                    fallbackWrap.appendChild(link);
+                    fallbackWrap.appendChild(document.createTextNode('.'));
+                }
+
+                showToast(`📥 Đã xuất file Excel kết quả: ${downloadName}`, 'success');
             } catch (err) {
                 console.error('Lỗi xuất Excel kết quả import Word:', err);
                 showToast('Không thể xuất file Excel kết quả import: ' + (err.message || err), 'error');
@@ -13935,20 +13986,23 @@ D. Phát biểu SAI</pre>
                             </div>
                         </div>
 
-                        <div class="p-3.5 sm:p-4 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div class="min-w-0 flex-1">
-                                <p class="text-xs sm:text-sm font-black text-emerald-900 flex items-center gap-1.5">
-                                    <span>📊</span>
-                                    <span>Báo cáo Excel chi tiết từng câu thành công & câu lỗi</span>
-                                </p>
-                                <p class="text-xs text-emerald-800 mt-0.5 leading-relaxed">
-                                    File Excel gồm bảng tổng hợp trạng thái toàn bộ <b>${totalCount} câu</b> (${savedCount} câu thành công, ${failedCount} câu thất bại/không lưu) và sheet riêng ghi rõ nguyên nhân lỗi cụ thể của từng câu để chỉnh sửa dễ dàng.
-                                </p>
+                        <div class="p-3.5 sm:p-4 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 space-y-2">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-xs sm:text-sm font-black text-emerald-900 flex items-center gap-1.5">
+                                        <span>📊</span>
+                                        <span>Báo cáo Excel chi tiết từng câu thành công & câu lỗi</span>
+                                    </p>
+                                    <p class="text-xs text-emerald-800 mt-0.5 leading-relaxed">
+                                        File Excel gồm bảng tổng hợp trạng thái toàn bộ <b>${totalCount} câu</b> (${savedCount} câu thành công, ${failedCount} câu thất bại/không lưu) và sheet riêng ghi rõ nguyên nhân lỗi cụ thể của từng câu để chỉnh sửa dễ dàng.
+                                    </p>
+                                </div>
+                                <button id="btn-export-word-import-result-excel" type="button" onclick="exportCurrentWordImportExcel(true)" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition flex items-center justify-center gap-2 shrink-0 cursor-pointer">
+                                    <span>📥</span>
+                                    <span>Xuất Excel kết quả chi tiết</span>
+                                </button>
                             </div>
-                            <button id="btn-export-word-import-result-excel" type="button" onclick="exportCurrentWordImportExcel(true)" class="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition flex items-center justify-center gap-2 shrink-0 cursor-pointer">
-                                <span>📥</span>
-                                <span>Xuất Excel kết quả chi tiết</span>
-                            </button>
+                            <div id="word-import-result-excel-fallback-wrap" class="hidden text-xs text-emerald-800 bg-white/80 px-3 py-2 rounded-xl border border-emerald-200"></div>
                         </div>
 
                         ${failedItemsHtml}
@@ -13960,7 +14014,7 @@ D. Phát biểu SAI</pre>
                             ${escapeHTML(data.statusMessage || `Đã lưu thành công ${savedCount}/${totalCount} câu hỏi vào ngân hàng.`)}
                         </span>
                         <div class="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2.5">
-                            <button type="button" onclick="exportCurrentWordImportExcel(true)" class="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer">
+                            <button id="btn-export-word-import-result-excel-footer" type="button" onclick="exportCurrentWordImportExcel(true)" class="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer">
                                 📊 Tải file Excel chi tiết
                             </button>
                             <button id="btn-close-word-import-summary" type="button" onclick="closeModal()" class="flex-1 sm:flex-none px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition cursor-pointer">

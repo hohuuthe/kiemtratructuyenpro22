@@ -2,9 +2,9 @@
   "feature": "mathtype-121-import",
   "commit": null,
   "lint": "passed",
-  "tests": 251,
-  "passed": 251,
+  "tests": 252,
+  "passed": 252,
   "failed": 0,
   "skipped": 0,
-  "verifiedAt": "2026-12-01T03:19:34.224Z"
+  "verifiedAt": "2026-12-01T04:00:12.846Z"
 }

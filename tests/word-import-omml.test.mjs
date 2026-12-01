@@ -943,6 +943,28 @@ test('showImportModal uses compact #docx-drop-zone and pinned shrink-0 footer so
     assert.ok(!/id="docx-drop-zone"[^>]*\bp-6 md:p-8\b/.test(modalSrc), 'Drop zone should stay compact instead of oversized p-6 md:p-8');
 });
 
+test('exportCurrentWordImportExcel safely hosts download anchor inside modal with fallback link and valid XLSX output', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const mainSource = fs.readFileSync(path.resolve('src/main.js'), 'utf8');
+    const exportStart = mainSource.indexOf('window.exportCurrentWordImportExcel = function exportCurrentWordImportExcel');
+    const summaryStart = mainSource.indexOf('window.showWordImportResultSummaryModal = function showWordImportResultSummaryModal');
+    assert.ok(exportStart !== -1 && summaryStart > exportStart);
+    const exportBlock = mainSource.slice(exportStart, summaryStart);
 
+    assert.match(exportBlock, /document\.getElementById\('modal-content'\)\s*\|\|\s*document\.body/, 'Download anchor must prefer #modal-content so modal guard never cancels it');
+    assert.match(exportBlock, /word-import-result-excel-direct-link/, 'Summary modal should expose direct fallback link after export click');
+    assert.match(exportBlock, /lastCompletedWordImportReport\.savedRows/, 'Saved-mode export must fall back to savedRows/failedRows when rows is empty');
+    assert.match(exportBlock, /showToast\(`📥 Đã xuất file Excel kết quả:/);
 
-
+    const { generateWordImportResultExcel } = await import('../src/exam-excel-generator.ts');
+    const bytes = generateWordImportResultExcel([
+        { stt: 1, questionNumber: '1', questionLabel: 'Câu 1', sourceLine: 2, lesson: 'Bài 12', level: 'NB', type: '4-1', content: 'Nội dung $x^2$', answer: 'A', hasImage: 'Không', formulaCount: 1, statusCode: 'SAVED', statusText: 'Đã lưu thành công', errorReasons: '' },
+        { stt: 2, questionNumber: '2', questionLabel: 'Câu 2', sourceLine: 15, lesson: 'Bài 12', level: 'TH', type: '4-1', content: 'Lỗi', answer: '', hasImage: 'Không', formulaCount: 0, statusCode: 'ERROR_SKIPPED', statusText: 'Không lưu (Lỗi)', errorReasons: 'Thiếu đáp án' }
+    ], { fileName: 'De_Kiem_Tra.docx', saved: true, importKey: 'batch-ok-1' });
+    assert.ok(bytes instanceof Uint8Array && bytes.length > 200);
+    assert.equal(bytes[0], 0x50);
+    assert.equal(bytes[1], 0x4b);
+    const wb = XLSX.read(bytes, { type: 'array' });
+    assert.deepEqual(wb.SheetNames, ['KET_QUA_IMPORT', 'CAU_LOI_CAN_SUA']);
+});

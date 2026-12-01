@@ -76,6 +76,20 @@ function focusInside(modal) {
   try { item.focus({ preventScroll: true }); } catch { item.focus?.(); }
 }
 
+/** Allow programmatic <a download href="blob:..."> clicks while keeping user backdrop clicks blocked. */
+export function isProgrammaticBlobDownloadAnchor(target, event) {
+  if (!target || !event || event.type !== 'click' || event.isTrusted) return false;
+  if (String(target.tagName || '').toUpperCase() !== 'A') return false;
+  const hasDownload = typeof target.hasAttribute === 'function'
+    ? target.hasAttribute('download')
+    : Boolean(target.download);
+  if (!hasDownload) return false;
+  const href = typeof target.getAttribute === 'function'
+    ? (target.getAttribute('href') || '')
+    : String(target.href || '');
+  return href.startsWith('blob:') || href.startsWith('data:');
+}
+
 let installed = false;
 export function installModalBehavior() {
   if (installed || typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -104,6 +118,7 @@ export function installModalBehavior() {
     const top = findActiveModal();
     if (!top) return;
     const target = event.target;
+    if (isProgrammaticBlobDownloadAnchor(target, event)) return;
     if (!top.contains(target) || isModalBackdropTarget(target, top)) {
       if (event.cancelable) event.preventDefault();
       event.stopImmediatePropagation();
