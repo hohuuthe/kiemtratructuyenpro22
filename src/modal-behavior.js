@@ -90,6 +90,18 @@ export function isProgrammaticBlobDownloadAnchor(target, event) {
   return href.startsWith('blob:') || href.startsWith('data:');
 }
 
+/** Allow user interactions and clipboard copy buffers on floating toast notifications while a modal is open. */
+export function isToastInteractionTarget(target) {
+  if (!target) return false;
+  if (typeof target.getAttribute === 'function' && target.getAttribute('data-kttt-copy-buffer') === 'true') {
+    return true;
+  }
+  if (typeof target.closest === 'function') {
+    return Boolean(target.closest('#toast-container-right, #toast-container-center, .toast'));
+  }
+  return false;
+}
+
 let installed = false;
 export function installModalBehavior() {
   if (installed || typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -118,7 +130,7 @@ export function installModalBehavior() {
     const top = findActiveModal();
     if (!top) return;
     const target = event.target;
-    if (isProgrammaticBlobDownloadAnchor(target, event)) return;
+    if (isProgrammaticBlobDownloadAnchor(target, event) || isToastInteractionTarget(target)) return;
     if (!top.contains(target) || isModalBackdropTarget(target, top)) {
       if (event.cancelable) event.preventDefault();
       event.stopImmediatePropagation();
@@ -163,7 +175,7 @@ export function installModalBehavior() {
   let correctingFocus = false;
   document.addEventListener('focusin', event => {
     const top = findActiveModal();
-    if (!top || top.contains(event.target) || correctingFocus) return;
+    if (!top || top.contains(event.target) || isToastInteractionTarget(event.target) || correctingFocus) return;
     correctingFocus = true;
     focusInside(top);
     correctingFocus = false;

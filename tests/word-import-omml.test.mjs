@@ -947,7 +947,7 @@ test('exportCurrentWordImportExcel safely hosts download anchor inside modal wit
     const fs = await import('node:fs');
     const path = await import('node:path');
     const mainSource = fs.readFileSync(path.resolve('src/main.js'), 'utf8');
-    const exportStart = mainSource.indexOf('window.exportCurrentWordImportExcel = function exportCurrentWordImportExcel');
+    const exportStart = mainSource.indexOf('window.exportCurrentWordImportExcel = async function exportCurrentWordImportExcel');
     const summaryStart = mainSource.indexOf('window.showWordImportResultSummaryModal = function showWordImportResultSummaryModal');
     assert.ok(exportStart !== -1 && summaryStart > exportStart);
     const exportBlock = mainSource.slice(exportStart, summaryStart);
@@ -967,4 +967,85 @@ test('exportCurrentWordImportExcel safely hosts download anchor inside modal wit
     assert.equal(bytes[1], 0x4b);
     const wb = XLSX.read(bytes, { type: 'array' });
     assert.deepEqual(wb.SheetNames, ['KET_QUA_IMPORT', 'CAU_LOI_CAN_SUA']);
+
+    // Verify styled ExcelJS export path merges banners, freezes header, sets autoFilter, and styles error cells
+    const { generateStyledWordImportResultExcel } = await import('../src/exam-excel-generator.ts');
+    assert.match(mainSource, /generateStyledWordImportResultExcel\(rows,\s*exportMeta,\s*window\.ExcelJS\)/);
+
+    const createdSheets = [];
+    class FakeWorkbook {
+        addWorksheet(name) {
+            const cells = new Map();
+            const rowsMap = new Map();
+            const getCell = addr => {
+                if (!cells.has(addr)) cells.set(addr, {});
+                return cells.get(addr);
+            };
+            const getRow = num => {
+                if (!rowsMap.has(num)) {
+                    const rowCells = new Map();
+                    const rowObj = {
+                        height: 0,
+                        _values: [],
+                        set values(v) {
+                            rowObj._values = v;
+                            v.forEach((val, i) => { rowObj.getCell(i + 1).value = val; });
+                        },
+                        get values() { return rowObj._values; },
+                        getCell(col) {
+                            if (!rowCells.has(col)) rowCells.set(col, {});
+                            return rowCells.get(col);
+                        },
+                        eachCell(optOrCb, maybeCb) {
+                            const cb = typeof optOrCb === 'function' ? optOrCb : maybeCb;
+                            const maxCol = Math.max(rowObj._values.length, rowCells.size, 1);
+                            for (let c = 1; c <= maxCol; c++) cb(rowObj.getCell(c), c);
+                        }
+                    };
+                    rowsMap.set(num, rowObj);
+                }
+                return rowsMap.get(num);
+            };
+            const sheet = {
+                name,
+                pageSetup: {},
+                views: [],
+                autoFilter: null,
+                merges: [],
+                columns: [],
+                getCell,
+                getRow,
+                mergeCells(range) { sheet.merges.push(range); },
+                addRow(vals) {
+                    const nextNum = Math.max(0, ...rowsMap.keys()) + 1;
+                    const r = getRow(nextNum);
+                    r.values = vals;
+                    return r;
+                },
+                rowsMap,
+                cells
+            };
+            createdSheets.push(sheet);
+            return sheet;
+        }
+        get xlsx() {
+            return { writeBuffer: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]) };
+        }
+    }
+    const styledBytes = await generateStyledWordImportResultExcel([
+        { stt: 1, questionNumber: '1', questionLabel: 'Câu 1', sourceLine: 2, lesson: 'Bài 12', level: 'NB', type: '4-1', content: 'Nội dung $x^2$', answer: 'A', hasImage: 'Không', formulaCount: 1, statusCode: 'SAVED', statusText: 'Đã lưu thành công', errorReasons: '' },
+        { stt: 2, questionNumber: '2', questionLabel: 'Câu 2', sourceLine: 15, lesson: 'Bài 12', level: 'TH', type: '4-1', content: 'Lỗi', answer: '', hasImage: 'Không', formulaCount: 0, statusCode: 'ERROR_SKIPPED', statusText: 'Không lưu (Lỗi)', errorReasons: 'Thiếu đáp án' }
+    ], { fileName: 'De_Kiem_Tra.docx', saved: true, importKey: 'batch-ok-1' }, { Workbook: FakeWorkbook });
+
+    assert.equal(styledBytes[0], 0x50);
+    assert.equal(createdSheets.length, 2);
+    assert.equal(createdSheets[0].name, 'KET_QUA_IMPORT');
+    assert.ok(createdSheets[0].merges.includes('A1:L1'));
+    assert.equal(createdSheets[0].views[0]?.state, 'frozen');
+    assert.ok(createdSheets[0].autoFilter);
+    assert.equal(createdSheets[0].cells.get('A1')?.fill?.fgColor?.argb, 'FF15803D');
+    assert.equal(createdSheets[1].name, 'CAU_LOI_CAN_SUA');
+    assert.ok(createdSheets[1].merges.includes('A1:J1'));
+    assert.equal(createdSheets[1].views[0]?.ySplit, 4);
 });
+

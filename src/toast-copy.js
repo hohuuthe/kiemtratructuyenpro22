@@ -13,6 +13,7 @@ export async function copyToastMessage(message, { doc = globalThis.document, cli
         textarea = doc.createElement('textarea');
         textarea.value = text;
         textarea.setAttribute('readonly', '');
+        textarea.setAttribute('data-kttt-copy-buffer', 'true');
         textarea.style.position = 'fixed';
         textarea.style.left = '-9999px';
         textarea.style.top = '0';

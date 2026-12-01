@@ -61,3 +61,22 @@ test('Word import toast distinguishes safe-copy save and safe-copy retry',()=>{
   assert.match(source,/Đã lưu bản nhập an toàn/);
   assert.match(source,/Bản nhập an toàn của tệp Word đã tồn tại/);
 });
+
+test('Toast copy button and copy buffer stay interactive even when a modal is open',async()=>{
+  const {isToastInteractionTarget}=await import('../src/modal-behavior.js');
+  const modalBehaviorSrc=readFileSync('src/modal-behavior.js','utf8');
+  const toastCopySrc=readFileSync('src/toast-copy.js','utf8');
+
+  assert.match(toastCopySrc,/data-kttt-copy-buffer/);
+  assert.match(modalBehaviorSrc,/isToastInteractionTarget\(target\)/);
+  assert.match(modalBehaviorSrc,/isToastInteractionTarget\(event\.target\)/);
+
+  const toastBtn={closest:sel=>sel.includes('#toast-container-right')?{}:null};
+  const copyBuf={getAttribute:name=>name==='data-kttt-copy-buffer'?'true':null};
+  const backgroundBtn={closest:()=>null,getAttribute:()=>null};
+
+  assert.equal(isToastInteractionTarget(toastBtn),true);
+  assert.equal(isToastInteractionTarget(copyBuf),true);
+  assert.equal(isToastInteractionTarget(backgroundBtn),false);
+});
+

@@ -72,7 +72,11 @@ import {
 import { splitScientificContent } from './scientific-formula-tokenizer.js';
 import { buildRankingUnitOptions } from './ranking-unit-filter.js';
 import { splitLabeledScientificRecords } from './scientific-formula-records.js';
-import { generateExamAnswerExcel, generateWordImportResultExcel } from './exam-excel-generator.ts';
+import {
+    generateExamAnswerExcel,
+    generateWordImportResultExcel,
+    generateStyledWordImportResultExcel
+} from './exam-excel-generator.ts';
 import { 
     renderScientificContent, 
     renderKatexToString, 
@@ -5352,38 +5356,48 @@ if (contentType && contentType.includes("application/json")) {
                 : 'px-5 py-3 rounded-xl shadow-xl font-semibold text-sm flex items-center justify-between gap-3 backdrop-blur-xs transition-all duration-300';
 
             if (size === 'large') {
-                toast.className = `toast ${sizeClasses} ${bgColor} text-white pointer-events-auto`;
+                toast.className = `toast ${sizeClasses} ${bgColor} text-white pointer-events-auto select-text`;
                 toast.textContent = trimmedMsg;
             } else {
                 toast.className = `toast ${sizeClasses} ${bgColor} text-white pointer-events-auto group relative`;
                 
                 const textSpan = document.createElement('span');
                 textSpan.textContent = trimmedMsg;
-                textSpan.className = 'flex-1 break-words max-w-[300px] leading-snug';
+                textSpan.className = 'flex-1 break-words max-w-[300px] leading-snug select-text cursor-text';
                 toast.appendChild(textSpan);
 
+                const copyIconHtml = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>`;
+                const copiedIconHtml = `<svg class="w-3.5 h-3.5 text-emerald-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>`;
+
                 const copyBtn = document.createElement('button');
-                copyBtn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>`;
-                copyBtn.className = "hover:text-white/80 focus:outline-none flex-shrink-0 cursor-pointer p-1 rounded hover:bg-white/20 transition";
+                copyBtn.innerHTML = `${copyIconHtml}<span>Sao chép</span>`;
+                copyBtn.className = "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white text-xs font-bold flex-shrink-0 cursor-pointer transition select-none focus:outline-none focus:ring-2 focus:ring-white/60";
                 copyBtn.title = "Sao chép thông báo";
                 copyBtn.type = 'button';
                 copyBtn.setAttribute('aria-label', 'Sao chép thông báo');
+                copyBtn.addEventListener('pointerdown', (event) => {
+                    event.stopPropagation();
+                });
                 copyBtn.onclick = async (event) => {
                     event?.preventDefault?.();
                     event?.stopPropagation?.();
-                    const originalHtml = copyBtn.innerHTML;
+                    clearTimer();
+                    const originalHtml = `${copyIconHtml}<span>Sao chép</span>`;
                     copyBtn.disabled = true;
                     try {
                         const copied = await copyToastMessage(trimmedMsg);
                         if (copied) {
-                            copyBtn.innerHTML = `<svg class="w-4 h-4 text-emerald-200" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>`;
+                            copyBtn.innerHTML = `${copiedIconHtml}<span>Đã chép</span>`;
                             showToast('Đã sao chép thông báo.', 'success');
-                            setTimeout(() => { if (copyBtn.isConnected) copyBtn.innerHTML = originalHtml; }, 1500);
+                            setTimeout(() => {
+                                if (copyBtn.isConnected) copyBtn.innerHTML = originalHtml;
+                            }, 1500);
                         } else {
                             showToast('Không thể sao chép thông báo. Vui lòng chọn và sao chép thủ công.', 'warning');
                         }
                     } finally {
                         copyBtn.disabled = false;
+                        startTimer();
                     }
                 };
                 toast.appendChild(copyBtn);
@@ -5392,7 +5406,14 @@ if (contentType && contentType.includes("application/json")) {
             container.appendChild(toast);
 
             let timeoutId;
+            const clearTimer = () => {
+                if (timeoutId) {
+                    clearTimeout(timeoutId);
+                    timeoutId = null;
+                }
+            };
             const startTimer = () => {
+                clearTimer();
                 timeoutId = setTimeout(() => {
                     toast.style.opacity = '0';
                     toast.style.transform = 'translateY(-6px)';
@@ -5401,17 +5422,17 @@ if (contentType && contentType.includes("application/json")) {
                 }, size === 'large' ? 3000 : (type === 'error' ? 12000 : 4000));
             };
 
-            const clearTimer = () => {
-                clearTimeout(timeoutId);
-            };
-
             if (size !== 'large') {
                 toast.addEventListener('mouseenter', clearTimer);
+                toast.addEventListener('pointerdown', clearTimer);
+                toast.addEventListener('focusin', clearTimer);
                 toast.addEventListener('mouseleave', startTimer);
+                toast.addEventListener('focusout', startTimer);
             }
 
             startTimer();
         }
+        window.showToast = showToast;
 
         let audioCtx = null;
         async function playFeedbackSound(isCorrect) {
@@ -13781,7 +13802,7 @@ D. Phát biểu SAI</pre>
             }
         }
 
-        window.exportCurrentWordImportExcel = function exportCurrentWordImportExcel(savedMode = false, savedIds = null, importKey = '') {
+        window.exportCurrentWordImportExcel = async function exportCurrentWordImportExcel(savedMode = false, savedIds = null, importKey = '') {
             try {
                 let rows = [];
                 let fileName = wordImportFileMeta?.fileName || 'File_Word.docx';
@@ -13811,11 +13832,24 @@ D. Phát biểu SAI</pre>
                     showToast('Không có dữ liệu câu hỏi để xuất báo cáo Excel.', 'warning');
                     return;
                 }
-                const bytes = generateWordImportResultExcel(rows, {
+
+                if (typeof window.ExcelJS === 'undefined' && typeof ensureExcelJSReady === 'function') {
+                    try { await ensureExcelJSReady(); } catch {}
+                }
+
+                const exportMeta = {
                     fileName,
                     saved: resolvedSavedMode,
-                    importKey: resolvedImportKey
-                });
+                    importKey: resolvedImportKey,
+                    globalIssues: resolvedSavedMode
+                        ? (lastCompletedWordImportReport?.globalIssues || [])
+                        : (wordImportVerification?.globalOnlyDocumentIssues || [])
+                };
+
+                const bytes = (typeof window.ExcelJS !== 'undefined')
+                    ? await generateStyledWordImportResultExcel(rows, exportMeta, window.ExcelJS)
+                    : generateWordImportResultExcel(rows, exportMeta);
+
                 if (!bytes || !bytes.length) {
                     throw new Error('Dữ liệu file Excel tạo ra bị rỗng.');
                 }
