@@ -6,6 +6,7 @@ import {canDeleteRankingResult} from './ranking-result-delete-policy.js';
 import { isShortAnswerCorrect, parseTF4CorrectAnswer, examFlagEnabled, clampScore, roundScore } from './exam-grading-core.js';
 import { createExamSessionId, remainingExamSeconds, remainingExamSecondsMonotonic, canAutoSubmitExam, shouldCountExamViolation } from './student-exam-session-guard.js';
 import {questionAuthorDisplayName} from './question-creator-identity.js';
+import { buildQuestionDetailModalHtml, escapeInlineJsArg } from './question-detail-view.js';
 import {examCreatorDisplayName} from './exam-creator-identity.js';
 import {connectDocumentLinks,initDocumentLinks,resetDocumentLinks} from './document-links-ui.js';
 import {readBrowserGeminiKeys,saveBrowserGeminiKeys,prioritizeGradingKeys,splitGeminiKeys} from './essay-browser-ai-keys.js';
@@ -12485,10 +12486,17 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                                 <span class="px-2 py-0.5 bg-purple-100 text-purple-700 rounded text-xs font-semibold">${q.type}</span>
                                 <span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs font-semibold">${q.level || 'NB'}</span>
                                 <span class="px-2 py-0.5 bg-green-100 text-green-700 rounded text-xs font-semibold">${escapeHTML(q.lesson) || 'Chung'}</span>
-                                ${questionCreatorId(q) ? `<span class="px-2 py-0.5 bg-yellow-100 text-yellow-700 rounded text-xs font-semibold truncate max-w-[130px] sm:max-w-none">Tác giả: ${escapeHTML(questionAuthorDisplayName(q,accountsMap,currentUser))}</span>` : ''}
+                                ${questionCreatorId(q) ? `<span data-question-author class="px-2 py-0.5 bg-yellow-100 text-yellow-700 rounded text-xs font-semibold whitespace-normal break-words max-w-full leading-snug">Tác giả: ${escapeHTML(questionAuthorDisplayName(q,accountsMap,currentUser))}</span>` : ''}
                             </div>
-                            <!-- Nút thao tác Sửa / Xóa luôn hiển thị rõ ràng trên cả mobile và desktop -->
+                            <!-- Nút thao tác Xem chi tiết / Sửa / Xóa luôn hiển thị rõ ràng trên cả mobile và desktop -->
                             <div class="flex items-center gap-1.5 ml-auto shrink-0">
+                                <button type="button" data-action="view-question-detail" data-question-id="${escapeHTML(idStr)}" onclick="viewQuestionDetail('${escapeInlineJsArg(idStr)}')" class="px-2.5 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95" title="Xem nội dung chi tiết câu hỏi" aria-label="Xem nội dung chi tiết câu hỏi #${globalIndex}">
+                                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
+                                    </svg>
+                                    <span>Xem</span>
+                                </button>
                                 <button type="button" onclick="editQuestion('${idStr}')" class="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg transition text-xs font-bold flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95" title="Sửa câu hỏi">
                                     <span>✏️</span> <span>Sửa</span>
                                 </button>
@@ -12954,6 +12962,39 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             
             showToast(refreshed?'Đã lưu và hiển thị câu hỏi vừa thêm.':'Đã lưu nhưng chưa tải lại đủ câu hỏi. Hãy bấm Tải lại.',refreshed?'success':'warning');
         }
+
+        window.viewQuestionDetail = function viewQuestionDetail(id) {
+            const idStr = String(id ?? '');
+            const q = questions.find(item => String(item.id) === idStr);
+            if (!q || !isUserQuestionCreator(q)) {
+                showToast('⚠️ Không tìm thấy câu hỏi hoặc bạn không có quyền xem câu hỏi này.', 'warning');
+                return;
+            }
+
+            const authorName = questionCreatorId(q)
+                ? questionAuthorDisplayName(q, accountsMap, currentUser)
+                : '';
+            const formattedCreatedAt = q.created_at && typeof window.formatVNTime === 'function'
+                ? window.formatVNTime(q.created_at)
+                : '';
+            const canEdit = Boolean(isAdminLoggedIn || !currentUser || !q.creatorId || q.creatorId === currentUser.id);
+
+            const modalContent = buildQuestionDetailModalHtml(q, {
+                escapeHTML,
+                formatContent,
+                safeImageUrl,
+                authorName,
+                formattedCreatedAt,
+                canEdit
+            });
+
+            showModal(modalContent, 'question-authoring', true);
+            const modalEl = document.getElementById('modal-content');
+            if (modalEl) {
+                modalEl.classList.add('always-scrollbar-y');
+                queueMathJax(modalEl);
+            }
+        };
 
         window.editQuestion = function editQuestion(id) {
             const idStr = String(id);
