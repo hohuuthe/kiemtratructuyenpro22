@@ -1,7 +1,7 @@
 import {buildRankingResultsDeletion,RankingResultDeleteError} from './src/ranking-result-delete-policy.js';
 import {QUESTION_CREATOR_JOIN_SQL,QUESTION_CREATOR_NAME_SQL,QUESTION_CREATOR_USERNAME_SQL} from './src/question-creator-identity.js';
 import {EXAM_CREATOR_JOIN_SQL,EXAM_CREATOR_NAME_SQL} from './src/exam-creator-identity.js';
-import {parseManagementPage,accountsPageQuery,resultsPageQuery,resolveTeacherManagementScope,accountsFacetQueries,resultsFacetQuery,teacherOwnedExamNamesQuery} from './src/management-page-queries.js';
+import {parseManagementPage,accountsPageQuery,resultsPageQuery,resolveTeacherManagementScope,accountsFacetQueries,resultsFacetQuery,teacherOwnedExamNamesQuery,rankingExamRecencyQuery} from './src/management-page-queries.js';
 import {isExamOwner,redactExamForPublic,examAccessChallenge,isProtectedExamForUser,protectedExamPreview,accessCodeMatches} from './functions/api/exam/security';
 import {listDocumentLinks,listDocumentLinksPage,parseDocumentLinkPage,listDocumentStudentClasses,createDocumentLink,updateDocumentLink,deleteDocumentLink,DocumentLinkServiceError} from './src/document-links-service.js';
 import { accountSessionMaterial, legacyAccountSessionMaterialV1, isAccountEnabled, isUnexpiredAccountToken } from './src/security-session';
@@ -925,11 +925,26 @@ async function startServer() {
       if(req.query.facets==='1') {
         const query=resultsFacetQuery(verified);
         const meta=await executeSqlQuery(query.sql,query.args);
-        facets={rows:meta.results||[]};
+        facets={rows:meta.results||[],examCreatedAt:{}};
+        let recencyRows:any[]=null as any;
+        try {
+          const recency=rankingExamRecencyQuery(verified);
+          const resRecency=await executeSqlQuery(recency.sql,recency.args);
+          recencyRows=resRecency.results||[];
+          for(const row of recencyRows){
+            if(row?.name && row?.created_at) facets.examCreatedAt[row.name]=row.created_at;
+          }
+        } catch {
+          recencyRows=null as any;
+        }
         if(verified.role==='teacher'){
-          const owned=teacherOwnedExamNamesQuery(verified);
-          const names=await executeSqlQuery(owned.sql,owned.args);
-          facets.exams=(names.results||[]).map((row:any)=>row.name).filter(Boolean);
+          if(Array.isArray(recencyRows)){
+            facets.exams=recencyRows.map((row:any)=>row.name).filter(Boolean);
+          } else {
+            const owned=teacherOwnedExamNamesQuery(verified);
+            const names=await executeSqlQuery(owned.sql,owned.args);
+            facets.exams=(names.results||[]).map((row:any)=>row.name).filter(Boolean);
+          }
         }
         if(verified.role==='admin'){
           const teachers=await executeSqlQuery(`SELECT a.id,a.username,u.full_name FROM accounts a LEFT JOIN users u ON u.id=COALESCE(a.user_id,a.id) WHERE LOWER(a.role) IN ('teacher','giáo viên') OR LOWER(u.target_audience)='giáo viên' ORDER BY u.full_name,a.username LIMIT 500`,[]);

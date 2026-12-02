@@ -114,13 +114,38 @@ export function teacherOwnedExamNamesQuery(actor) {
   };
 }
 
+/** Exam titles with their latest creation/update timestamp, scoped to actor role. */
+export function rankingExamRecencyQuery(actor) {
+  const role=String(actor?.role||'').trim().toLowerCase();
+  const isAdmin=role==='admin';
+  const recencyExpr="MAX(COALESCE(NULLIF(TRIM(ec.created_at), ''), NULLIF(TRIM(ec.updated_at), ''), ''))";
+  if (!isAdmin) {
+    const accountId=String(actor?.id||'').trim();
+    if((role!=='teacher'&&role!=='giáo viên')||!accountId)
+      throw new Error('Verified teacher or admin required');
+    const profileId=String(actor.user_id||'').trim()||accountId;
+    return {
+      sql: "SELECT TRIM(ec.name) AS name, " + recencyExpr + " AS created_at FROM exam_configs ec " +
+        "WHERE ec.creator_id IN (?, ?) AND NULLIF(TRIM(ec.name), '') IS NOT NULL " +
+        "GROUP BY TRIM(ec.name) ORDER BY " + recencyExpr + " DESC, TRIM(ec.name) ASC LIMIT 5000",
+      args: [accountId,profileId]
+    };
+  }
+  return {
+    sql: "SELECT TRIM(ec.name) AS name, " + recencyExpr + " AS created_at FROM exam_configs ec " +
+      "WHERE NULLIF(TRIM(ec.name), '') IS NOT NULL " +
+      "GROUP BY TRIM(ec.name) ORDER BY " + recencyExpr + " DESC, TRIM(ec.name) ASC LIMIT 5000",
+    args: []
+  };
+}
+
 /** Small, role-scoped filter metadata; never return full account/result records. */
 export function resultsFacetQuery(actor) {
   const p={page:1,limit:50,search:'',exam:'',unit:'',className:'',teacher:'',sort:'rank',direction:'ASC'};
   const scoped=resultsPageQuery(p,actor);
   const suffix=scoped.countSQL.slice('SELECT COUNT(*) AS total'.length);
-  return {sql:'SELECT DISTINCT r.exam_name AS exam, r.lop AS class_name, r.don_vi AS unit'+suffix+
-    ' ORDER BY 1,2,3 LIMIT 5000',args:scoped.countArgs};
+  return {sql:'SELECT r.exam_name AS exam, r.lop AS class_name, r.don_vi AS unit, MAX(r.created_at) AS latest_result_at'+suffix+
+    " GROUP BY r.exam_name, r.lop, r.don_vi ORDER BY COALESCE(MAX(r.created_at), '') DESC, 1, 2, 3 LIMIT 5000",args:scoped.countArgs};
 }
 export function accountsFacetQueries() {
   const base=' FROM accounts a LEFT JOIN users u ON u.id=COALESCE(a.user_id,a.id)';

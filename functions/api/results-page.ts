@@ -1,5 +1,5 @@
 import {verifyAuthSession,getDynamicSecret,getDatabase,checkIsAdmin,checkIsTeacherOrAdmin} from './exam/utils';
-import {parseManagementPage,resultsPageQuery,resolveTeacherManagementScope,resultsFacetQuery,teacherOwnedExamNamesQuery} from '../../src/management-page-queries.js';
+import {parseManagementPage,resultsPageQuery,resolveTeacherManagementScope,resultsFacetQuery,teacherOwnedExamNamesQuery,rankingExamRecencyQuery} from '../../src/management-page-queries.js';
 const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store'};
 export const onRequestGet:PagesFunction=async context=>{
  try{
@@ -17,13 +17,28 @@ export const onRequestGet:PagesFunction=async context=>{
   if(new URL(context.request.url).searchParams.get('facets')==='1') {
     const query=resultsFacetQuery(verified);
     const rows=await db.prepare(query.sql).bind(...query.args).all();
-    facets={rows:rows.results||[]};
+    facets={rows:rows.results||[],examCreatedAt:{}};
+    let recencyRows:any[]=null as any;
+    try {
+      const recency=rankingExamRecencyQuery(verified);
+      const resRecency=await db.prepare(recency.sql).bind(...recency.args).all();
+      recencyRows=resRecency.results||[];
+      for(const row of recencyRows){
+        if(row?.name && row?.created_at) facets.examCreatedAt[row.name]=row.created_at;
+      }
+    } catch {
+      recencyRows=null as any;
+    }
     if(verified.role==='teacher') {
       // The result list and the filter dropdown must use the same verified
       // teacher identity; never advertise another creator's exam title.
-      const owned=teacherOwnedExamNamesQuery(verified);
-      const exams=await db.prepare(owned.sql).bind(...owned.args).all();
-      facets.exams=(exams.results||[]).map(x=>x.name).filter(Boolean);
+      if(Array.isArray(recencyRows)) {
+        facets.exams=recencyRows.map(x=>x.name).filter(Boolean);
+      } else {
+        const owned=teacherOwnedExamNamesQuery(verified);
+        const exams=await db.prepare(owned.sql).bind(...owned.args).all();
+        facets.exams=(exams.results||[]).map(x=>x.name).filter(Boolean);
+      }
     }
     if(verified.role==='admin') {
       const teachers=await db.prepare(`SELECT a.id,a.username,u.full_name FROM accounts a LEFT JOIN users u ON u.id=COALESCE(a.user_id,a.id) WHERE LOWER(a.role) IN ('teacher','giáo viên') OR LOWER(u.target_audience)='giáo viên' ORDER BY u.full_name,a.username LIMIT 500`).all();

@@ -28,6 +28,7 @@ import { formatExamCreatedAtVN } from './exam-created-at-vn.js';
 import { renderExamConfigMobileCard } from './exam-config-mobile-view.js';
 import { DEFAULT_EXAM_CONFIG_SORT, nextExamConfigSort, sortExamConfigs } from './exam-config-sorting.js';
 import { resolveRankingDeleteExamTargets } from './ranking-delete-exam-targets.js';
+import { sortRankingExamNamesNewestFirst } from './ranking-exam-order.js';
 import './pwa-manager.js';
 import './teacher-assignment.js';
 import './student-exam-background.js';
@@ -1433,6 +1434,7 @@ window.ensureExcelJSReady = ensureExcelJSReady;
         let accounts = [];
         let examConfigCreatorIds = [];
         let examToCreatorMap = {};
+        let examToCreatedAtMap = {};
         let examIdToCreatorMap = {};
         window.examNameToIdMap = {};
         window.unlockedExamIds = new Set();
@@ -2529,6 +2531,9 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             if (typeof examToCreatorMap !== 'undefined') {
                 for (let key in examToCreatorMap) delete examToCreatorMap[key];
             }
+            if (typeof examToCreatedAtMap !== 'undefined') {
+                for (let key in examToCreatedAtMap) delete examToCreatedAtMap[key];
+            }
             if (typeof examIdToCreatorMap !== 'undefined') {
                 for (let key in examIdToCreatorMap) delete examIdToCreatorMap[key];
             }
@@ -2942,6 +2947,9 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             // Xóa sạch các bản đồ ánh xạ metadata và phân quyền
             if (typeof examToCreatorMap !== 'undefined') {
                 for (let key in examToCreatorMap) delete examToCreatorMap[key];
+            }
+            if (typeof examToCreatedAtMap !== 'undefined') {
+                for (let key in examToCreatedAtMap) delete examToCreatedAtMap[key];
             }
             if (typeof examIdToCreatorMap !== 'undefined') {
                 for (let key in examIdToCreatorMap) delete examIdToCreatorMap[key];
@@ -4787,6 +4795,8 @@ if (contentType && contentType.includes("application/json")) {
 }
                             const data = resJson.data;
                             if (data) {
+                                if (!window.examNameToIdMap) window.examNameToIdMap = {};
+                                if (!window.examToSharedResultsMap) window.examToSharedResultsMap = {};
                                 data.forEach(e => {
                                     if (e.name) {
                                         if (e.creator_id) {
@@ -4797,6 +4807,13 @@ if (contentType && contentType.includes("application/json")) {
                                         }
                                         if (e.id) {
                                             window.examNameToIdMap[e.name] = e.id;
+                                        }
+                                        const examTs = e.created_at || e.createdAt || e.updated_at || e.updatedAt || '';
+                                        if (examTs) {
+                                            const prevTs = examToCreatedAtMap[e.name] || '';
+                                            if (!prevTs || String(examTs) > String(prevTs)) {
+                                                examToCreatedAtMap[e.name] = examTs;
+                                            }
                                         }
                                         window.examToSharedResultsMap[e.name] = (e.is_shared_results === true || e.is_shared_results === 1 || e.is_shared_results === 'true');
                                     }
@@ -4942,8 +4959,12 @@ if (contentType && contentType.includes("application/json")) {
                     : [];
                 // Include older saved result titles of this teacher's OWN exams
                 // after an exam rename; facets.rows is ownership-scoped in SQL.
-                const names = [...new Set(trusted.filter(x => typeof x === 'string' && x.trim()))]
-                    .sort((a,b)=>a.localeCompare(b,'vi'));
+                const names = sortRankingExamNamesNewestFirst({
+                    names: trusted,
+                    examCreatedAt: rankingFacetCache?.examCreatedAt || null,
+                    facetRows: rankingFacetCache?.rows || [],
+                    results
+                });
                 const prior = select.value;
                 const options = [{label:'-- Tất cả đề thi --',value:''},
                     ...names.map(name=>({label:name,value:name}))];
@@ -4956,7 +4977,12 @@ if (contentType && contentType.includes("application/json")) {
             }
             if(isAdminLoggedIn&&rankingFacetCache){
                 const old=select.value;
-                const names=[...new Set((rankingFacetCache.rows||[]).map(x=>x.exam).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'vi'));
+                const names = sortRankingExamNamesNewestFirst({
+                    names: (rankingFacetCache.rows||[]).map(x=>x.exam),
+                    examCreatedAt: { ...examToCreatedAtMap, ...(rankingFacetCache.examCreatedAt || {}) },
+                    facetRows: rankingFacetCache.rows || [],
+                    results
+                });
                 select.replaceChildren(new Option('-- Tất cả đề thi --',''),
                     ...names.map(x=>new Option(x,x)));
                 select.value=names.includes(old)?old:'';return;
@@ -4980,7 +5006,11 @@ if (contentType && contentType.includes("application/json")) {
             let availableResults = [...results];
             if (isAdmin && selectedTeacher) availableResults = availableResults.filter(r=>matchesRankingTeacher(r,selectedTeacher));
             const resultExamNames = [...new Set(availableResults.map(r => r.examName))].filter(Boolean);
-            examNames = [...new Set([...examNames, ...resultExamNames])].sort();
+            examNames = sortRankingExamNamesNewestFirst({
+                names: [...examNames, ...resultExamNames],
+                examCreatedAt: examToCreatedAtMap,
+                results: availableResults
+            });
             
             // Only update if the number of options (excluding default) has changed
             // or if the select is empty
