@@ -162,9 +162,7 @@
         <img id="exam-header-branding-img" class="student-exam-branding-img" alt="" decoding="async" hidden>
       </div>
       <!-- Exam Header -->
-      <div class="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-xl shadow-sm p-2 md:p-3 mb-2 border border-emerald-100 relative overflow-hidden">
-       <div class="absolute top-0 right-0 w-32 h-32 bg-emerald-200 rounded-full mix-blend-multiply filter blur-2xl opacity-50 animate-blob"></div>
-       <div class="absolute top-0 right-32 w-32 h-32 bg-teal-200 rounded-full mix-blend-multiply filter blur-2xl opacity-50 animate-blob animation-delay-2000"></div>
+      <div class="student-exam-header-surface bg-gradient-to-r from-emerald-50 via-teal-50/80 to-slate-50 rounded-xl shadow-xs p-2 md:p-3 mb-2 border border-emerald-100/90 relative overflow-hidden">
        <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 relative z-10">
         <div class="flex-1 min-w-0 flex flex-col justify-center space-y-1">
          <div class="flex items-center gap-2 md:gap-3 w-full">
@@ -180,7 +178,7 @@
           <span id="exam-creator-name-running" class="font-semibold text-gray-600 text-xs md:text-sm truncate leading-tight"></span>
          </div>
         </div>
-        <div class="flex flex-wrap items-center justify-center sm:justify-between md:justify-end gap-2 md:gap-4 bg-white/80 backdrop-blur-sm p-2 md:p-2.5 rounded-xl shadow-sm border border-white/50 w-full md:w-auto overflow-hidden">
+        <div class="flex flex-wrap items-center justify-center sm:justify-between md:justify-end gap-2 md:gap-4 bg-white/95 p-2 md:p-2.5 rounded-xl shadow-xs border border-emerald-100/80 w-full md:w-auto overflow-hidden">
          <div class="text-center">
           <p class="text-[9px] md:text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-0 flex items-center justify-center gap-1">
             <svg class="w-3 h-3 md:w-4 md:h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
@@ -197,11 +195,6 @@
            <p id="cheat-warning-count" class="text-[10px] md:text-[11px] font-black text-amber-900 leading-none">0 lần</p>
          </div>
          <div class="flex gap-2">
-           <input id="student-exam-background-input" type="file" accept="image/*" class="hidden" aria-hidden="true" tabindex="-1">
-           <button type="button" id="btn-student-exam-background" onclick="openStudentExamBackgroundMenu()" class="group px-2 py-1.5 md:px-3 md:py-2 bg-fuchsia-50 text-fuchsia-700 font-bold text-[10px] md:text-xs rounded-lg hover:bg-fuchsia-100 transition-all border border-fuchsia-200 shadow-sm flex items-center justify-center gap-1.5" title="Tùy chọn hình nền giao diện làm bài" aria-label="Tùy chọn hình nền giao diện làm bài">
-             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
-             <span class="hidden sm:inline">Hình nền</span><span class="sm:hidden text-[10px]">Nền</span>
-           </button>
            <button onclick="toggleExamFullscreen()" id="btn-exam-fullscreen" type="button"
              class="group relative w-9 h-8 md:w-10 md:h-9 bg-indigo-50 text-indigo-700 rounded-lg hover:bg-indigo-100 transition-all border border-indigo-200 shadow-sm flex items-center justify-center"
              title="Toàn màn hình khóa" aria-label="Toàn màn hình khóa">
@@ -341,7 +334,7 @@
                          <h4 class="text-xs sm:text-sm font-bold text-gray-800 flex items-center gap-1.5 uppercase tracking-wide">
                              <span class="text-indigo-600">🔠</span> Kích thước chữ hiển thị
                          </h4>
-                         <span class="text-[11px] font-semibold text-gray-400">12px - 40px</span>
+                         <span class="text-[11px] font-semibold text-gray-400">12px - 100px</span>
                      </div>
 
                      <!-- Question Font Size Slider -->
@@ -352,7 +345,7 @@
                              </label>
                              <span id="student-display-question-font-size" class="text-xs font-black text-indigo-700 bg-indigo-100/70 border border-indigo-200 px-2 py-0.5 rounded-md">24px</span>
                          </div>
-                         <input type="range" id="student-settings-question-font-size" min="12" max="40" value="24" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-indigo-600" oninput="document.getElementById('student-display-question-font-size').textContent = this.value + 'px'; const pQ = document.getElementById('student-preview-q-text'); if(pQ) pQ.style.fontSize = this.value + 'px'; updateStudentSettings();">
+                         <input type="range" id="student-settings-question-font-size" min="12" max="100" value="24" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-indigo-600" oninput="document.getElementById('student-display-question-font-size').textContent = this.value + 'px'; const pQ = document.getElementById('student-preview-q-text'); if(pQ) pQ.style.fontSize = this.value + 'px'; updateStudentSettings();">
                      </div>
 
                      <!-- Answer Font Size Slider -->
@@ -363,7 +356,7 @@
                              </label>
                              <span id="student-display-answer-font-size" class="text-xs font-black text-emerald-700 bg-emerald-100/70 border border-emerald-200 px-2 py-0.5 rounded-md">20px</span>
                          </div>
-                         <input type="range" id="student-settings-answer-font-size" min="12" max="36" value="20" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-emerald-600" oninput="document.getElementById('student-display-answer-font-size').textContent = this.value + 'px'; const pA = document.getElementById('student-preview-a-text'); if(pA) pA.style.fontSize = this.value + 'px'; updateStudentSettings();">
+                         <input type="range" id="student-settings-answer-font-size" min="12" max="100" value="20" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-emerald-600" oninput="document.getElementById('student-display-answer-font-size').textContent = this.value + 'px'; const pA = document.getElementById('student-preview-a-text'); if(pA) pA.style.fontSize = this.value + 'px'; updateStudentSettings();">
                      </div>
 
                      <!-- Live Preview Box -->

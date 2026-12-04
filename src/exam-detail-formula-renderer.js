@@ -139,7 +139,7 @@ function safeImageSrc(source) {
 
 function fontSize(value, fallback) {
     const number = Number(value);
-    return Number.isFinite(number) && number >= 10 && number <= 48 ? number : fallback;
+    return Number.isFinite(number) && number >= 10 && number <= 100 ? number : fallback;
 }
 
 export function renderExamDetailQuestion(question, index, questionFontSize = 24) {

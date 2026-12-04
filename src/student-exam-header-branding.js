@@ -45,7 +45,8 @@ export function applyStudentExamHeaderBranding(settings) {
       if (lastSettings) applyStudentExamHeaderBranding(lastSettings);
     }, { passive: true });
   }
-  const isFullscreen = document.fullscreenElement === root;
+  const isFullscreen = document.fullscreenElement === root ||
+    Boolean(document.fullscreenElement && typeof document.fullscreenElement.contains === 'function' && document.fullscreenElement.contains(root));
   if (!isFullscreen || root.classList.contains('hidden')) {
     container.hidden = true;
     return;
@@ -71,7 +72,9 @@ export function applyStudentExamHeaderBranding(settings) {
   title.hidden = false;
   image.hidden = true;
   image.onload = () => {
-    if (document.fullscreenElement !== root || root.classList.contains('hidden')) return;
+    const stillFullscreen = document.fullscreenElement === root ||
+      Boolean(document.fullscreenElement && typeof document.fullscreenElement.contains === 'function' && document.fullscreenElement.contains(root));
+    if (!stillFullscreen || root.classList.contains('hidden')) return;
     if (image.getAttribute('src') === wanted || image.getAttribute('src') === brand.url) {
       image.hidden = false;
       title.hidden = !showTitle;

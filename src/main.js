@@ -3269,8 +3269,10 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             const aInput = document.getElementById('student-settings-answer-font-size');
             if (!qInput || !aInput) return;
 
-            const qSize = parseInt(qInput.value) || 24;
-            const aSize = parseInt(aInput.value) || 20;
+            const rawQSize = parseInt(qInput.value, 10) || 24;
+            const rawASize = parseInt(aInput.value, 10) || 20;
+            const qSize = Math.min(100, Math.max(12, rawQSize));
+            const aSize = Math.min(100, Math.max(12, rawASize));
             
             let displayMode = 'single';
             const radios = document.getElementsByName('student-settings-display-mode');
@@ -8926,6 +8928,9 @@ if (contentType && contentType.includes("application/json")) {
             if (examInterface) {
                 examInterface.classList.remove('hidden');
                 examInterface.classList.add('fade-in');
+                if (document.fullscreenElement) {
+                    examInterface.classList.add('p-4', 'md:p-8', 'bg-gray-50', 'overflow-y-auto');
+                }
             }
 
             const elName = document.getElementById('exam-student-name');
@@ -10302,12 +10307,13 @@ if (contentType && contentType.includes("application/json")) {
             }
 
             return `<div class="flex flex-col items-center justify-center gap-6 py-10 h-full bg-indigo-50/30 rounded-2xl border-2 border-dashed border-indigo-200 px-4">
-                <div class="w-full max-w-md flex flex-col gap-4">
+                <div class="w-full max-w-2xl flex flex-col gap-4">
                     <input type="text" value="${escapeHTML(currentAnswer)}" 
                         oninput="handleSQSingleInput(this.value, ${index})" 
                         onkeypress="if(event.key==='Enter') checkSQAnswer(${index})"
                         placeholder="Nhập câu trả lời của bạn..."
-                        class="w-full px-6 py-4 text-center font-bold text-xl md:text-2xl border-2 ${inputBorder} rounded-xl focus:border-indigo-600 focus:ring-4 focus:ring-indigo-100 focus:outline-none transition-all shadow-sm hover:border-indigo-400">
+                        style="--base-a-size: ${appSettings.answerFontSize || 20}px;"
+                        class="w-full px-6 py-4 text-center font-bold text-xl md:text-2xl responsive-a-text border-2 ${inputBorder} rounded-xl focus:border-indigo-600 focus:ring-4 focus:ring-indigo-100 focus:outline-none transition-all shadow-sm hover:border-indigo-400">
                 </div>
                 ${immediateFeedbackOn ? `
                 <div class="flex flex-col items-center gap-2">

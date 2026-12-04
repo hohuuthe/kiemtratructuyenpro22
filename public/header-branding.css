@@ -63,7 +63,9 @@
 /* Align the exam identity header with the top and side edges of the
    active fullscreen viewport. Keep its contents inside the device safe area. */
 #exam-interface:fullscreen > #exam-header-branding,
-#exam-interface:-webkit-full-screen > #exam-header-branding {
+#exam-interface:-webkit-full-screen > #exam-header-branding,
+body:fullscreen #exam-interface:not(.hidden) > #exam-header-branding,
+body:-webkit-full-screen #exam-interface:not(.hidden) > #exam-header-branding {
   box-sizing: border-box;
   width: 100%;
   max-width: none;

@@ -105,7 +105,8 @@ test('legitimate file pickers are protected from late browser violation events',
   const background = readFileSync('src/student-exam-background.js', 'utf8');
   assert.match(main, /studentAnswerFilePickerGraceUntil/);
   assert.match(main, /studentBackgroundPickerGraceUntil/);
-  assert.match(background, /studentBackgroundPickerGraceUntil = Date\.now\(\) \+ 1500/);
+  assert.match(background, /window\.studentBackgroundPickerActive = false/);
+  assert.match(background, /window\.studentBackgroundPickerGraceUntil = 0/);
   assert.match(main, /window\.studentBackgroundPickerActive \|\|[\s\S]{0,180}Date\.now\(\) < backgroundGraceUntil/);
 });
 

@@ -1,47 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import {
+  DEFAULT_STUDENT_EXAM_PALETTE,
+  applyStudentExamBackground,
+  openStudentExamBackgroundMenu,
+  openStudentExamBackgroundPicker
+} from '../src/student-exam-background.js';
 
 const html = readFileSync('public/components/tab-exam.html', 'utf8');
-const main = readFileSync('src/main.js', 'utf8');
 const css = readFileSync('src/style.css', 'utf8');
 const moduleSource = readFileSync('src/student-exam-background.js', 'utf8');
 
-test('student exam exposes a background image control beside fullscreen controls', () => {
-  assert.match(html, /id="btn-student-exam-background"/);
-  assert.match(html, /id="student-exam-background-input"/);
-  assert.match(html, /accept="image\/\*"/);
-  assert.match(html, /openStudentExamBackgroundMenu\(\)/);
-  assert.match(moduleSource, /openStudentExamBackgroundMenu/);
-  assert.match(moduleSource, /student-exam-background-remove/);
+test('student exam interface removes custom background picker controls from HTML', () => {
+  assert.doesNotMatch(html, /id="btn-student-exam-background"/);
+  assert.doesNotMatch(html, /id="student-exam-background-input"/);
+  assert.doesNotMatch(html, /openStudentExamBackgroundMenu\(\)/);
+  assert.doesNotMatch(html, /animate-blob/);
+  assert.match(html, /student-exam-header-surface/);
 });
 
-test('background menu exposes add or replace and remove actions', () => {
-  assert.match(moduleSource, /Thêm \/ đổi hình nền/);
-  assert.match(moduleSource, /Xóa hình nền đang áp dụng/);
-  assert.match(moduleSource, /clearStudentExamBackground\(\)/);
-  assert.match(moduleSource, /disabled = !active/);
-  assert.match(moduleSource, /data-background-remove-help/);
-  assert.match(css, /student-exam-background-action\.is-danger\{background:#fff7f7/);
+test('student background module disables user background customization and purges legacy storage', () => {
+  assert.equal(DEFAULT_STUDENT_EXAM_PALETTE.surfaceBg, '#f8fafc');
+  assert.equal(DEFAULT_STUDENT_EXAM_PALETTE.cardBg, '#ffffff');
+  assert.equal(applyStudentExamBackground('data:image/png;base64,AAAA'), false);
+  assert.equal(openStudentExamBackgroundMenu(), false);
+  assert.equal(openStudentExamBackgroundPicker(), false);
+  assert.match(moduleSource, /localStorage\.removeItem\(STORAGE_SUFFIX\)/);
+  assert.match(moduleSource, /student-default-palette/);
+  assert.match(moduleSource, /removeProperty\('--student-exam-background-image'\)/);
 });
 
-test('background module persists, restores and applies the image to exam interface', () => {
-  assert.match(moduleSource, /student_exam_background_v1/);
-  assert.match(moduleSource, /localStorage\.setItem/);
-  assert.match(moduleSource, /student-background-active/);
-  assert.match(moduleSource, /--student-exam-background-image/);
-});
-
-test('background picker is exempt from anti-cheat while native file chooser is open', () => {
-  assert.match(main, /window\.studentBackgroundPickerActive/);
-  assert.match(moduleSource, /window\.intentionalFullscreenExit = true/);
-  assert.match(moduleSource, /enterExamFullscreen/);
-});
-
-test('background styling works on normal and fullscreen exam interface', () => {
-  assert.match(css, /#exam-interface\.student-background-active/);
-  assert.match(css, /:fullscreen/);
-  assert.match(css, /background-image:.*--student-exam-background-image/s);
-  assert.match(css, /\.student-exam-background-menu/);
-  assert.match(css, /#exam-interface:fullscreen \.student-exam-background-menu/);
+test('student exam CSS uses lightweight default color palette and blocks custom background images', () => {
+  assert.match(css, /#exam-interface\.student-default-palette/);
+  assert.match(css, /--student-exam-surface-bg:\s*#f8fafc/);
+  assert.match(css, /background-image:\s*none\s*!important/);
+  assert.doesNotMatch(css, /#exam-interface\.student-background-active\s*\{/);
 });

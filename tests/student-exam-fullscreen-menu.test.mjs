@@ -53,6 +53,25 @@ test('active student fullscreen covers the viewport without black gutters, prese
   assert.match(css, /#exam-interface:fullscreen::backdrop,\s*#exam-interface:-webkit-full-screen::backdrop\s*\{\s*background-color:\s*#f8fafc !important/);
   assert.match(brandingCss, /#exam-interface:fullscreen\s*>\s*#exam-header-branding/);
   assert.match(brandingCss, /#exam-interface:-webkit-full-screen\s*>\s*#exam-header-branding/);
+  assert.match(brandingCss, /body:fullscreen #exam-interface:not\(\.hidden\)\s*>\s*#exam-header-branding/);
   assert.match(brandingCss, /padding-top:\s*max\(5px,\s*env\(safe-area-inset-top,\s*0px\)\)/);
   assert.doesNotMatch(fullScreenRule, /#question-nav|body:fullscreen|#app-sidebar/);
+});
+
+test('first-time fullscreen (body:fullscreen from READY confirmation) uses #f8fafc surface and never shows a black background', () => {
+  assert.match(css, /body:fullscreen,\s*body:-webkit-full-screen\s*\{\s*background-color:\s*#f8fafc !important/);
+  assert.match(css, /body:fullscreen::backdrop,\s*body:-webkit-full-screen::backdrop\s*\{\s*background-color:\s*#f8fafc !important/);
+  const bodyExamRule = css.match(/body:fullscreen #exam-interface:not\(\.hidden\),\s*body:-webkit-full-screen #exam-interface:not\(\.hidden\)\s*\{([^}]*)\}/)?.[1];
+  assert.ok(bodyExamRule, 'Active exam inside body:fullscreen needs viewport-filling light surface');
+  assert.ok(bodyExamRule.includes('position: fixed !important'));
+  assert.ok(bodyExamRule.includes('background-color: #f8fafc !important'));
+});
+
+test('student settings modal allows configuring question and answer font sizes up to 100px', () => {
+  const tabExamHtml = readFileSync(new URL('../public/components/tab-exam.html', import.meta.url), 'utf8');
+  assert.match(tabExamHtml, /12px - 100px/);
+  assert.match(tabExamHtml, /id="student-settings-question-font-size"\s+min="12"\s+max="100"/);
+  assert.match(tabExamHtml, /id="student-settings-answer-font-size"\s+min="12"\s+max="100"/);
+  assert.match(main, /Math\.min\(100,\s*Math\.max\(12,\s*rawQSize\)\)/);
+  assert.match(main, /Math\.min\(100,\s*Math\.max\(12,\s*rawASize\)\)/);
 });
