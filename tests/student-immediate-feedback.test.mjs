@@ -4,6 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import {
     MILLIONAIRE_REVEAL_DELAY_MS,
     MILLIONAIRE_SOUND_URLS,
+    resolveDefaultExamSoundEnabled,
     isMillionaireSoundEnabled,
     setMillionaireSoundEnabled,
     playMillionaireQuestionBgMusic,
@@ -36,6 +37,13 @@ test('Ai là triệu phú constants and bundled MP3 sound files (including quest
         const st = statSync(rel);
         assert.ok(st.isFile() && st.size > 50_000, `Expected ${rel} to exist and be > 50KB`);
     }
+});
+
+test('Default sound mode is ON for immediate-feedback exams and OFF for non-immediate-feedback exams', () => {
+    assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: true }), true);
+    assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: false }), false);
+    assert.equal(resolveDefaultExamSoundEnabled({}), false);
+    assert.equal(resolveDefaultExamSoundEnabled(), false);
 });
 
 test('Sound enable/disable toggle controls question background music and sound effects', async () => {

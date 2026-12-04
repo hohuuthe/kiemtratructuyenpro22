@@ -23,6 +23,7 @@ import {
     clearAllMillionaireReveals,
     markShortAnswerRevealed,
     isShortAnswerRevealed,
+    resolveDefaultExamSoundEnabled,
     setMillionaireSoundEnabled,
     playMillionaireQuestionBgMusic,
     stopMillionaireQuestionBgMusic,
@@ -1624,7 +1625,8 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             questionFontSize: 60,
             answerFontSize: 50,
             displayMode: 'single',
-            soundEnabled: true,
+            soundEnabled: false,
+            soundEnabledManuallyOverridden: false,
             applicationMode: 'school',
             appTitle: "HỆ THỐNG KIỂM TRA TRỰC TUYẾN",
             headerDisplayMode: 'text',
@@ -3259,7 +3261,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 }
             }
 
-            const soundEnabled = appSettings.soundEnabled !== false;
+            const soundEnabled = Boolean(appSettings.soundEnabled);
             setMillionaireSoundEnabled(soundEnabled);
             const stSoundRadios = document.getElementsByName('student-settings-sound-enabled');
             if (stSoundRadios) {
@@ -3286,6 +3288,34 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             }
         }
 
+        function isImmediateFeedbackEnabledForCurrentExam() {
+            return Boolean(
+                examConfig && examConfig.immediateFeedback !== undefined
+                    ? examConfig.immediateFeedback
+                    : appSettings.immediateFeedback
+            );
+        }
+
+        function applyDefaultExamSoundMode({ resetManualOverride = true } = {}) {
+            if (resetManualOverride) {
+                appSettings.soundEnabledManuallyOverridden = false;
+            }
+            if (!appSettings.soundEnabledManuallyOverridden) {
+                const defaultSoundEnabled = resolveDefaultExamSoundEnabled({
+                    immediateFeedbackOn: isImmediateFeedbackEnabledForCurrentExam()
+                });
+                appSettings.soundEnabled = defaultSoundEnabled;
+                setMillionaireSoundEnabled(defaultSoundEnabled);
+                const stSoundRadios = document.getElementsByName('student-settings-sound-enabled');
+                if (stSoundRadios) {
+                    for (let radio of stSoundRadios) {
+                        radio.checked = (radio.value === (defaultSoundEnabled ? 'on' : 'off'));
+                    }
+                }
+            }
+            return Boolean(appSettings.soundEnabled);
+        }
+
         function isStudentExamCurrentlyRunning() {
             const examInterface = document.getElementById('exam-interface');
             const examResults = document.getElementById('exam-results');
@@ -3297,7 +3327,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
         }
 
         function syncMillionaireQuestionBgMusic() {
-            const soundEnabled = appSettings.soundEnabled !== false;
+            const soundEnabled = Boolean(appSettings.soundEnabled);
             setMillionaireSoundEnabled(soundEnabled);
             if (!soundEnabled || !isStudentExamCurrentlyRunning()) {
                 if (!isStudentExamCurrentlyRunning()) {
@@ -3330,13 +3360,16 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 }
             }
 
-            let soundEnabled = appSettings.soundEnabled !== false;
+            let soundEnabled = Boolean(appSettings.soundEnabled);
             const soundRadios = document.getElementsByName('student-settings-sound-enabled');
             for (let r of soundRadios) {
                 if (r.checked) {
-                    soundEnabled = (r.value !== 'off');
+                    soundEnabled = (r.value === 'on');
                     break;
                 }
+            }
+            if (soundEnabled !== Boolean(appSettings.soundEnabled)) {
+                appSettings.soundEnabledManuallyOverridden = true;
             }
 
             // Update live preview in modal
@@ -3366,7 +3399,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             appSettings.soundEnabled = soundEnabled;
             setMillionaireSoundEnabled(soundEnabled);
             
-            // Save to userPreferences
+            // Save to userPreferences (font size & display mode only; soundEnabled defaults per exam)
             let prefs = {};
             try {
                 prefs = JSON.parse(localStorage.getItem('userPreferences')) || {};
@@ -3375,7 +3408,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             prefs.questionFontSize = qSize;
             prefs.answerFontSize = aSize;
             prefs.displayMode = displayMode;
-            prefs.soundEnabled = soundEnabled;
+            delete prefs.soundEnabled;
             localStorage.setItem('userPreferences', JSON.stringify(prefs));
             
             if (currentExam && currentExam.questions && currentExam.questions.length > 0) {
@@ -3398,13 +3431,13 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 r.checked = (r.value === 'single');
             }
 
-            const soundRadios = document.getElementsByName('student-settings-sound-enabled');
-            for (let r of soundRadios) {
-                r.checked = (r.value === 'on');
-            }
+            const defaultSoundEnabled = applyDefaultExamSoundMode({ resetManualOverride: true });
 
             updateStudentSettings();
-            showToast('Đã khôi phục cài đặt hiển thị mặc định (24px / 20px / Từng câu / Bật nhạc).', 'success');
+            showToast(
+                `Đã khôi phục cài đặt hiển thị mặc định (24px / 20px / Từng câu / ${defaultSoundEnabled ? 'Bật nhạc' : 'Tắt nhạc'}).`,
+                'success'
+            );
         };
 
         window.saveSettings = function saveSettings(showNotification = false) {
@@ -4244,9 +4277,9 @@ if (contentType && contentType.includes("application/json")) {
                 immediateFeedback:d.immediate_feedback,sqCaseSensitive:d.sq_case_sensitive,
                 sqPunctuationSensitive:d.sq_punctuation_sensitive,qrCodeUrl:d.qr_code_url||''};
               try{const p=JSON.parse(localStorage.getItem('userPreferences')||'{}');
-                for(const k of ['questionFontSize','answerFontSize','displayMode','soundEnabled'])
+                for(const k of ['questionFontSize','answerFontSize','displayMode'])
                   if(p[k]!==undefined)appSettings[k]=p[k];
-                setMillionaireSoundEnabled(appSettings.soundEnabled !== false);
+                applyDefaultExamSoundMode({ resetManualOverride: false });
               }catch{}
               window.appSettings=appSettings;bootstrapLoaded=true;refreshAppHeaderTitle();
             }catch(e){console.warn('Minimal bootstrap unavailable',e)}
@@ -4467,8 +4500,7 @@ if (contentType && contentType.includes("application/json")) {
                 const userPrefs = {
                     questionFontSize: appSettings.questionFontSize,
                     answerFontSize: appSettings.answerFontSize,
-                    displayMode: appSettings.displayMode,
-                    soundEnabled: appSettings.soundEnabled !== false
+                    displayMode: appSettings.displayMode
                 };
                 localStorage.setItem('userPreferences', JSON.stringify(userPrefs));
 
@@ -7975,6 +8007,7 @@ if (contentType && contentType.includes("application/json")) {
         function applyExamConfig(cData) {
             // Never merge missing fields from a previously loaded exam.
             examConfig = mapStoredExamToDraft(cData, {currentUser, accounts, accountsMap});
+            applyDefaultExamSoundMode({ resetManualOverride: true });
             if (!isAdminLoggedIn && !isTeacherLoggedIn) {
                 // Student read-only path: do not re-render all teacher editor inputs,
                 // lesson checkboxes, AI-key validation and bank count scans.
@@ -8405,7 +8438,9 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.access_control = null;
                 examConfig.tg_bd = null;
                 examConfig.tg_kt = null;
+                examConfig.immediateFeedback = false;
             }
+            applyDefaultExamSoundMode({ resetManualOverride: true });
             if (!(isAdminLoggedIn || isTeacherLoggedIn)) {
                 questions = []; // Chỉ dọn dữ liệu học sinh.
                 questionsLoaded = false;
@@ -9003,6 +9038,7 @@ if (contentType && contentType.includes("application/json")) {
                 currentExam.monitoringArmed = true;
             }, 1800);
             startTimer();
+            applyDefaultExamSoundMode({ resetManualOverride: false });
             renderQuestionNav();
             renderCurrentQuestion(true);
             updateProgress();
@@ -9312,6 +9348,7 @@ if (contentType && contentType.includes("application/json")) {
                 // Cập nhật chế độ công bố kết quả ngay lập tức trực tiếp từ phản hồi máy chủ
                 if (result.immediateFeedback !== undefined) {
                     examConfig.immediateFeedback = Boolean(result.immediateFeedback);
+                    applyDefaultExamSoundMode({ resetManualOverride: false });
                 }
 
                 // Lấy số lần rời màn hình trực tiếp từ CSDL phản hồi bởi máy chủ (bảo mật, không cho tự ý can thiệp)
@@ -9423,6 +9460,7 @@ if (contentType && contentType.includes("application/json")) {
                         currentExam.answers = {};
                         if (startResult.immediateFeedback !== undefined) {
                             examConfig.immediateFeedback = Boolean(startResult.immediateFeedback);
+                            applyDefaultExamSoundMode({ resetManualOverride: false });
                         }
                         currentExam.serverStartedAtMs = Number(startResult.startedAtMs) || Date.now();
                         currentExam.deadlineAtMs = Number(startResult.deadlineAtMs) || null;
@@ -11183,7 +11221,8 @@ if (contentType && contentType.includes("application/json")) {
                 r.checked = (r.value === displayMode);
             }
 
-            const soundEnabled = appSettings.soundEnabled !== false;
+            applyDefaultExamSoundMode({ resetManualOverride: false });
+            const soundEnabled = Boolean(appSettings.soundEnabled);
             const soundRadios = document.getElementsByName('student-settings-sound-enabled');
             for (let r of soundRadios) {
                 r.checked = (r.value === (soundEnabled ? 'on' : 'off'));

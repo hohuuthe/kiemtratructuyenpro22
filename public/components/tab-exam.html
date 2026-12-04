@@ -417,25 +417,25 @@
                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                          <!-- Sound Option 1: Enable music -->
                          <label class="relative flex items-start gap-3 p-3 bg-white border border-gray-200 rounded-xl cursor-pointer hover:border-amber-400 hover:bg-amber-50/30 transition shadow-2xs group">
-                             <input type="radio" name="student-settings-sound-enabled" value="on" checked class="mt-0.5 text-amber-600 focus:ring-amber-500 w-4 h-4 cursor-pointer" onchange="updateStudentSettings();">
+                             <input type="radio" name="student-settings-sound-enabled" value="on" class="mt-0.5 text-amber-600 focus:ring-amber-500 w-4 h-4 cursor-pointer" onchange="if(window.appSettings) window.appSettings.soundEnabledManuallyOverridden = true; updateStudentSettings();">
                              <div class="min-w-0">
                                  <div class="flex items-center gap-1.5">
                                      <span class="text-sm font-bold text-gray-800 group-hover:text-amber-700">🔊 Bật nhạc</span>
                                      <span class="text-[10px] font-bold px-1.5 py-0.2 bg-amber-50 text-amber-700 rounded">Ai là triệu phú</span>
                                  </div>
-                                 <p class="text-[11px] text-gray-500 mt-0.5 leading-snug">Phát nhạc nền nhẹ nhàng khi hiển thị câu hỏi và nhạc hồi hộp/đúng/sai khi chọn đáp án.</p>
+                                 <p class="text-[11px] text-gray-500 mt-0.5 leading-snug">Mặc định bật với đề công bố đáp án ngay. Phát nhạc nền câu hỏi và nhạc hồi hộp/đúng/sai.</p>
                              </div>
                          </label>
 
                          <!-- Sound Option 2: Disable music -->
                          <label class="relative flex items-start gap-3 p-3 bg-white border border-gray-200 rounded-xl cursor-pointer hover:border-slate-400 hover:bg-slate-50 transition shadow-2xs group">
-                             <input type="radio" name="student-settings-sound-enabled" value="off" class="mt-0.5 text-slate-600 focus:ring-slate-500 w-4 h-4 cursor-pointer" onchange="updateStudentSettings();">
+                             <input type="radio" name="student-settings-sound-enabled" value="off" checked class="mt-0.5 text-slate-600 focus:ring-slate-500 w-4 h-4 cursor-pointer" onchange="if(window.appSettings) window.appSettings.soundEnabledManuallyOverridden = true; updateStudentSettings();">
                              <div class="min-w-0">
                                  <div class="flex items-center gap-1.5">
                                      <span class="text-sm font-bold text-gray-800 group-hover:text-slate-700">🔇 Tắt nhạc</span>
                                      <span class="text-[10px] font-bold px-1.5 py-0.2 bg-slate-100 text-slate-600 rounded">Yên tĩnh</span>
                                  </div>
-                                 <p class="text-[11px] text-gray-500 mt-0.5 leading-snug">Tắt toàn bộ nhạc nền và hiệu ứng âm thanh trong suốt quá trình làm bài.</p>
+                                 <p class="text-[11px] text-gray-500 mt-0.5 leading-snug">Mặc định tắt với đề không công bố đáp án ngay. Tắt toàn bộ nhạc nền và hiệu ứng âm thanh.</p>
                              </div>
                          </label>
                      </div>

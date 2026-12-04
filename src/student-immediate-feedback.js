@@ -22,7 +22,11 @@ export const MILLIONAIRE_SOUND_URLS = Object.freeze({
 
 const pendingRevealTimers = new Map();
 const sqRevealedQuestions = new Set();
-let millionaireSoundEnabled = true;
+let millionaireSoundEnabled = false;
+
+export function resolveDefaultExamSoundEnabled({ immediateFeedbackOn = false } = {}) {
+    return Boolean(immediateFeedbackOn);
+}
 
 export function isMillionaireSoundEnabled() {
     return millionaireSoundEnabled;
