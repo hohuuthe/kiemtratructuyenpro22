@@ -13,6 +13,7 @@ import {readBrowserGeminiKeys,saveBrowserGeminiKeys,prioritizeGradingKeys,splitG
 import { configureExamAccessCodeInput } from './exam-access-code-input.js';
 import { parseExamAttemptLimitError, buildExamAttemptLimitModal, buildExamReadyModal, fetchExamStartResponse } from './student-exam-start-guard.js';
 import { scrollExamSubmitIntoView } from './exam-scroll-to-submit.js';
+import { getMultipleChoiceOptionFeedback, getTrueFalseStatementFeedback, getShortAnswerFeedbackHtml } from './student-immediate-feedback.js';
 
 import 'katex/dist/katex.min.css';
 import { renderRoleHelp, attachRoleHelpInteractions, resetRoleHelpCache } from './help-center.js';
@@ -10018,33 +10019,12 @@ if (contentType && contentType.includes("application/json")) {
                     const isSelected = selectedAnswer === opt;
                     const isCorrectAnswer = q.answer === opt;
                     
-                    let optionClass = '';
-                    let labelClass = 'text-gray-700 group-hover:text-indigo-600';
-                    let badgeHtml = '';
-
-                    if (immediateFeedbackOn && hasAnswered) {
-                        if (isSelected) {
-                            if (isCorrectAnswer) {
-                                optionClass = 'selected border-emerald-500 bg-emerald-50 text-emerald-900 shadow-md ring-2 ring-emerald-400 font-bold';
-                                labelClass = 'text-emerald-700 font-black';
-                                badgeHtml = '<span class="ml-auto text-xs px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold flex items-center gap-1 shrink-0">✅ Đúng</span>';
-                            } else {
-                                optionClass = 'selected border-rose-500 bg-rose-50 text-rose-900 shadow-md ring-2 ring-rose-400';
-                                labelClass = 'text-rose-700 font-black';
-                                badgeHtml = '<span class="ml-auto text-xs px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold flex items-center gap-1 shrink-0">❌ Sai</span>';
-                            }
-                        } else if (isCorrectAnswer) {
-                            optionClass = 'border-emerald-400 bg-emerald-50/50 text-emerald-800 border-dashed';
-                            badgeHtml = '<span class="ml-auto text-xs px-2.5 py-1 rounded-full bg-emerald-100/90 text-emerald-700 font-semibold flex items-center gap-1 shrink-0">Đáp án đúng</span>';
-                        } else {
-                            optionClass = 'border-gray-200 opacity-60 bg-white';
-                        }
-                    } else {
-                        optionClass = isSelected 
-                            ? 'selected border-indigo-500 bg-indigo-50 shadow-md ring-1 ring-indigo-500' 
-                            : 'border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/50 hover:shadow-sm bg-white';
-                        labelClass = isSelected ? 'text-indigo-600' : 'text-gray-700 group-hover:text-indigo-600';
-                    }
+                    const { optionClass, labelClass, badgeHtml } = getMultipleChoiceOptionFeedback({
+                        immediateFeedbackOn: Boolean(immediateFeedbackOn),
+                        hasAnswered,
+                        isSelected,
+                        isCorrectAnswer
+                    });
 
                     return `
                         <div onclick="selectAnswer('${opt}', ${index})" class="group question-option px-4 py-3 border-2 rounded-2xl cursor-pointer transition-all duration-200 ease-in-out ${optionClass} flex items-center gap-2 min-h-[3rem]">
@@ -10073,29 +10053,12 @@ if (contentType && contentType.includes("application/json")) {
                     const isAnswered = selected === true || selected === false;
                     const isCorrect = isAnswered && Boolean(correctStates) ? selected === correctStates[opt] : false;
                     
-                    let containerClass = 'border-gray-200 hover:border-indigo-300 hover:bg-indigo-50/30 bg-white';
-                    let labelClass = 'text-gray-600 group-hover:text-indigo-600';
-                    let badgeHtml = '';
-
-                    if (immediateFeedbackOn && isAnswered) {
-                        if (isCorrect) {
-                            containerClass = 'border-emerald-500 bg-emerald-50/70 shadow-sm ring-1 ring-emerald-400';
-                            labelClass = 'text-emerald-700 font-bold';
-                            badgeHtml = '<span class="text-xs px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold flex items-center gap-1 shrink-0">✅ Đúng</span>';
-                        } else {
-                            containerClass = 'border-rose-500 bg-rose-50/70 shadow-sm ring-1 ring-rose-400';
-                            labelClass = 'text-rose-700 font-bold';
-                            badgeHtml = `<span class="text-xs px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold flex items-center gap-1 shrink-0">❌ Sai (Đúng là: ${isOptionTrue ? 'Đúng' : 'Sai'})</span>`;
-                        }
-                    } else {
-                        if (selected === true) {
-                            containerClass = 'selected-true border-emerald-500 bg-emerald-50 shadow-md ring-1 ring-emerald-500';
-                            labelClass = 'text-emerald-700';
-                        } else if (selected === false) {
-                            containerClass = 'selected-false border-rose-500 bg-rose-50 shadow-md ring-1 ring-rose-500';
-                            labelClass = 'text-rose-700';
-                        }
-                    }
+                    const { containerClass, labelClass, badgeHtml } = getTrueFalseStatementFeedback({
+                        immediateFeedbackOn: Boolean(immediateFeedbackOn),
+                        isAnswered,
+                        isCorrect,
+                        selected
+                    });
 
                     return `
                         <div class="tf-option p-3 md:p-4 border-2 rounded-2xl transition-all duration-200 ease-in-out ${containerClass} w-full flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 group">
@@ -10352,10 +10315,11 @@ if (contentType && contentType.includes("application/json")) {
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
                         <p class="text-sm font-medium">Nhập đáp án, nhấn Enter hoặc nhấn vào đây để kiểm tra</p>
                     </div>
-                    ${hasAnswer ? (isCorrect 
-                        ? '<div class="text-sm font-bold text-emerald-700 bg-emerald-100 px-4 py-1.5 rounded-full shadow-sm flex items-center gap-1.5">✅ Chính xác!</div>' 
-                        : `<div class="text-sm font-bold text-rose-700 bg-rose-100 px-4 py-1.5 rounded-full shadow-sm flex items-center gap-1.5">❌ Chưa chính xác (Đáp án đúng: <span class="underline">${escapeHTML(q && q.answer ? q.answer : '')}</span>)</div>`
-                    ) : ''}
+                    ${getShortAnswerFeedbackHtml({
+                        immediateFeedbackOn: Boolean(immediateFeedbackOn),
+                        hasAnswer,
+                        isCorrect
+                    })}
                 </div>
                 ` : `
                 <div class="flex items-center gap-2 text-gray-500 bg-white/50 px-4 py-2 rounded-full border border-gray-200">
