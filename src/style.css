@@ -2946,3 +2946,31 @@ html.kttt-modal-open, body.kttt-modal-open { overflow: hidden !important; oversc
   }
   #contest-registration-form .contest-picker-field {grid-column:1/-1;}
 }
+
+/* "Ai là triệu phú" 3-second gentle color-only suspense blink for immediate-feedback questions (never changes option size) */
+@keyframes millionaireSuspensePulse {
+  0%, 100% {
+    background-color: #fffbeb;
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+  }
+  50% {
+    background-color: #fde68a;
+    border-color: #d97706;
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.42);
+  }
+}
+
+.millionaire-option-suspense {
+  animation: millionaireSuspensePulse 0.75s ease-in-out infinite !important;
+  transform: none !important;
+}
+
+.millionaire-option-correct,
+.millionaire-option-wrong,
+.millionaire-option-idle {
+  animation: none !important;
+  transform: none !important;
+}
+
+

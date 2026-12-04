@@ -13,7 +13,22 @@ import {readBrowserGeminiKeys,saveBrowserGeminiKeys,prioritizeGradingKeys,splitG
 import { configureExamAccessCodeInput } from './exam-access-code-input.js';
 import { parseExamAttemptLimitError, buildExamAttemptLimitModal, buildExamReadyModal, fetchExamStartResponse } from './student-exam-start-guard.js';
 import { scrollExamSubmitIntoView } from './exam-scroll-to-submit.js';
-import { getMultipleChoiceOptionFeedback, getTrueFalseStatementFeedback, getShortAnswerFeedbackHtml } from './student-immediate-feedback.js';
+import {
+    getMultipleChoiceOptionFeedback,
+    getTrueFalseStatementFeedback,
+    getShortAnswerFeedbackHtml,
+    isMillionaireRevealPending,
+    scheduleMillionaireReveal,
+    cancelMillionaireReveal,
+    clearAllMillionaireReveals,
+    markShortAnswerRevealed,
+    isShortAnswerRevealed,
+    setMillionaireSoundEnabled,
+    playMillionaireQuestionBgMusic,
+    stopMillionaireQuestionBgMusic,
+    playMillionaireSuspenseSound,
+    playMillionaireRevealSound
+} from './student-immediate-feedback.js';
 
 import 'katex/dist/katex.min.css';
 import { renderRoleHelp, attachRoleHelpInteractions, resetRoleHelpCache } from './help-center.js';
@@ -1609,6 +1624,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             questionFontSize: 60,
             answerFontSize: 50,
             displayMode: 'single',
+            soundEnabled: true,
             applicationMode: 'school',
             appTitle: "HỆ THỐNG KIỂM TRA TRỰC TUYẾN",
             headerDisplayMode: 'text',
@@ -3242,6 +3258,15 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                     }
                 }
             }
+
+            const soundEnabled = appSettings.soundEnabled !== false;
+            setMillionaireSoundEnabled(soundEnabled);
+            const stSoundRadios = document.getElementsByName('student-settings-sound-enabled');
+            if (stSoundRadios) {
+                for (let radio of stSoundRadios) {
+                    radio.checked = (radio.value === (soundEnabled ? 'on' : 'off'));
+                }
+            }
             
             // Load UI Config
             const appTitle = appSettings.appTitle || "HỆ THỐNG KIỂM TRA TRỰC TUYẾN";
@@ -3259,6 +3284,28 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 }
                 elAppAuthor.textContent = authorText;
             }
+        }
+
+        function isStudentExamCurrentlyRunning() {
+            const examInterface = document.getElementById('exam-interface');
+            const examResults = document.getElementById('exam-results');
+            return Boolean(
+                examInterface && !examInterface.classList.contains('hidden') &&
+                (!examResults || examResults.classList.contains('hidden')) &&
+                currentExam && Array.isArray(currentExam.questions) && currentExam.questions.length > 0
+            );
+        }
+
+        function syncMillionaireQuestionBgMusic() {
+            const soundEnabled = appSettings.soundEnabled !== false;
+            setMillionaireSoundEnabled(soundEnabled);
+            if (!soundEnabled || !isStudentExamCurrentlyRunning()) {
+                if (!isStudentExamCurrentlyRunning()) {
+                    stopMillionaireQuestionBgMusic();
+                }
+                return;
+            }
+            playMillionaireQuestionBgMusic();
         }
 
         window.updateStudentSettings = function updateStudentSettings() {
@@ -3279,6 +3326,15 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             for (let r of radios) {
                 if (r.checked) {
                     displayMode = r.value;
+                    break;
+                }
+            }
+
+            let soundEnabled = appSettings.soundEnabled !== false;
+            const soundRadios = document.getElementsByName('student-settings-sound-enabled');
+            for (let r of soundRadios) {
+                if (r.checked) {
+                    soundEnabled = (r.value !== 'off');
                     break;
                 }
             }
@@ -3307,6 +3363,8 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             appSettings.questionFontSize = qSize;
             appSettings.answerFontSize = aSize;
             appSettings.displayMode = displayMode;
+            appSettings.soundEnabled = soundEnabled;
+            setMillionaireSoundEnabled(soundEnabled);
             
             // Save to userPreferences
             let prefs = {};
@@ -3317,11 +3375,14 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             prefs.questionFontSize = qSize;
             prefs.answerFontSize = aSize;
             prefs.displayMode = displayMode;
+            prefs.soundEnabled = soundEnabled;
             localStorage.setItem('userPreferences', JSON.stringify(prefs));
             
             if (currentExam && currentExam.questions && currentExam.questions.length > 0) {
                 if (modeChanged) {
                     renderCurrentQuestion(false); 
+                } else {
+                    syncMillionaireQuestionBgMusic();
                 }
             }
         };
@@ -3337,8 +3398,13 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 r.checked = (r.value === 'single');
             }
 
+            const soundRadios = document.getElementsByName('student-settings-sound-enabled');
+            for (let r of soundRadios) {
+                r.checked = (r.value === 'on');
+            }
+
             updateStudentSettings();
-            showToast('Đã khôi phục cài đặt hiển thị mặc định (24px / 20px / Từng câu).', 'success');
+            showToast('Đã khôi phục cài đặt hiển thị mặc định (24px / 20px / Từng câu / Bật nhạc).', 'success');
         };
 
         window.saveSettings = function saveSettings(showNotification = false) {
@@ -4178,8 +4244,9 @@ if (contentType && contentType.includes("application/json")) {
                 immediateFeedback:d.immediate_feedback,sqCaseSensitive:d.sq_case_sensitive,
                 sqPunctuationSensitive:d.sq_punctuation_sensitive,qrCodeUrl:d.qr_code_url||''};
               try{const p=JSON.parse(localStorage.getItem('userPreferences')||'{}');
-                for(const k of ['questionFontSize','answerFontSize','displayMode'])
-                  if(p[k]!==undefined)appSettings[k]=p[k]
+                for(const k of ['questionFontSize','answerFontSize','displayMode','soundEnabled'])
+                  if(p[k]!==undefined)appSettings[k]=p[k];
+                setMillionaireSoundEnabled(appSettings.soundEnabled !== false);
               }catch{}
               window.appSettings=appSettings;bootstrapLoaded=true;refreshAppHeaderTitle();
             }catch(e){console.warn('Minimal bootstrap unavailable',e)}
@@ -4400,7 +4467,8 @@ if (contentType && contentType.includes("application/json")) {
                 const userPrefs = {
                     questionFontSize: appSettings.questionFontSize,
                     answerFontSize: appSettings.answerFontSize,
-                    displayMode: appSettings.displayMode
+                    displayMode: appSettings.displayMode,
+                    soundEnabled: appSettings.soundEnabled !== false
                 };
                 localStorage.setItem('userPreferences', JSON.stringify(userPrefs));
 
@@ -5468,56 +5536,10 @@ if (contentType && contentType.includes("application/json")) {
         }
         window.showToast = showToast;
 
-        let audioCtx = null;
         async function playFeedbackSound(isCorrect) {
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (!immediateFeedbackOn) return;
-            
-            try {
-                if (!audioCtx) {
-                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                }
-                
-                if (audioCtx.state === 'suspended') {
-                    await audioCtx.resume();
-                }
-
-                const oscillator = audioCtx.createOscillator();
-                const gainNode = audioCtx.createGain();
-                
-                oscillator.connect(gainNode);
-                gainNode.connect(audioCtx.destination);
-                
-                const now = audioCtx.currentTime;
-                
-                if (isCorrect) {
-                    // Success chime
-                    oscillator.type = 'sine';
-                    oscillator.frequency.setValueAtTime(523.25, now); // C5
-                    oscillator.frequency.setValueAtTime(659.25, now + 0.1); // E5
-                    
-                    gainNode.gain.setValueAtTime(0, now);
-                    gainNode.gain.linearRampToValueAtTime(0.5, now + 0.05);
-                    gainNode.gain.linearRampToValueAtTime(0, now + 0.3);
-                    
-                    oscillator.start(now);
-                    oscillator.stop(now + 0.3);
-                } else {
-                    // Error buzz
-                    oscillator.type = 'triangle';
-                    oscillator.frequency.setValueAtTime(200, now);
-                    oscillator.frequency.exponentialRampToValueAtTime(100, now + 0.2);
-                    
-                    gainNode.gain.setValueAtTime(0, now);
-                    gainNode.gain.linearRampToValueAtTime(0.5, now + 0.05);
-                    gainNode.gain.linearRampToValueAtTime(0, now + 0.3);
-                    
-                    oscillator.start(now);
-                    oscillator.stop(now + 0.3);
-                }
-            } catch (e) {
-                console.error('Web Audio API error:', e);
-            }
+            await playMillionaireRevealSound(Boolean(isCorrect));
         }
 
         // ==================== MODAL SYSTEM ====================
@@ -9797,28 +9819,44 @@ if (contentType && contentType.includes("application/json")) {
                 let btnClass = 'bg-gray-100 text-gray-600 hover:bg-gray-200 border border-gray-200';
                 
                 if (immediateFeedbackOn && isAnswered) {
-                    let isAllCorrect = false;
-                    if (q.type === '4-1') {
-                        isAllCorrect = currentExam.answers[i] === q.answer;
-                    } else if (q.type === 'TF4') {
-                        const correctStates = parseTF4CorrectAnswer(q.answer || '');
-                        const ans = currentExam.answers[i] || {};
-                        isAllCorrect = Boolean(correctStates &&
-                            ['A', 'B', 'C', 'D'].every(k =>
-                                (ans[k] === true || ans[k] === false) && ans[k] === correctStates[k]
-                            ));
-                    } else if (q.type === 'SQ') {
-                        isAllCorrect = isSQCorrect(currentExam.answers[i], q.answer);
-                    }
+                    const isQuestionPendingReveal =
+                        (q.type === '4-1' && isMillionaireRevealPending(`mc:${i}`)) ||
+                        (q.type === 'TF4' && ['A', 'B', 'C', 'D'].some(k => isMillionaireRevealPending(`tf:${i}:${k}`))) ||
+                        (q.type === 'SQ' && isMillionaireRevealPending(`sq:${i}`));
+                    const isSqUnchecked = q.type === 'SQ' && !isPendingOrRevealedSQ(i);
 
-                    if (isCurrent) {
-                        btnClass = isAllCorrect
-                            ? 'current ring-2 ring-emerald-500 ring-offset-2 bg-emerald-600 text-white shadow-md transform scale-110'
-                            : 'current ring-2 ring-rose-500 ring-offset-2 bg-rose-600 text-white shadow-md transform scale-110';
+                    if (isQuestionPendingReveal) {
+                        btnClass = isCurrent
+                            ? 'current millionaire-option-suspense ring-2 ring-amber-500 ring-offset-2 bg-amber-500 text-white shadow-md transform scale-110'
+                            : 'answered millionaire-option-suspense bg-amber-500 text-white shadow-sm border-amber-600';
+                    } else if (isSqUnchecked) {
+                        btnClass = isCurrent
+                            ? 'current ring-2 ring-indigo-500 ring-offset-2 bg-indigo-600 text-white shadow-md transform scale-110'
+                            : 'answered bg-indigo-500 text-white shadow-sm border-indigo-600';
                     } else {
-                        btnClass = isAllCorrect
-                            ? 'answered bg-emerald-500 text-white shadow-sm border-emerald-600'
-                            : 'answered bg-rose-500 text-white shadow-sm border-rose-600';
+                        let isAllCorrect = false;
+                        if (q.type === '4-1') {
+                            isAllCorrect = currentExam.answers[i] === q.answer;
+                        } else if (q.type === 'TF4') {
+                            const correctStates = parseTF4CorrectAnswer(q.answer || '');
+                            const ans = currentExam.answers[i] || {};
+                            isAllCorrect = Boolean(correctStates &&
+                                ['A', 'B', 'C', 'D'].every(k =>
+                                    (ans[k] === true || ans[k] === false) && ans[k] === correctStates[k]
+                                ));
+                        } else if (q.type === 'SQ') {
+                            isAllCorrect = isSQCorrect(currentExam.answers[i], q.answer);
+                        }
+
+                        if (isCurrent) {
+                            btnClass = isAllCorrect
+                                ? 'current ring-2 ring-emerald-500 ring-offset-2 bg-emerald-600 text-white shadow-md transform scale-110'
+                                : 'current ring-2 ring-rose-500 ring-offset-2 bg-rose-600 text-white shadow-md transform scale-110';
+                        } else {
+                            btnClass = isAllCorrect
+                                ? 'answered bg-emerald-500 text-white shadow-sm border-emerald-600'
+                                : 'answered bg-rose-500 text-white shadow-sm border-rose-600';
+                        }
                     }
                 } else {
                     if (isCurrent) {
@@ -9844,6 +9882,7 @@ if (contentType && contentType.includes("application/json")) {
         function renderCurrentQuestion(isNewQuestion = false) {
             const container = document.getElementById('question-content-display');
             if (!container) return;
+            syncMillionaireQuestionBgMusic();
             const headerInfo = document.querySelector('#question-container > div.border-b');
             const navButtons = document.querySelector('#exam-interface > div.flex.justify-between.mt-6');
 
@@ -10016,6 +10055,7 @@ if (contentType && contentType.includes("application/json")) {
 
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             const hasAnswered = selectedAnswer !== undefined && selectedAnswer !== null && selectedAnswer !== '';
+            const isPendingReveal = isMillionaireRevealPending(`mc:${index}`);
 
             return `<div class="grid ${gridColsClass} gap-2 w-full">
                 ${options.map((opt, i) => {
@@ -10028,11 +10068,12 @@ if (contentType && contentType.includes("application/json")) {
                         immediateFeedbackOn: Boolean(immediateFeedbackOn),
                         hasAnswered,
                         isSelected,
-                        isCorrectAnswer
+                        isCorrectAnswer,
+                        isPendingReveal
                     });
 
                     return `
-                        <div onclick="selectAnswer('${opt}', ${index})" class="group question-option px-4 py-3 border-2 rounded-2xl cursor-pointer transition-all duration-200 ease-in-out ${optionClass} flex items-center gap-2 min-h-[3rem]">
+                        <div onclick="selectAnswer('${opt}', ${index})" class="group question-option px-4 py-3 border-2 rounded-2xl cursor-pointer transition-colors duration-200 ease-in-out ${optionClass} flex items-center gap-2 min-h-[3rem]">
                             <div class="text-gray-700 font-semibold leading-tight break-words responsive-a-text group-hover:text-gray-900 transition-colors flex-1 min-w-0" style="--base-a-size: ${appSettings.answerFontSize || 20}px;">
                                 <span class="font-black mr-2 ${labelClass} transition-colors">${label}.</span></u>${formatContent(optionData.text)}
                                 ${optionData.image ? `<div class="mt-2"><img src="${escapeHTML(safeImageUrl(optionData.image))}" alt="Option ${opt}" class="max-w-full h-20 object-contain rounded-lg cursor-zoom-in hover:scale-105 transition-transform border border-gray-100 shadow-sm bg-white p-1" onclick="event.stopPropagation(); zoomImage(this.src)"></div>` : ''}
@@ -10057,16 +10098,18 @@ if (contentType && contentType.includes("application/json")) {
                     const selected = currentAnswers[opt];
                     const isAnswered = selected === true || selected === false;
                     const isCorrect = isAnswered && Boolean(correctStates) ? selected === correctStates[opt] : false;
+                    const isPendingReveal = isMillionaireRevealPending(`tf:${index}:${opt}`);
                     
                     const { containerClass, labelClass, badgeHtml } = getTrueFalseStatementFeedback({
                         immediateFeedbackOn: Boolean(immediateFeedbackOn),
                         isAnswered,
                         isCorrect,
-                        selected
+                        selected,
+                        isPendingReveal
                     });
 
                     return `
-                        <div class="tf-option p-3 md:p-4 border-2 rounded-2xl transition-all duration-200 ease-in-out ${containerClass} w-full flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 group">
+                        <div class="tf-option p-3 md:p-4 border-2 rounded-2xl transition-colors duration-200 ease-in-out ${containerClass} w-full flex flex-col sm:flex-row items-start sm:items-center gap-3 sm:gap-4 group">
                             <div class="flex-1 min-w-0 flex items-start gap-2">
                                 <div class="text-gray-700 font-semibold leading-tight break-words responsive-a-text group-hover:text-gray-900 transition-colors flex-1" style="--base-a-size: ${appSettings.answerFontSize || 20}px;">
                                     <span class="font-black mr-2 ${labelClass} transition-colors">${label}.</span></u>${formatContent(optionData.text)}
@@ -10075,10 +10118,10 @@ if (contentType && contentType.includes("application/json")) {
                             </div>
                             <div class="flex items-center justify-end gap-2 w-full sm:w-auto mt-2 sm:mt-0 flex-shrink-0 border-t sm:border-t-0 border-gray-100 pt-3 sm:pt-0">
                                 ${badgeHtml}
-                                <button onclick="selectTFAnswer('${opt}', true, ${index})" class="${selected === true ? 'bg-emerald-500 text-white shadow-md ring-2 ring-emerald-500 ring-offset-1 scale-105' : 'bg-gray-100 text-gray-500 hover:bg-emerald-100 hover:text-emerald-600'} w-14 h-10 md:w-16 md:h-11 rounded-xl font-bold flex items-center justify-center transition-all duration-200">
+                                <button onclick="selectTFAnswer('${opt}', true, ${index})" class="${selected === true ? (isPendingReveal ? 'bg-amber-500 text-white shadow-md ring-2 ring-amber-400 ring-offset-1' : 'bg-emerald-500 text-white shadow-md ring-2 ring-emerald-500 ring-offset-1') : 'bg-gray-100 text-gray-500 hover:bg-emerald-100 hover:text-emerald-600'} w-14 h-10 md:w-16 md:h-11 rounded-xl font-bold flex items-center justify-center transition-colors duration-200">
                                     Đúng
                                 </button>
-                                <button onclick="selectTFAnswer('${opt}', false, ${index})" class="${selected === false ? 'bg-rose-500 text-white shadow-md ring-2 ring-rose-500 ring-offset-1 scale-105' : 'bg-gray-100 text-gray-500 hover:bg-rose-100 hover:text-rose-600'} w-14 h-10 md:w-16 md:h-11 rounded-xl font-bold flex items-center justify-center transition-all duration-200">
+                                <button onclick="selectTFAnswer('${opt}', false, ${index})" class="${selected === false ? (isPendingReveal ? 'bg-amber-500 text-white shadow-md ring-2 ring-amber-400 ring-offset-1' : 'bg-rose-500 text-white shadow-md ring-2 ring-rose-500 ring-offset-1') : 'bg-gray-100 text-gray-500 hover:bg-rose-100 hover:text-rose-600'} w-14 h-10 md:w-16 md:h-11 rounded-xl font-bold flex items-center justify-center transition-colors duration-200">
                                     Sai
                                 </button>
                             </div>
@@ -10295,15 +10338,28 @@ if (contentType && contentType.includes("application/json")) {
             updateQuestionOptions(index);
         }
 
+        function isPendingOrRevealedSQ(index) {
+            return isMillionaireRevealPending(`sq:${index}`) || isShortAnswerRevealed(index);
+        }
+
         function renderShortAnswer(q, index) {
             const currentAnswer = currentExam.answers[index] || '';
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             const hasAnswer = currentAnswer.trim().length > 0;
             const isCorrect = (hasAnswer && q && q.answer) ? isSQCorrect(currentAnswer, q.answer) : false;
+            const isPendingReveal = isMillionaireRevealPending(`sq:${index}`);
+            const isRevealed = isShortAnswerRevealed(index);
+            const showSqFeedback = hasAnswer && (isPendingReveal || isRevealed);
             
             let inputBorder = 'border-gray-300 bg-white';
-            if (immediateFeedbackOn && hasAnswer) {
-                inputBorder = isCorrect ? 'border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-300' : 'border-rose-400 bg-rose-50 text-rose-900 ring-2 ring-rose-300';
+            if (immediateFeedbackOn && showSqFeedback) {
+                if (isPendingReveal) {
+                    inputBorder = 'millionaire-option-suspense border-amber-500 bg-amber-50 text-amber-950 ring-2 ring-amber-300';
+                } else {
+                    inputBorder = isCorrect
+                        ? 'millionaire-option-correct border-emerald-500 bg-emerald-50 text-emerald-900 ring-2 ring-emerald-300'
+                        : 'millionaire-option-wrong border-rose-400 bg-rose-50 text-rose-900 ring-2 ring-rose-300';
+                }
             }
 
             return `<div class="flex flex-col items-center justify-center gap-6 py-10 h-full bg-indigo-50/30 rounded-2xl border-2 border-dashed border-indigo-200 px-4">
@@ -10323,8 +10379,9 @@ if (contentType && contentType.includes("application/json")) {
                     </div>
                     ${getShortAnswerFeedbackHtml({
                         immediateFeedbackOn: Boolean(immediateFeedbackOn),
-                        hasAnswer,
-                        isCorrect
+                        hasAnswer: showSqFeedback,
+                        isCorrect,
+                        isPendingReveal
                     })}
                 </div>
                 ` : `
@@ -10339,6 +10396,8 @@ if (contentType && contentType.includes("application/json")) {
         window.handleSQSingleInput = function handleSQSingleInput(value, index) {
             currentExam.answers[index] = value;
             currentExam.currentIndex = index;
+            cancelMillionaireReveal(`sq:${index}`);
+            markShortAnswerRevealed(index, false);
             renderQuestionNav();
             updateProgress();
             if(window.backupExamState) window.backupExamState();
@@ -10358,15 +10417,29 @@ if (contentType && contentType.includes("application/json")) {
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (!immediateFeedbackOn) return;
             const value = currentExam.answers[index] || '';
+            if (value.trim().length === 0) return;
             const q = currentExam.questions[index];
             if (!q) return;
-            const isCorrect = isSQCorrect(value, q.answer);
-            if (isCorrect) {
-                showToast('✅ Chính xác!', 'success', 'large');
-            } else {
-                showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
-            }
-            playFeedbackSound(isCorrect);
+
+            markShortAnswerRevealed(index, false);
+            playMillionaireSuspenseSound();
+            scheduleMillionaireReveal(`sq:${index}`, () => {
+                markShortAnswerRevealed(index, true);
+                const latestValue = currentExam.answers[index] || '';
+                const latestQ = currentExam.questions[index];
+                const isCorrect = latestQ ? isSQCorrect(latestValue, latestQ.answer) : false;
+                if (isCorrect) {
+                    showToast('✅ Chính xác!', 'success', 'large');
+                } else {
+                    showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
+                }
+                playFeedbackSound(isCorrect);
+                renderQuestionNav();
+                if (typeof updateQuestionOptions === 'function') {
+                    updateQuestionOptions(index);
+                }
+            });
+            renderQuestionNav();
             if (typeof updateQuestionOptions === 'function') {
                 updateQuestionOptions(index);
             }
@@ -10600,22 +10673,28 @@ if (contentType && contentType.includes("application/json")) {
         window.selectAnswer = function selectAnswer(option, index = currentExam.currentIndex) {
             currentExam.answers[index] = option;
             currentExam.currentIndex = index;
-            renderQuestionNav();
-            updateQuestionOptions(index);
             updateProgress();
             if(window.backupExamState) window.backupExamState();
             
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (immediateFeedbackOn) {
-                const q = currentExam.questions[index];
-                const isCorrect = q && option === q.answer;
-                if (isCorrect) {
-                    showToast('✅ Chính xác!', 'success', 'large');
-                } else {
-                    showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
-                }
-                playFeedbackSound(isCorrect);
+                playMillionaireSuspenseSound();
+                scheduleMillionaireReveal(`mc:${index}`, () => {
+                    const q = currentExam.questions[index];
+                    const latestOption = currentExam.answers[index];
+                    const isCorrect = Boolean(q && latestOption === q.answer);
+                    if (isCorrect) {
+                        showToast('✅ Chính xác!', 'success', 'large');
+                    } else {
+                        showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
+                    }
+                    playFeedbackSound(isCorrect);
+                    renderQuestionNav();
+                    updateQuestionOptions(index);
+                });
             }
+            renderQuestionNav();
+            updateQuestionOptions(index);
         }
 
         window.selectTFAnswer = function selectTFAnswer(option, value, index = currentExam.currentIndex) {
@@ -10624,24 +10703,29 @@ if (contentType && contentType.includes("application/json")) {
             }
             currentExam.answers[index][option] = value;
             currentExam.currentIndex = index;
-            renderQuestionNav();
-            updateQuestionOptions(index);
             updateProgress();
             if(window.backupExamState) window.backupExamState();
             
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (immediateFeedbackOn) {
-                const q = currentExam.questions[index];
-                const correctStates = q && q.answer ? parseTF4CorrectAnswer(q.answer) : null;
-                const isCorrect = Boolean(correctStates && correctStates[option] === value);
-                
-                if (isCorrect) {
-                    showToast('✅ Chính xác!', 'success', 'large');
-                } else {
-                    showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
-                }
-                playFeedbackSound(isCorrect);
+                playMillionaireSuspenseSound();
+                scheduleMillionaireReveal(`tf:${index}:${option}`, () => {
+                    const q = currentExam.questions[index];
+                    const correctStates = q && q.answer ? parseTF4CorrectAnswer(q.answer) : null;
+                    const latestValue = currentExam.answers[index]?.[option];
+                    const isCorrect = Boolean(correctStates && correctStates[option] === latestValue);
+                    if (isCorrect) {
+                        showToast('✅ Chính xác!', 'success', 'large');
+                    } else {
+                        showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
+                    }
+                    playFeedbackSound(isCorrect);
+                    renderQuestionNav();
+                    updateQuestionOptions(index);
+                });
             }
+            renderQuestionNav();
+            updateQuestionOptions(index);
         }
 
         function handleSQInput(event, inputIndex, index = currentExam.currentIndex) {
@@ -11099,6 +11183,12 @@ if (contentType && contentType.includes("application/json")) {
                 r.checked = (r.value === displayMode);
             }
 
+            const soundEnabled = appSettings.soundEnabled !== false;
+            const soundRadios = document.getElementsByName('student-settings-sound-enabled');
+            for (let r of soundRadios) {
+                r.checked = (r.value === (soundEnabled ? 'on' : 'off'));
+            }
+
             modal.classList.remove('hidden');
         };
 
@@ -11207,6 +11297,7 @@ if (contentType && contentType.includes("application/json")) {
         async function executeSubmit() {
             if (currentExam.submitting) return;
             currentExam.submitting = true;
+            clearAllMillionaireReveals();
 
             // Gửi bản chốt gần nhất lên server trước khi thay giao diện. Không chờ vô hạn:
             // timer vẫn là nguồn quyết định, server sẽ tự chọn bản trước deadline khi cần.
@@ -11494,6 +11585,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
         }
 
         function showResults(result, detailedResults) {
+            clearAllMillionaireReveals();
             if (window.appVersionManager && typeof window.appVersionManager.setCriticalActivity === 'function') {
                 window.appVersionManager.setCriticalActivity('studentExam', false);
             } else if (window.__APP_CRITICAL_ACTIVITY__) {
@@ -11860,6 +11952,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             }
             
             stopSchoolExamHeartbeat();
+            clearAllMillionaireReveals();
             // Dừng toàn bộ tác vụ phiên thi cũ trước khi reset để không còn callback
             // timer/autosave chạy chồng sang phiên kế tiếp.
             if (currentExam && currentExam.timerInterval) {
