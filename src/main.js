@@ -18137,12 +18137,15 @@ D. Phát biểu SAI</pre>
                     return;
                 }
                 const d = result.data || {};
+                if (typeof window.pushNotificationController?.refreshInbox === 'function') {
+                    void window.pushNotificationController.refreshInbox();
+                }
                 if (d.duplicate) {
                     showToast('ℹ️ Vừa gửi nhắc trong phút này, vui lòng đợi 1 phút để tránh gửi trùng.', 'info');
                 } else if (d.sent > 0) {
-                    showToast(`📣 Đã gửi thông báo tới ${d.sent}/${d.targetDevices} thiết bị (bỏ qua ${d.skippedCompletedCount || 0} HS đã hoàn thành).`, 'success');
+                    showToast(`📣 Đã gửi thông báo đẩy tới ${d.sent}/${d.targetDevices} thiết bị (Web: ${d.webSent || 0}, Android FCM: ${d.androidFcmSent || 0}; bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong).`, 'success');
                 } else {
-                    showToast(`ℹ️ Đã ghi vào hộp thư thông báo học sinh (${d.targetDevices || 0} thiết bị đăng ký push, bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong).`, 'info');
+                    showToast(`⚠️ Đã lưu vào hộp thư nhưng gửi được 0/${d.targetDevices || 0} thiết bị (bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong). Hãy kiểm tra học sinh đã bật thông báo đẩy trên thiết bị chưa.`, 'warning');
                 }
                 await window.loadExamPushReminderLogs();
             } catch (err) {
@@ -18151,6 +18154,45 @@ D. Phát biểu SAI</pre>
                 if (btn) {
                     btn.disabled = false;
                     btn.textContent = prevText || '📣 Gửi nhắc ngay cho HS chưa làm bài';
+                }
+            }
+        };
+
+        window.testExamPushToSelf = async function testExamPushToSelf() {
+            if (!examConfig?.id) {
+                showToast('⚠️ Hãy lưu đề thi trước khi gửi thử.', 'warning');
+                return;
+            }
+            const btn = document.getElementById('btn-exam-push-test-self');
+            const prevText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Đang gửi thử...';
+            }
+            try {
+                readExamPushConfigFromUI();
+                const result = await dispatchExamPushRequest('test_self', examConfig.id);
+                if (!result.ok) {
+                    showToast('❌ ' + result.error, 'error');
+                    return;
+                }
+                const d = result.data || {};
+                if (typeof window.pushNotificationController?.refreshInbox === 'function') {
+                    void window.pushNotificationController.refreshInbox();
+                }
+                if (d.sent > 0) {
+                    showToast(`✅ Đã gửi thử thông báo đề thi tới ${d.sent}/${d.targetDevices} thiết bị của bạn (Web: ${d.webSent || 0}, Android FCM: ${d.androidFcmSent || 0})!`, 'success');
+                } else if ((d.targetDevices || 0) === 0) {
+                    showToast('⚠️ Thiết bị hiện tại của bạn chưa bật "Nhận thông báo đẩy" trong Trung tâm thông báo (biểu tượng 🔔). Hãy bật trước rồi thử lại!', 'warning');
+                } else {
+                    showToast(`❌ Thiết bị có đăng ký (${d.targetDevices}) nhưng gửi thất bại (${d.failed || 0}). Hãy kiểm tra cấu hình VAPID/FCM trên máy chủ.`, 'error');
+                }
+            } catch (err) {
+                showToast('❌ Lỗi khi gửi thử thông báo đề thi: ' + (err?.message || err), 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = prevText || '🧪 Gửi thử về máy tôi';
                 }
             }
         };
@@ -18620,19 +18662,22 @@ if (contentType && contentType.includes("application/json")) {
                         const msg = status === 'updated' ? 'Cập nhật thành công cấu hình đề thi!' : 'Thêm mới đề thi thành công!';
                         showToast(`✅ ${msg}`, 'success');
                     }
-                    if (status === 'inserted' && examConfig.id && examConfig.pushNotificationConfig?.enabled && examConfig.pushNotificationConfig?.sendOnCreate) {
+                    if ((status === 'inserted' || status === 'updated') && examConfig.id && examConfig.pushNotificationConfig?.enabled && examConfig.pushNotificationConfig?.sendOnCreate) {
                         dispatchExamPushRequest('on_create', examConfig.id).then((pushRes) => {
+                            if (typeof window.pushNotificationController?.refreshInbox === 'function') {
+                                void window.pushNotificationController.refreshInbox();
+                            }
                             if (silent) return;
                             if (!pushRes.ok) {
                                 showToast(`⚠️ Đã lưu đề nhưng chưa gửi được thông báo đẩy: ${pushRes.error}`, 'warning');
-                            } else if (!pushRes.data?.skipped) {
+                            } else if (!pushRes.data?.skipped && !pushRes.data?.duplicate) {
                                 const sent = Number(pushRes.data?.sent || 0);
                                 const total = Number(pushRes.data?.targetDevices || 0);
                                 showToast(
                                     sent > 0
-                                        ? `📣 Đã gửi thông báo đề thi mới tới ${sent}/${total} thiết bị học sinh!`
-                                        : '📣 Đã đăng thông báo đề thi mới vào hộp thư của học sinh!',
-                                    'success'
+                                        ? `📣 Đã gửi thông báo đẩy đề thi tới ${sent}/${total} thiết bị học sinh (Web: ${pushRes.data?.webSent || 0}, Android: ${pushRes.data?.androidFcmSent || 0})!`
+                                        : `⚠️ Đã lưu thông báo đề thi vào hộp thư (0/${total} thiết bị nhận được push).`,
+                                    sent > 0 ? 'success' : 'warning'
                                 );
                             }
                         }).catch(() => {});

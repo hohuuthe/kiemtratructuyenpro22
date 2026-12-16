@@ -67,6 +67,38 @@ function createMockPushDb(seed: {
           if (normalized.includes('FROM exam_configs') && normalized.includes('push_notification_config IS NOT NULL')) {
             return { results: exams.filter((e) => e.push_notification_config) };
           }
+          if (normalized.includes('FROM push_subscriptions') && normalized.includes('WHERE user_id = ? OR account_id = ?')) {
+            const uid = String(boundParams[0] || '');
+            const aid = String(boundParams[1] || uid);
+            return {
+              results: subscriptions.filter(
+                (s) => String(s.user_id || '') === uid || String(s.account_id || '') === aid
+              )
+            };
+          }
+          if (normalized.includes('FROM push_subscriptions ps') && normalized.includes('LEFT JOIN users u')) {
+            const joined = subscriptions
+              .filter((s) => {
+                const rawRole = String(s.role ?? 'student').trim().toLowerCase() || 'student';
+                return rawRole === 'student' || rawRole === 'user';
+              })
+              .map((s) => {
+                const u = users.find((usr) => String(usr.id) === String(s.user_id)) || {};
+                return {
+                  user_id: s.user_id,
+                  account_id: s.account_id,
+                  sub_role: s.role,
+                  sub_lop: s.lop,
+                  sub_donvi: s.donvi,
+                  endpoint: s.endpoint,
+                  subscription_json: s.subscription_json,
+                  live_lop: u.lop ?? null,
+                  live_donvi: u.donvi ?? null,
+                  live_audience: u.target_audience ?? null
+                };
+              });
+            return { results: joined };
+          }
           if (normalized.includes('FROM push_subscriptions') && normalized.includes("WHERE role = 'student'")) {
             return { results: subscriptions.filter((s) => s.role === 'student') };
           }
@@ -466,3 +498,175 @@ test('mapStoredExamToDraft restores pushNotificationConfig and redactExamForPubl
   const publicView = redactExamForPublic(stored);
   assert.equal('push_notification_config' in publicView, false);
 });
+
+test('dispatchExamPushNotification chunks >40 Web Push & FCM targets into batches of 25 and uses live users profile fallback', async () => {
+  const users: any[] = [{ id: 't1', full_name: 'Thầy An', donvi: 'THPT A', role: 'teacher' }];
+  const subscriptions: any[] = [];
+
+  for (let i = 0; i < 65; i++) {
+    const uidWeb = `web-u-${i}`;
+    users.push({ id: uidWeb, role: 'student', target_audience: 'Học sinh', donvi: 'THPT A', lop: '12A1' });
+    // Intentionally leave sub.lop / sub.donvi empty on half to prove live users fallback works
+    subscriptions.push({
+      user_id: uidWeb,
+      account_id: uidWeb,
+      role: i % 2 === 0 ? 'student' : '',
+      donvi: i % 2 === 0 ? 'THPT A' : '',
+      lop: i % 2 === 0 ? '12A1' : '',
+      endpoint: `https://fcm.googleapis.com/fcm/send/web-${i}-endpoint`,
+      subscription_json: JSON.stringify({
+        endpoint: `https://fcm.googleapis.com/fcm/send/web-${i}-endpoint`,
+        keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) }
+      })
+    });
+
+    const uidFcm = `fcm-u-${i}`;
+    users.push({ id: uidFcm, role: 'student', target_audience: 'Học sinh', donvi: 'THPT A', lop: '12A1' });
+    const tok = `fcm_token_${i}_` + 'z'.repeat(100);
+    subscriptions.push({
+      user_id: uidFcm,
+      account_id: uidFcm,
+      role: 'user',
+      donvi: '',
+      lop: '',
+      endpoint: 'fcm://' + tok,
+      subscription_json: JSON.stringify({ type: 'fcm', token: tok })
+    });
+  }
+
+  const db = createMockPushDb({
+    users,
+    exams: [
+      {
+        id: 'exam-batch-1',
+        name: 'Đề Ôn tập Lớn',
+        creator_id: 't1',
+        chedodethi: 'Đề cho đơn vị',
+        target_donvi: 'THPT A',
+        target_lop: '12A1',
+        push_notification_config: JSON.stringify({ enabled: true, onlyUncompleted: true })
+      }
+    ],
+    subscriptions
+  });
+
+  const webBatchSizes: number[] = [];
+  const fcmBatchSizes: number[] = [];
+  const res = await dispatchExamPushNotification({
+    db,
+    env: {
+      VAPID_PUBLIC_KEY: 'pub',
+      VAPID_PRIVATE_KEY: 'priv',
+      FIREBASE_SERVICE_ACCOUNT_JSON: '{"project_id":"demo"}'
+    },
+    exam: db._tables.exams[0],
+    mode: 'manual_now',
+    slotKey: 'manual:test-batch-1',
+    sendWebBatchFn: async (subs) => {
+      webBatchSizes.push(subs.length);
+      return { sent: subs.length, failed: 0, expiredEndpoints: [], results: [] };
+    },
+    sendFcmBatchFn: async (tokens) => {
+      fcmBatchSizes.push(tokens.length);
+      return { sent: tokens.length, failed: 0, expiredEndpoints: [], results: [] };
+    }
+  });
+
+  assert.deepEqual(webBatchSizes, [25, 25, 15]);
+  assert.deepEqual(fcmBatchSizes, [25, 25, 15]);
+  assert.equal(res.targetDevices, 130);
+  assert.equal(res.sent, 130);
+  assert.equal(res.webSent, 65);
+  assert.equal(res.androidFcmSent, 65);
+});
+
+test('POST /api/exam-push-reminders supports test_self mode and fails fast with 503 when push channels are unconfigured', async () => {
+  const jwtSecret = 'test-secret-key-for-exam-push-503-self';
+  const teacherA = {
+    id: 'teacher-a',
+    user_id: 'teacher-a',
+    role: 'teacher',
+    target_audience: 'Giáo viên',
+    full_name: 'Thầy A',
+    username: 'thaya',
+    donvi: 'THPT A',
+    password: 'hashed-password-a',
+    is_active: 1,
+    profile_active: 1,
+    expiry_date: '',
+    profile_expiry_date: ''
+  };
+  const db = createMockPushDb({
+    users: [teacherA],
+    exams: [
+      {
+        id: 'exam-self-1',
+        name: 'Đề Kiểm tra Chuyên đề',
+        creator_id: 'teacher-a',
+        chedodethi: 'Đề công khai',
+        push_notification_config: JSON.stringify({ enabled: true, sendOnCreate: true })
+      }
+    ],
+    subscriptions: [
+      {
+        user_id: 'teacher-a',
+        account_id: 'teacher-a',
+        role: 'teacher',
+        endpoint: 'https://fcm.googleapis.com/fcm/send/teacher-self-ep',
+        subscription_json: JSON.stringify({
+          endpoint: 'https://fcm.googleapis.com/fcm/send/teacher-self-ep',
+          keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) }
+        })
+      }
+    ]
+  });
+
+  const teacherToken = await signAuthSession(
+    teacherA,
+    { id: 'teacher-a', user_id: 'teacher-a', role: 'teacher', full_name: 'Thầy A', username: 'thaya' },
+    jwtSecret,
+    db.connectionUrl
+  );
+
+  // When neither VAPID nor FCM is configured, manual_now / on_create / test_self fail fast with 503
+  for (const mode of ['manual_now', 'on_create', 'test_self'] as const) {
+    const res503 = await onRequestPost({
+      request: new Request('https://testpro.id.vn/api/exam-push-reminders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + teacherToken
+        },
+        body: JSON.stringify({ mode, examId: 'exam-self-1' })
+      }),
+      env: { DB: db, JWT_SECRET: jwtSecret }
+    } as any);
+    assert.equal(res503.status, 503, `Expected 503 for mode ${mode} when channels unconfigured`);
+  }
+
+  // Direct test_self dispatch targets sender's own subscriptions as target_type='self' even if enabled=false
+  db._tables.exams[0].push_notification_config = JSON.stringify({ enabled: false });
+  let selfWebDelivered = 0;
+  const selfRes = await dispatchExamPushNotification({
+    db,
+    env: { VAPID_PUBLIC_KEY: 'pub', VAPID_PRIVATE_KEY: 'priv' },
+    exam: db._tables.exams[0],
+    mode: 'test_self',
+    slotKey: 'test_self:teacher-a:1',
+    sender: { id: 'teacher-a', name: 'Thầy A', role: 'teacher' },
+    sendWebBatchFn: async (subs) => {
+      selfWebDelivered += subs.length;
+      return { sent: subs.length, failed: 0, expiredEndpoints: [], results: [] };
+    },
+    sendFcmBatchFn: async () => ({ sent: 0, failed: 0, expiredEndpoints: [], results: [] })
+  });
+
+  assert.equal(selfRes.skipped, false);
+  assert.equal(selfRes.targetDevices, 1);
+  assert.equal(selfRes.sent, 1);
+  assert.equal(selfWebDelivered, 1);
+  assert.equal(db._tables.notifications.length, 1);
+  assert.equal(db._tables.notifications[0].target_type, 'self');
+  assert.equal(db._tables.notifications[0].target_value, 'teacher-a');
+});
+

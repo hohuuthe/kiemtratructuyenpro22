@@ -57,13 +57,10 @@ async function queryUserNotifications(db: any, user: any) {
   const params: any[] = [userId, userRole, userId, userId];
 
   if (userLop) {
-    whereParts.push(`(n.target_type = 'lop' AND n.target_value = ?)`);
-    whereParts.push(`n.target_type = 'lop_list'`);
-    params.push(userLop);
+    whereParts.push(`n.target_type IN ('lop', 'lop_list')`);
   }
   if (userDonvi) {
-    whereParts.push(`(n.target_type = 'donvi' AND n.target_value = ?)`);
-    params.push(userDonvi);
+    whereParts.push(`n.target_type = 'donvi'`);
   }
   if (isAdmin) {
     whereParts.push(`n.target_type IN ('role', 'lop', 'lop_list', 'donvi')`);
@@ -87,19 +84,26 @@ async function queryUserNotifications(db: any, user: any) {
   `;
 
   const normalizeClassKey = (v: string) => String(v || '').trim().toLowerCase().replace(/\s+/g, '');
+  const normalizeUnitKey = (v: string) => String(v || '').trim().toLocaleLowerCase('vi').replace(/\s+/g, ' ');
   const normalizedUserLop = normalizeClassKey(userLop);
+  const normalizedUserDonvi = normalizeUnitKey(userDonvi);
 
   const res = await db.prepare(sql).bind(...params).all();
   const items = (res?.results || [])
     .filter((row: any) => {
       if (isAdmin || String(row.sender_id || '') === userId) return true;
-      if (String(row.target_type || '') === 'lop_list') {
+      const tType = String(row.target_type || '');
+      if (tType === 'lop' || tType === 'lop_list') {
         if (!normalizedUserLop) return false;
         const allowed = String(row.target_value || '')
           .split(/[,;\n]+/)
           .map(normalizeClassKey)
           .filter(Boolean);
         return allowed.includes(normalizedUserLop);
+      }
+      if (tType === 'donvi') {
+        if (!normalizedUserDonvi) return false;
+        return normalizeUnitKey(row.target_value) === normalizedUserDonvi;
       }
       return true;
     })

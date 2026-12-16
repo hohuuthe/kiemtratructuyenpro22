@@ -4590,12 +4590,14 @@ async function startServer() {
       });
       const env = {
         ...process.env,
-        NEON_DATABASE_URL: tenantStorage.getStore()?.databaseUrl || process.env.NEON_DATABASE_URL,
-        VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
-        VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
-        VAPID_SUBJECT: process.env.VAPID_SUBJECT,
-        APK_RELEASE_SECRET: process.env.APK_RELEASE_SECRET,
-        PUSH_CRON_SECRET: process.env.PUSH_CRON_SECRET
+        NEON_DATABASE_URL: tenantStorage.getStore()?.databaseUrl || getConfig('NEON_DATABASE_URL') || process.env.NEON_DATABASE_URL,
+        VAPID_PUBLIC_KEY: getConfig('VAPID_PUBLIC_KEY') || process.env.VAPID_PUBLIC_KEY,
+        VAPID_PRIVATE_KEY: getConfig('VAPID_PRIVATE_KEY') || process.env.VAPID_PRIVATE_KEY,
+        VAPID_SUBJECT: getConfig('VAPID_SUBJECT') || process.env.VAPID_SUBJECT,
+        FIREBASE_SERVICE_ACCOUNT_JSON: getConfig('FIREBASE_SERVICE_ACCOUNT_JSON') || process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
+        FCM_SERVICE_ACCOUNT_JSON: getConfig('FCM_SERVICE_ACCOUNT_JSON') || process.env.FCM_SERVICE_ACCOUNT_JSON,
+        APK_RELEASE_SECRET: getConfig('APK_RELEASE_SECRET') || process.env.APK_RELEASE_SECRET,
+        PUSH_CRON_SECRET: getConfig('PUSH_CRON_SECRET') || process.env.PUSH_CRON_SECRET
       };
       const result = await handler({ request: webReq, env } as any);
       res.status(result.status);

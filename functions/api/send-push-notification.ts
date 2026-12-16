@@ -12,18 +12,20 @@ import {
 } from '../_lib/pushSchema';
 import {
   MAX_SUBSCRIPTIONS_PER_BATCH,
-  inspectAndLoadVapidConfig,
-  sendWebPushBatch,
   validatePushSubscriptionObject,
-  PushSubscriptionPayload
+  type PushSubscriptionPayload
 } from '../_lib/webPushEdge';
 import {
-  inspectAndLoadFcmConfig,
-  sendFcmBatch,
   isFcmEndpoint,
   extractFcmTokenFromEndpoint,
   validateFcmRegistrationToken
 } from '../_lib/fcmEdge';
+import {
+  checkPushChannelsReady,
+  deleteExpiredPushEndpoints,
+  dispatchPushInBatches,
+  extractSubscriptionsFromRows
+} from '../_lib/pushDispatch';
 
 interface Env {
   NEON_DATABASE_URL?: string;
@@ -65,20 +67,7 @@ async function getTeacherAllowedClasses(db: any, user: any): Promise<string[]> {
   }
 }
 
-async function deleteExpiredEndpoints(db: any, expiredEndpoints: string[]): Promise<void> {
-  if (!expiredEndpoints || expiredEndpoints.length === 0) return;
-  const unique = Array.from(new Set(expiredEndpoints.filter(Boolean)));
-  const chunkSize = 25;
-  for (let i = 0; i < unique.length; i += chunkSize) {
-    const slice = unique.slice(i, i + chunkSize);
-    const ph = slice.map(() => '?').join(', ');
-    try {
-      await db.prepare(`DELETE FROM push_subscriptions WHERE endpoint IN (${ph})`).bind(...slice).run();
-    } catch (err) {
-      console.warn('[WebPush] Failed to cleanup expired endpoints:', err);
-    }
-  }
-}
+// deleteExpiredEndpoints now provided by ../_lib/pushDispatch
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
@@ -110,17 +99,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       FIREBASE_SERVICE_ACCOUNT_JSON: context.env?.FIREBASE_SERVICE_ACCOUNT_JSON,
       FCM_SERVICE_ACCOUNT_JSON: context.env?.FCM_SERVICE_ACCOUNT_JSON
     };
-    const [{ status: vapidStatus }, { status: fcmStatus }] = await Promise.all([
-      inspectAndLoadVapidConfig(vapidEnv),
-      inspectAndLoadFcmConfig(fcmEnv)
-    ]);
-    if (!vapidStatus.readyToSend && !fcmStatus.readyToSend) {
+    const { vapidStatus, fcmStatus, anyChannelReady } = await checkPushChannelsReady(vapidEnv, fcmEnv);
+    if (!anyChannelReady) {
       return jsonResponse(
         {
           error: vapidStatus.message,
           reasonCode: vapidStatus.reasonCode,
           vapidConfigured: false,
-          fcmConfigured: false
+          fcmConfigured: fcmStatus.readyToSend
         },
         503
       );
@@ -287,26 +273,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         .bind(...whereParams, limit, offset)
         .all();
 
-      for (const row of subRowsRes?.results || []) {
-        try {
-          const endpointStr = String(row.endpoint || '').trim();
-          const parsed = JSON.parse(String(row.subscription_json || '{}'));
-          if (isFcmEndpoint(endpointStr) || parsed?.type === 'fcm') {
-            const rawToken = parsed?.token || extractFcmTokenFromEndpoint(endpointStr);
-            const fcmCheck = validateFcmRegistrationToken(rawToken);
-            if (fcmCheck.valid && fcmCheck.token) {
-              fcmTokensToSend.push(fcmCheck.token);
-            }
-          } else {
-            const checked = validatePushSubscriptionObject(parsed);
-            if (checked.valid && checked.normalized) {
-              subscriptionsToSend.push(checked.normalized);
-            }
-          }
-        } catch {
-          // Ignore corrupted record
-        }
-      }
+      const extracted = extractSubscriptionsFromRows(subRowsRes?.results || []);
+      subscriptionsToSend = extracted.webSubs;
+      fcmTokensToSend = extracted.fcmTokens;
     }
 
     // Create notification record on first batch (offset === 0) so Notification Center displays it
@@ -353,24 +322,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       createdAt: nowIso
     };
 
-    const [webBatchResult, fcmBatchResult] = await Promise.all([
-      subscriptionsToSend.length > 0
-        ? sendWebPushBatch(subscriptionsToSend, pushPayload, vapidEnv, { ttl, urgency })
-        : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] }),
-      fcmTokensToSend.length > 0
-        ? sendFcmBatch(fcmTokensToSend, pushPayload, fcmEnv, { ttl, urgency })
-        : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] })
-    ]);
-
-    const batchResult = {
-      sent: webBatchResult.sent + fcmBatchResult.sent,
-      failed: webBatchResult.failed + fcmBatchResult.failed,
-      expiredEndpoints: [...webBatchResult.expiredEndpoints, ...fcmBatchResult.expiredEndpoints]
-    };
+    const batchResult = await dispatchPushInBatches({
+      webSubs: subscriptionsToSend,
+      fcmTokens: fcmTokensToSend,
+      pushPayload,
+      vapidEnv,
+      fcmEnv,
+      ttl,
+      urgency
+    });
 
     // Automatically remove expired (404/410/UNREGISTERED) subscriptions from DB
     if (batchResult.expiredEndpoints.length > 0) {
-      await deleteExpiredEndpoints(db, batchResult.expiredEndpoints);
+      await deleteExpiredPushEndpoints(db, batchResult.expiredEndpoints);
     }
 
     // Accumulate delivery counts on notification record
@@ -405,8 +369,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         hasMore,
         sent: batchResult.sent,
         failed: batchResult.failed,
-        webSent: webBatchResult.sent,
-        androidFcmSent: fcmBatchResult.sent,
+        webSent: batchResult.webSent,
+        androidFcmSent: batchResult.androidFcmSent,
         expiredCount: batchResult.expiredEndpoints.length,
         expiredEndpoints: batchResult.expiredEndpoints
       },

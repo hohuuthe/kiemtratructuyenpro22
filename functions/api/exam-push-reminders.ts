@@ -12,15 +12,17 @@ import {
 } from '../_lib/pushSchema';
 import {
   sendWebPushBatch,
-  validatePushSubscriptionObject,
   type PushSubscriptionPayload
 } from '../_lib/webPushEdge';
 import {
-  sendFcmBatch,
-  isFcmEndpoint,
-  extractFcmTokenFromEndpoint,
-  validateFcmRegistrationToken
+  sendFcmBatch
 } from '../_lib/fcmEdge';
+import {
+  checkPushChannelsReady,
+  deleteExpiredPushEndpoints,
+  dispatchPushInBatches,
+  extractSubscriptionsFromRows
+} from '../_lib/pushDispatch';
 import { canManageExamConfig } from '../../src/exam-config-deletion-policy';
 import {
   normalizeExamPushConfig,
@@ -119,23 +121,7 @@ async function getCreatorProfile(db: any, creatorId: string): Promise<{ fullName
   }
 }
 
-async function deleteExpiredEndpoints(db: any, endpoints: string[]): Promise<void> {
-  if (!endpoints.length) return;
-  const unique = [...new Set(endpoints.filter(Boolean))];
-  const CHUNK_SIZE = 50;
-  for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
-    const chunk = unique.slice(i, i + CHUNK_SIZE);
-    const placeholders = chunk.map(() => '?').join(', ');
-    try {
-      await db
-        .prepare(`DELETE FROM push_subscriptions WHERE endpoint IN (${placeholders})`)
-        .bind(...chunk)
-        .run();
-    } catch (err) {
-      console.warn('[ExamPush] Failed to cleanup expired subscriptions:', err);
-    }
-  }
-}
+// Expired endpoint cleanup provided by ../_lib/pushDispatch
 
 async function getCompletedStudentIds(db: any, examId: string): Promise<Set<string>> {
   const completed = new Set<string>();
@@ -165,7 +151,7 @@ export interface ExamPushDispatchOptions {
   db: any;
   env: Env;
   exam: any;
-  mode: 'on_create' | 'reminder' | 'manual_now';
+  mode: 'on_create' | 'reminder' | 'manual_now' | 'test_self';
   slotKey: string;
   sender?: { id: string; name: string; role: 'admin' | 'teacher' };
   nowIso?: string;
@@ -181,8 +167,8 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
     mode,
     slotKey,
     nowIso = new Date().toISOString(),
-    sendWebBatchFn = sendWebPushBatch,
-    sendFcmBatchFn = sendFcmBatch
+    sendWebBatchFn,
+    sendFcmBatchFn
   } = options;
 
   const examId = String(exam?.id || '').trim();
@@ -191,11 +177,144 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
   if (!examId) {
     return { skipped: true, reason: 'MISSING_EXAM_ID', sent: 0, failed: 0, targetDevices: 0, skippedCompletedCount: 0 };
   }
-  if (!config.enabled) {
+  if (mode !== 'test_self' && !config.enabled) {
     return { skipped: true, reason: 'PUSH_DISABLED', sent: 0, failed: 0, targetDevices: 0, skippedCompletedCount: 0 };
   }
-  if (exam.chedodethi === 'Cuộc thi trực tuyến' && exam.contest_status !== 'published') {
+  if (mode !== 'test_self' && exam.chedodethi === 'Cuộc thi trực tuyến' && exam.contest_status !== 'published') {
     return { skipped: true, reason: 'DRAFT_CONTEST', sent: 0, failed: 0, targetDevices: 0, skippedCompletedCount: 0 };
+  }
+
+  const vapidEnv = {
+    VAPID_PUBLIC_KEY: env?.VAPID_PUBLIC_KEY,
+    VAPID_PRIVATE_KEY: env?.VAPID_PRIVATE_KEY,
+    VAPID_SUBJECT: env?.VAPID_SUBJECT
+  };
+  const fcmEnv = {
+    FIREBASE_SERVICE_ACCOUNT_JSON: env?.FIREBASE_SERVICE_ACCOUNT_JSON,
+    FCM_SERVICE_ACCOUNT_JSON: env?.FCM_SERVICE_ACCOUNT_JSON
+  };
+
+  const hasCustomBatchHandlers = typeof sendWebBatchFn === 'function' || typeof sendFcmBatchFn === 'function';
+  if (!hasCustomBatchHandlers) {
+    const channels = await checkPushChannelsReady(vapidEnv, fcmEnv);
+    if (!channels.anyChannelReady) {
+      return {
+        skipped: true,
+        channelUnavailable: true,
+        reason: channels.vapidStatus.reasonCode,
+        error: channels.vapidStatus.message,
+        vapidConfigured: false,
+        fcmConfigured: channels.fcmStatus.readyToSend,
+        sent: 0,
+        failed: 0,
+        targetDevices: 0,
+        skippedCompletedCount: 0
+      };
+    }
+  }
+
+  const creatorId = String(exam.creator_id || exam.creatorId || '');
+  const creatorProfile = await getCreatorProfile(db, creatorId);
+  const senderId = options.sender?.id || creatorId || 'system';
+  const senderName = options.sender?.name || creatorProfile.fullName || 'Hệ thống';
+  const senderRole = options.sender?.role || (creatorProfile.role === 'admin' ? 'admin' : 'teacher');
+
+  const safeRenderMode = mode === 'test_self' ? 'reminder' : mode;
+  const rendered = renderExamPushMessage(config, exam, safeRenderMode);
+  const baseUrl = `/?open_notifications=1&exam_id=${encodeURIComponent(examId)}`;
+  const rawTag = `exam-${examId.slice(0, 12)}-${mode}-${Date.now().toString(36)}`
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48) || 'exam-notif';
+  const urgency = rendered.urgency === 'normal' ? 'normal' : 'high';
+
+  // --- SELF-TEST MODE (100% identical to Notification Center's targetType='self') ---
+  if (mode === 'test_self') {
+    const selfRowsRes = await db
+      .prepare(
+        `SELECT endpoint, subscription_json
+         FROM push_subscriptions
+         WHERE user_id = ? OR account_id = ?
+         ORDER BY created_at ASC, id ASC`
+      )
+      .bind(senderId, senderId)
+      .all();
+
+    const { webSubs, fcmTokens } = extractSubscriptionsFromRows(selfRowsRes?.results || []);
+    const totalDevices = webSubs.length + fcmTokens.length;
+    const notificationId = 'notif_' + crypto.randomUUID();
+
+    await db
+      .prepare(
+        `INSERT INTO push_notifications (
+           id, title, body, url, tag, sender_id, sender_name, sender_role,
+           target_type, target_value, sent_count, failed_count, expired_count, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)
+         ON CONFLICT (id) DO NOTHING`
+      )
+      .bind(
+        notificationId,
+        rendered.title,
+        rendered.body,
+        baseUrl,
+        rawTag,
+        senderId,
+        senderName,
+        senderRole,
+        'self',
+        senderId,
+        nowIso
+      )
+      .run();
+
+    const pushPayload = {
+      id: notificationId,
+      title: rendered.title,
+      body: rendered.body,
+      url: `${baseUrl}&notif_id=${encodeURIComponent(notificationId)}`,
+      tag: rawTag,
+      senderName,
+      createdAt: nowIso
+    };
+
+    const dispatchRes = await dispatchPushInBatches({
+      webSubs,
+      fcmTokens,
+      pushPayload,
+      vapidEnv,
+      fcmEnv,
+      ttl: 86400,
+      urgency,
+      sendWebBatchFn: sendWebBatchFn || sendWebPushBatch,
+      sendFcmBatchFn: sendFcmBatchFn || sendFcmBatch
+    });
+
+    if (dispatchRes.expiredEndpoints.length > 0) {
+      await deleteExpiredPushEndpoints(db, dispatchRes.expiredEndpoints);
+    }
+
+    await db
+      .prepare(
+        `UPDATE push_notifications
+         SET sent_count = ?, failed_count = ?, expired_count = ?
+         WHERE id = ?`
+      )
+      .bind(dispatchRes.sent, dispatchRes.failed, dispatchRes.expiredEndpoints.length, notificationId)
+      .run();
+
+    return {
+      skipped: false,
+      slotKey,
+      notificationId,
+      title: rendered.title,
+      body: rendered.body,
+      targetDevices: totalDevices,
+      sent: dispatchRes.sent,
+      failed: dispatchRes.failed,
+      webSent: dispatchRes.webSent,
+      androidFcmSent: dispatchRes.androidFcmSent,
+      expiredCount: dispatchRes.expiredEndpoints.length,
+      skippedCompletedCount: 0
+    };
   }
 
   // Atomic idempotency claim for (exam_id, slot_key) so duplicate cron/retry calls NEVER double-send.
@@ -222,12 +341,6 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
       skippedCompletedCount: 0
     };
   }
-
-  const creatorId = String(exam.creator_id || exam.creatorId || '');
-  const creatorProfile = await getCreatorProfile(db, creatorId);
-  const senderId = options.sender?.id || creatorId || 'system';
-  const senderName = options.sender?.name || creatorProfile.fullName || 'Hệ thống';
-  const senderRole = options.sender?.role || (creatorProfile.role === 'admin' ? 'admin' : 'teacher');
 
   const examMode = String(exam.chedodethi || 'Đề công khai').trim();
   const rawTargetLops = parseTargetClassList(exam.target_lop || exam.lop || '');
@@ -305,25 +418,43 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
     }
   }
 
-  // Load candidate student push subscriptions
+  // Join live users profile so students whose lop/donvi updated after subscribing always match
   const subsRes = await db
     .prepare(
-      `SELECT user_id, account_id, lop, donvi, endpoint, subscription_json
-       FROM push_subscriptions
-       WHERE role = 'student'
-       ORDER BY created_at ASC, id ASC`
+      `SELECT
+         ps.user_id,
+         ps.account_id,
+         ps.role AS sub_role,
+         ps.lop AS sub_lop,
+         ps.donvi AS sub_donvi,
+         ps.endpoint,
+         ps.subscription_json,
+         u.lop AS live_lop,
+         u.donvi AS live_donvi,
+         u.target_audience AS live_audience
+       FROM push_subscriptions ps
+       LEFT JOIN users u ON u.id = ps.user_id
+       WHERE COALESCE(NULLIF(LOWER(TRIM(ps.role)), ''), 'student') IN ('student', 'user')
+       ORDER BY ps.created_at ASC, ps.id ASC`
     )
     .all();
 
   const completedUserIds = config.onlyUncompleted ? await getCompletedStudentIds(db, examId) : new Set<string>();
 
-  const webSubs: PushSubscriptionPayload[] = [];
-  const fcmTokens: string[] = [];
+  const matchedRows: Array<{ endpoint?: unknown; subscription_json?: unknown }> = [];
   const skippedCompletedUsers = new Set<string>();
 
   for (const row of subsRes?.results || []) {
-    const subDonvi = normalizeUnit(row.donvi || '');
-    const subLop = normalizeLop(row.lop || '');
+    const effectiveRole = normalizeUserPushRole({
+      role: row.sub_role ?? row.role,
+      target_audience: row.live_audience ?? row.target_audience
+    });
+    if (effectiveRole !== 'student') {
+      continue;
+    }
+
+    const subDonvi = normalizeUnit(row.live_donvi || row.sub_donvi || row.donvi || '');
+    const subLop = normalizeLop(row.live_lop || row.sub_lop || row.lop || '');
     if (effectiveUnitSet.size > 0 && (!subDonvi || !effectiveUnitSet.has(subDonvi))) {
       continue;
     }
@@ -338,26 +469,10 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
       continue;
     }
 
-    try {
-      const endpointStr = String(row.endpoint || '').trim();
-      const parsed = JSON.parse(String(row.subscription_json || '{}'));
-      if (isFcmEndpoint(endpointStr) || parsed?.type === 'fcm') {
-        const rawToken = parsed?.token || extractFcmTokenFromEndpoint(endpointStr);
-        const fcmCheck = validateFcmRegistrationToken(rawToken);
-        if (fcmCheck.valid && fcmCheck.token) {
-          fcmTokens.push(fcmCheck.token);
-        }
-      } else {
-        const checked = validatePushSubscriptionObject(parsed);
-        if (checked.valid && checked.normalized) {
-          webSubs.push(checked.normalized);
-        }
-      }
-    } catch {
-      // Ignore malformed subscription JSON
-    }
+    matchedRows.push(row);
   }
 
+  const { webSubs, fcmTokens } = extractSubscriptionsFromRows(matchedRows);
   const totalDevices = webSubs.length + fcmTokens.length;
   const skippedCompletedCount = skippedCompletedUsers.size;
 
@@ -378,14 +493,13 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
       targetDevices: 0,
       sent: 0,
       failed: 0,
+      webSent: 0,
+      androidFcmSent: 0,
       skippedCompletedCount
     };
   }
 
-  const rendered = renderExamPushMessage(config, exam, mode);
   const notificationId = 'notif_' + crypto.randomUUID();
-  const baseUrl = `/?open_notifications=1&exam_id=${encodeURIComponent(examId)}`;
-  const tag = `exam-${examId.slice(0, 16)}-${mode}`;
 
   // Save in Notification Center inbox so students also see it when opening the app
   await db
@@ -401,7 +515,7 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
       rendered.title,
       rendered.body,
       baseUrl,
-      tag,
+      rawTag,
       senderId,
       senderName,
       senderRole,
@@ -411,41 +525,30 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
     )
     .run();
 
-  const vapidEnv = {
-    VAPID_PUBLIC_KEY: env?.VAPID_PUBLIC_KEY,
-    VAPID_PRIVATE_KEY: env?.VAPID_PRIVATE_KEY,
-    VAPID_SUBJECT: env?.VAPID_SUBJECT
-  };
-  const fcmEnv = {
-    FIREBASE_SERVICE_ACCOUNT_JSON: env?.FIREBASE_SERVICE_ACCOUNT_JSON,
-    FCM_SERVICE_ACCOUNT_JSON: env?.FCM_SERVICE_ACCOUNT_JSON
-  };
   const pushPayload = {
     id: notificationId,
     title: rendered.title,
     body: rendered.body,
     url: `${baseUrl}&notif_id=${encodeURIComponent(notificationId)}`,
-    tag,
+    tag: rawTag,
     senderName,
     createdAt: nowIso
   };
 
-  const urgency = rendered.urgency === 'normal' ? 'normal' : 'high';
-  const [webRes, fcmRes] = await Promise.all([
-    webSubs.length > 0 && vapidEnv.VAPID_PUBLIC_KEY && vapidEnv.VAPID_PRIVATE_KEY
-      ? sendWebBatchFn(webSubs, pushPayload, vapidEnv, { ttl: 86400, urgency })
-      : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] }),
-    fcmTokens.length > 0 && (fcmEnv.FIREBASE_SERVICE_ACCOUNT_JSON || fcmEnv.FCM_SERVICE_ACCOUNT_JSON)
-      ? sendFcmBatchFn(fcmTokens, pushPayload, fcmEnv, { ttl: 86400, urgency })
-      : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] })
-  ]);
+  const dispatchRes = await dispatchPushInBatches({
+    webSubs,
+    fcmTokens,
+    pushPayload,
+    vapidEnv,
+    fcmEnv,
+    ttl: 86400,
+    urgency,
+    sendWebBatchFn: sendWebBatchFn || sendWebPushBatch,
+    sendFcmBatchFn: sendFcmBatchFn || sendFcmBatch
+  });
 
-  const sent = webRes.sent + fcmRes.sent;
-  const failed = webRes.failed + fcmRes.failed;
-  const expiredEndpoints = [...webRes.expiredEndpoints, ...fcmRes.expiredEndpoints];
-
-  if (expiredEndpoints.length > 0) {
-    await deleteExpiredEndpoints(db, expiredEndpoints);
+  if (dispatchRes.expiredEndpoints.length > 0) {
+    await deleteExpiredPushEndpoints(db, dispatchRes.expiredEndpoints);
   }
 
   await db
@@ -454,7 +557,7 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
        SET sent_count = ?, failed_count = ?, expired_count = ?
        WHERE id = ?`
     )
-    .bind(sent, failed, expiredEndpoints.length, notificationId)
+    .bind(dispatchRes.sent, dispatchRes.failed, dispatchRes.expiredEndpoints.length, notificationId)
     .run();
 
   await db
@@ -463,7 +566,7 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
        SET notification_id = ?, target_devices = ?, sent_count = ?, failed_count = ?, skipped_completed_count = ?
        WHERE id = ?`
     )
-    .bind(notificationId, totalDevices, sent, failed, skippedCompletedCount, logId)
+    .bind(notificationId, totalDevices, dispatchRes.sent, dispatchRes.failed, skippedCompletedCount, logId)
     .run();
 
   return {
@@ -473,11 +576,11 @@ export async function dispatchExamPushNotification(options: ExamPushDispatchOpti
     title: rendered.title,
     body: rendered.body,
     targetDevices: totalDevices,
-    sent,
-    failed,
-    webSent: webRes.sent,
-    androidFcmSent: fcmRes.sent,
-    expiredCount: expiredEndpoints.length,
+    sent: dispatchRes.sent,
+    failed: dispatchRes.failed,
+    webSent: dispatchRes.webSent,
+    androidFcmSent: dispatchRes.androidFcmSent,
+    expiredCount: dispatchRes.expiredEndpoints.length,
     skippedCompletedCount
   };
 }
@@ -647,8 +750,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
-    // --- MODE: ON_CREATE / MANUAL_NOW (Authenticated Teacher owner or Admin) ---
-    if (mode !== 'on_create' && mode !== 'manual_now') {
+    // --- MODE: ON_CREATE / MANUAL_NOW / TEST_SELF (Authenticated Teacher owner or Admin) ---
+    if (mode !== 'on_create' && mode !== 'manual_now' && mode !== 'test_self') {
       return jsonResponse({ error: 'Chế độ gửi thông báo đề thi không hợp lệ.' }, 400);
     }
 
@@ -681,7 +784,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     const config = normalizeExamPushConfig(exam.push_notification_config, { strict: false });
-    if (!config.enabled) {
+    if (mode !== 'test_self' && !config.enabled) {
       return jsonResponse({ error: 'Đề thi này chưa bật chế độ gửi thông báo đẩy.' }, 400);
     }
     if (mode === 'on_create' && !config.sendOnCreate) {
@@ -694,9 +797,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const nowIso = new Date().toISOString();
     // on_create is idempotent per exam; manual_now deduplicates per minute to prevent accidental double-clicks.
     const vn = getVietnamTimeParts(new Date(nowIso));
-    const slotKey = mode === 'on_create' ? 'on_create' : `manual:${vn.localIsoMinute}`;
+    const slotKey =
+      mode === 'on_create'
+        ? 'on_create'
+        : mode === 'test_self'
+          ? `test_self:${vn.localIsoMinute}`
+          : `manual:${vn.localIsoMinute}`;
 
-    const result = await dispatchExamPushNotification({
+    const result: any = await dispatchExamPushNotification({
       db,
       env: context.env,
       exam,
@@ -709,6 +817,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         role: isAdmin ? 'admin' : 'teacher'
       }
     });
+
+    if (result?.channelUnavailable) {
+      return jsonResponse(
+        {
+          error: result.error || 'Chưa cấu hình khóa gửi thông báo đẩy (VAPID / FCM) trên máy chủ.',
+          reasonCode: result.reason,
+          vapidConfigured: false,
+          fcmConfigured: Boolean(result.fcmConfigured)
+        },
+        503
+      );
+    }
 
     return jsonResponse({ data: result, error: null });
   } catch (err: any) {

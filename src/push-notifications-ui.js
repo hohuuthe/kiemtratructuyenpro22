@@ -263,6 +263,11 @@ class PushNotificationController {
     this.isRequestingNativeNotif = false;
     this.isTestingNativeNotif = false;
     this.nativePollTimer = null;
+    this.foregroundPollTimer = null;
+    this.hasLoadedInboxOnce = false;
+    this.knownUnreadIds = new Set();
+    this.lastChimeAtMs = 0;
+    this.lastInboxPollAtMs = 0;
 
     this.composeState = {
       targetType: 'all',
@@ -282,6 +287,7 @@ class PushNotificationController {
     window.pushNotificationController = this;
 
     this.attachServiceWorkerListeners();
+    this.attachForegroundInboxSync();
     this.attachNativeAndroidListeners();
     this.checkInitialNotificationIntent();
 
@@ -289,6 +295,43 @@ class PushNotificationController {
     setTimeout(() => {
       void this.handleAuthStateChanged();
     }, 600);
+  }
+
+  triggerNotificationChimeSafe() {
+    const now = Date.now();
+    if (now - this.lastChimeAtMs < 2500) return;
+    this.lastChimeAtMs = now;
+    playSoftNotificationChime();
+  }
+
+  attachForegroundInboxSync() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !this.isLoggedIn()) return;
+      if (
+        typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+        window.appVersionManager.isStudentExamInProgress()
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - this.lastInboxPollAtMs >= 15_000) {
+        void this.refreshInbox();
+      }
+    });
+
+    if (!this.foregroundPollTimer) {
+      this.foregroundPollTimer = setInterval(() => {
+        if (document.visibilityState !== 'visible' || !this.isLoggedIn()) return;
+        if (
+          typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+          window.appVersionManager.isStudentExamInProgress()
+        ) {
+          return;
+        }
+        void this.refreshInbox();
+      }, 60_000);
+    }
   }
 
   attachNativeAndroidListeners() {
@@ -512,7 +555,7 @@ class PushNotificationController {
       }
 
       if (msg.type === 'PUSH_RECEIVED_CHIME') {
-        playSoftNotificationChime();
+        this.triggerNotificationChimeSafe();
         return;
       }
 
@@ -554,6 +597,8 @@ class PushNotificationController {
     if (!this.isLoggedIn()) {
       this.notifications = [];
       this.unreadCount = 0;
+      this.hasLoadedInboxOnce = false;
+      this.knownUnreadIds.clear();
       this.selectedNotificationIds.clear();
       this.pendingDeleteConfirm = false;
       this.overview = null;
@@ -632,11 +677,24 @@ class PushNotificationController {
     if (!this.isLoggedIn()) {
       this.notifications = [];
       this.unreadCount = 0;
+      this.hasLoadedInboxOnce = false;
+      this.knownUnreadIds.clear();
       this.updateHeaderIndicators();
       return;
     }
+    this.lastInboxPollAtMs = Date.now();
     const res = await fetchNotificationsInbox();
     if (res.ok) {
+      const incomingUnread = (res.items || []).filter((n) => !n?.isRead && n?.id);
+      if (this.hasLoadedInboxOnce && !this.isNativeAndroid) {
+        const hasBrandNewUnread = incomingUnread.some((n) => !this.knownUnreadIds.has(String(n.id)));
+        if (hasBrandNewUnread && document.visibilityState === 'visible') {
+          this.triggerNotificationChimeSafe();
+        }
+      }
+      this.hasLoadedInboxOnce = true;
+      this.knownUnreadIds = new Set(incomingUnread.map((n) => String(n.id)));
+
       this.notifications = res.items;
       this.unreadCount = res.unreadCount;
       this.pruneSelectedNotificationIds();
