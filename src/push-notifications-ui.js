@@ -70,6 +70,105 @@ function formatTargetBadge(targetType, targetValue) {
   }
 }
 
+const NOTIFICATION_GLYPHS = {
+  alert: {
+    label: 'Cảnh báo / Quan trọng',
+    cls: 'bg-rose-50 text-rose-600 border-rose-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+  },
+  test: {
+    label: 'Kiểm thử thiết bị',
+    cls: 'bg-indigo-50 text-indigo-600 border-indigo-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>'
+  },
+  calendar: {
+    label: 'Lịch & Sự kiện',
+    cls: 'bg-indigo-50 text-indigo-600 border-indigo-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
+  },
+  exam: {
+    label: 'Đề thi & Kiểm tra',
+    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l2 2 4-4"/></svg>'
+  },
+  result: {
+    label: 'Điểm số & Kết quả',
+    cls: 'bg-amber-50 text-amber-700 border-amber-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/></svg>'
+  },
+  study: {
+    label: 'Tài liệu & Ôn tập',
+    cls: 'bg-sky-50 text-sky-700 border-sky-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>'
+  },
+  update: {
+    label: 'Cập nhật hệ thống',
+    cls: 'bg-violet-50 text-violet-700 border-violet-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>'
+  },
+  speaker: {
+    label: 'Thông báo chung',
+    cls: 'bg-teal-50 text-teal-700 border-teal-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>'
+  },
+  bell: {
+    label: 'Nhắc nhở & Thông báo',
+    cls: 'bg-slate-100 text-slate-700 border-slate-200',
+    svg: '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>'
+  }
+};
+
+function matchNotificationCategory(text) {
+  const normalized = String(text || '').toLowerCase();
+  if (!normalized) return null;
+
+  if (/(thử nghiệm|gửi thử|kiểm tra thông báo|\btest\b)/i.test(normalized)) {
+    return 'test';
+  }
+  if (/(khẩn|cảnh báo|nghiêm trọng|bảo trì|sự cố|lỗi hệ thống|hết hạn|quá hạn|hạn chót|deadline|tạm ngưng|tạm dừng|vi phạm|quan trọng)/i.test(normalized)) {
+    return 'alert';
+  }
+  if (/(lịch thi|lịch học|lịch họp|lịch kiểm tra|thời khóa biểu|\btkb\b|ca thi|giờ thi|ngày thi|khai giảng|bế giảng|nghỉ lễ|nghỉ học|nhắc lịch|sự kiện|cuộc họp|\bhọp\b)/i.test(normalized)) {
+    return 'calendar';
+  }
+  if (/(điểm thi|điểm số|bảng điểm|kết quả|chấm bài|chấm điểm|xếp hạng|khen thưởng|chúc mừng|thành tích|vinh danh|giải thưởng|công bố điểm)/i.test(normalized)) {
+    return 'result';
+  }
+  if (/(đề thi|bài thi|phòng thi|kỳ thi|thi thử|giữa kỳ|cuối kỳ|kiểm tra|mở đề|làm bài|trắc nghiệm|tự luận|nộp bài|mã đề)/i.test(normalized)) {
+    return 'exam';
+  }
+  if (/(tài liệu|đề cương|ôn tập|bài giảng|bài tập|học liệu|giáo trình|tham khảo|\bslide\b|\bpdf\b)/i.test(normalized)) {
+    return 'study';
+  }
+  if (/(cập nhật|phiên bản|nâng cấp|tính năng mới|ra mắt)/i.test(normalized)) {
+    return 'update';
+  }
+  if (/(nhắc nhở|nhắn nhủ|nhắc\b|chú ý)/i.test(normalized)) {
+    return 'bell';
+  }
+  if (/(thông báo|phát thanh|công văn|kế hoạch|triển khai|quy định|nội quy|toàn trường|toàn hệ thống)/i.test(normalized)) {
+    return 'speaker';
+  }
+  return null;
+}
+
+function renderNotificationTitleIcon(item) {
+  let category = null;
+  if (item?.targetType === 'self') {
+    category = 'test';
+  } else {
+    category =
+      matchNotificationCategory(item?.title) ||
+      matchNotificationCategory(item?.body) ||
+      (item?.targetType === 'all' || item?.targetType === 'donvi' ? 'speaker' : 'bell');
+  }
+  const glyph = NOTIFICATION_GLYPHS[category] || NOTIFICATION_GLYPHS.bell;
+  const unreadDot = !item?.isRead
+    ? '<span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-600 ring-1 ring-white"></span>'
+    : '';
+  return `<span class="relative inline-flex items-center justify-center w-5 h-5 rounded-md border ${glyph.cls} shrink-0 mt-[0.5px]" title="${escapeHtml(glyph.label)}" aria-hidden="true">${glyph.svg}${unreadDot}</span>`;
+}
+
 function playSoftNotificationChime() {
   try {
     // Không phát âm thanh làm phiền khi học sinh đang trong phòng thi
@@ -784,49 +883,49 @@ class PushNotificationController {
     }
 
     return `
-      <div class="space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-bold text-slate-600">
-            Hiển thị ${this.notifications.length} thông báo gần nhất ${this.unreadCount > 0 ? `(${this.unreadCount} chưa đọc)` : ''}
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between gap-2 px-0.5">
+          <span class="text-[11px] font-bold text-slate-600">
+            ${this.notifications.length} thông báo gần nhất ${this.unreadCount > 0 ? `(${this.unreadCount} chưa đọc)` : ''}
           </span>
           ${this.unreadCount > 0 ? `
-            <button type="button" onclick="window.pushNotificationController.handleMarkAllRead()" class="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer">
+            <button type="button" onclick="window.pushNotificationController.handleMarkAllRead()" class="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer">
               ✓ Đánh dấu tất cả đã đọc
             </button>
           ` : ''}
         </div>
-        <div class="space-y-2.5">
+        <div class="space-y-1.5">
           ${this.notifications.map((item) => {
             const isHighlighted = this.highlightNotifId && item.id === this.highlightNotifId;
             const unreadClass = !item.isRead
-              ? 'bg-emerald-50/80 border-emerald-300 shadow-sm'
+              ? 'bg-emerald-50/85 border-emerald-300 shadow-xs'
               : 'bg-white border-slate-200';
             const highlightClass = isHighlighted ? 'ring-2 ring-amber-400' : '';
             return `
-              <div class="p-3.5 rounded-2xl border ${unreadClass} ${highlightClass} transition">
+              <div class="px-2.5 py-2 sm:px-3 sm:py-2 rounded-xl border ${unreadClass} ${highlightClass} transition">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-1.5 mb-1">
-                      ${!item.isRead ? '<span class="w-2 h-2 rounded-full bg-emerald-600 shrink-0"></span>' : ''}
-                      <h4 class="text-sm font-black text-slate-900 break-words">${escapeHtml(item.title)}</h4>
+                    <div class="flex items-start gap-1.5">
+                      ${renderNotificationTitleIcon(item)}
+                      <h4 class="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-tight break-words min-w-0 flex-1">${escapeHtml(item.title)}</h4>
                     </div>
-                    <p class="text-xs sm:text-sm text-slate-700 whitespace-pre-line break-words leading-relaxed">${escapeHtml(item.body)}</p>
+                    <p class="mt-0.5 text-xs sm:text-[13px] text-slate-700 whitespace-pre-line break-words leading-snug">${escapeHtml(item.body)}</p>
                   </div>
                   ${!item.isRead ? `
-                    <button type="button" onclick="window.pushNotificationController.handleMarkRead('${escapeHtml(item.id)}')" class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">
+                    <button type="button" onclick="window.pushNotificationController.handleMarkRead('${escapeHtml(item.id)}')" class="shrink-0 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold cursor-pointer">
                       Đã đọc
                     </button>
                   ` : ''}
                 </div>
-                <div class="mt-2 pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                  <div class="flex flex-wrap items-center gap-2">
+                <div class="mt-1.5 pt-1 border-t border-slate-200/60 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500 leading-tight">
+                  <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     <span class="font-semibold text-slate-700">👤 ${escapeHtml(item.senderName)}</span>
-                    <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">${escapeHtml(formatTargetBadge(item.targetType, item.targetValue))}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">${escapeHtml(formatTargetBadge(item.targetType, item.targetValue))}</span>
                     ${this.canComposePush() && (item.sentCount > 0 || item.failedCount > 0) ? `
-                      <span class="text-emerald-700 font-semibold">Đã gửi: ${item.sentCount}${item.failedCount > 0 ? ` • Lỗi: ${item.failedCount}` : ''}</span>
+                      <span class="text-emerald-700 font-semibold">Gửi: ${item.sentCount}${item.failedCount > 0 ? ` • Lỗi: ${item.failedCount}` : ''}</span>
                     ` : ''}
                   </div>
-                  <span>🕒 ${escapeHtml(formatNotifTime(item.createdAt))}</span>
+                  <span class="shrink-0">🕒 ${escapeHtml(formatNotifTime(item.createdAt))}</span>
                 </div>
               </div>
             `;
@@ -962,17 +1061,17 @@ class PushNotificationController {
     const canCompose = this.canComposePush();
 
     root.innerHTML = `
-      <div class="fixed inset-0 z-[9999998] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 md:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm thông báo đẩy">
-        <div class="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 my-auto">
+      <div class="fixed inset-0 z-[9999998] flex items-stretch sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm thông báo đẩy">
+        <div class="bg-white rounded-none sm:rounded-3xl shadow-2xl w-full h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92vh] sm:max-w-2xl flex flex-col overflow-hidden border-0 sm:border border-slate-200 sm:my-auto">
           <!-- Header -->
-          <div class="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 p-4 sm:p-5 text-white flex items-center justify-between gap-3 shrink-0">
-            <div class="flex items-center gap-3 min-w-0">
-              <div class="w-11 h-11 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl shrink-0">🔔</div>
+          <div class="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 px-3 py-2.5 sm:px-4 sm:py-3.5 text-white flex items-center justify-between gap-2.5 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center text-lg shrink-0">🔔</div>
               <div class="min-w-0">
                 <h3 class="text-base sm:text-lg font-black tracking-tight truncate">Trung tâm thông báo đẩy</h3>
               </div>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
               ${this.renderDeviceStatusToggleIcon()}
               <button type="button" onclick="closeNotificationCenterModal()" class="w-9 h-9 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition cursor-pointer shrink-0" title="Đóng">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -981,18 +1080,18 @@ class PushNotificationController {
           </div>
 
           ${canCompose ? `
-            <div class="px-4 pt-3 pb-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
-              <button type="button" onclick="window.pushNotificationController.switchTab('inbox')" class="flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'inbox' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+            <div class="px-2.5 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="window.pushNotificationController.switchTab('inbox')" class="flex-1 py-1.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'inbox' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
                 📥 Hộp thư thông báo ${this.unreadCount > 0 ? `(${this.unreadCount})` : ''}
               </button>
-              <button type="button" onclick="window.pushNotificationController.switchTab('compose')" class="flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'compose' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+              <button type="button" onclick="window.pushNotificationController.switchTab('compose')" class="flex-1 py-1.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'compose' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
                 📢 Gửi thông báo đẩy
               </button>
             </div>
           ` : ''}
 
           <!-- Scrollable Content -->
-          <div class="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 custom-scrollbar">
+          <div class="px-2.5 py-2 sm:px-4 sm:py-3 overflow-y-auto flex-1 space-y-2.5 custom-scrollbar">
             ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : ''}
             <div>
               ${this.activeTab === 'compose' && canCompose ? this.renderComposeTab() : this.renderInboxTab()}
@@ -1000,11 +1099,11 @@ class PushNotificationController {
           </div>
 
           <!-- Footer -->
-          <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+          <div class="px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
             <button type="button" onclick="window.pushNotificationController.openModal({ tab: window.pushNotificationController.activeTab })" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer">
               🔄 Làm mới
             </button>
-            <button type="button" onclick="closeNotificationCenterModal()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition cursor-pointer">
+            <button type="button" onclick="closeNotificationCenterModal()" class="px-4 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition cursor-pointer">
               Đóng
             </button>
           </div>
