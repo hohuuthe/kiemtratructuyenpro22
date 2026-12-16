@@ -36,6 +36,7 @@ test('Mobile exam cards show all twelve desktop facts without horizontal scrolli
  assert.match(html,/<details class="exam-mobile-details">/);
  assert.match(html,/data-exam-action="load"/);
  assert.match(html,/data-exam-action="export"/);
+ assert.match(html,/data-exam-action="push-config"/);
  assert.match(html,/data-exam-action="delete-results"/);
  assert.match(html,/data-exam-action="delete-exam"/);
  assert.doesNotMatch(html,/SECRET_KEY_DO_NOT_SHOW|EXAM_SECRET_DO_NOT_SHOW/);
@@ -70,6 +71,7 @@ test('Mobile actions are hidden for unauthorized viewers; empty counts and missi
  assert.match(html,/Chưa có phân bổ NB\/TH\/VD/);
  assert.match(html,/Không giới hạn \(đề công khai\)/);
  assert.doesNotMatch(html,/data-exam-action="delete-/);
+ assert.doesNotMatch(html,/data-exam-action="push-config"/);
 });
 test('Mobile HTML safely escapes untrusted title, ID, creator, lesson, class, and AI instruction',()=>{
  const html=render({...sample,id:'x" onclick="alert(1)',name:'<img src=x onerror=alert(1)>',
@@ -94,5 +96,5 @@ test('Desktop table preserved; mobile uses one shared filtered and paginated dat
  assert.match(renderer,/mobileCards\.join\(''\)/);
  assert.match(renderer,/renderExamConfigsPaginationControls\(list\.length/);
  assert.match(renderer,/data-exam-sort/);
- for(const action of ['load','export','delete-results','delete-exam']) assert.ok(main.includes("case '"+action+"':"),action);
+ for(const action of ['load','export','push-config','delete-results','delete-exam']) assert.ok(main.includes("case '"+action+"':"),action);
 });

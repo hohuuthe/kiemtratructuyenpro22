@@ -645,6 +645,7 @@ async function startServer() {
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS max_attempts INTEGER DEFAULT 0", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS is_shared_results INTEGER DEFAULT 0", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS tieu_de_bai_thi TEXT", []); } catch (e) {}
+      try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT", []); } catch (e) {}
 
       try { await executeSqlQuery("ALTER TABLE users ADD COLUMN IF NOT EXISTS lop TEXT", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS user_id TEXT", []); } catch (e) {}
@@ -2774,7 +2775,7 @@ async function startServer() {
         : isTeacher
           ? ", CASE WHEN ec.creator_id IN (?, ?) THEN (SELECT COUNT(*) FROM results r WHERE r.exam_id = ec.id) ELSE NULL END AS attempt_count"
           : "";
-      let query = "SELECT ec.id, ec.name, ec.creator_id, ec.chedodethi, ec.mabaomatdethi, ec.target_lop, ec.lop, ec.target_donvi, ec.donvi, ec.time_limit, ec.count_41, ec.count_tf4, ec.count_sq, ec.count_tl, ec.points_41, ec.points_tf4, ec.points_sq, ec.points_tl, ec.selected_lessons, ec.counts_detail, ec.access_control, ec.tf4_scoring_mode, ec.tf4_points, ec.is_shared_results, ec.max_cheat_warnings, ec.tg_bd, ec.tg_kt, ec.ai_prompt, ec.immediate_feedback, ec.show_score, ec.show_details, ec.sq_case_sensitive, ec.sq_punctuation_sensitive, ec.auto_grade_essay, ec.tieu_de_bai_thi, ec.created_at, ec.updated_at, creator_profile.donvi AS teacher_donvi, "+EXAM_CREATOR_NAME_SQL+" AS creator_name" + attemptCountProjection + " FROM exam_configs ec " + EXAM_CREATOR_JOIN_SQL;
+      let query = "SELECT ec.id, ec.name, ec.creator_id, ec.chedodethi, ec.mabaomatdethi, ec.target_lop, ec.lop, ec.target_donvi, ec.donvi, ec.time_limit, ec.count_41, ec.count_tf4, ec.count_sq, ec.count_tl, ec.points_41, ec.points_tf4, ec.points_sq, ec.points_tl, ec.selected_lessons, ec.counts_detail, ec.access_control, ec.tf4_scoring_mode, ec.tf4_points, ec.is_shared_results, ec.max_cheat_warnings, ec.tg_bd, ec.tg_kt, ec.ai_prompt, ec.immediate_feedback, ec.show_score, ec.show_details, ec.sq_case_sensitive, ec.sq_punctuation_sensitive, ec.auto_grade_essay, ec.tieu_de_bai_thi, ec.push_notification_config, ec.created_at, ec.updated_at, creator_profile.donvi AS teacher_donvi, "+EXAM_CREATOR_NAME_SQL+" AS creator_name" + attemptCountProjection + " FROM exam_configs ec " + EXAM_CREATOR_JOIN_SQL;
       const params: any[] = isTeacher ? [user.id, user.user_id || user.id] : [];
       if (isTeacher) {
         // A teacher's creator identity is server-verified; forRanking,

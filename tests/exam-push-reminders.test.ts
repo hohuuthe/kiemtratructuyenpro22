@@ -12,7 +12,7 @@ import {
 import { normalizeExamConfigInput, ExamConfigInputError } from '../src/exam-config-contract.ts';
 import { createEmptyExamDraft, mapStoredExamToDraft } from '../src/exam-editor-safety.js';
 import { redactExamForPublic } from '../functions/api/exam/security.ts';
-import { dispatchExamPushNotification, onRequestPost } from '../functions/api/exam-push-reminders.ts';
+import { dispatchExamPushNotification, onRequestGet, onRequestPost } from '../functions/api/exam-push-reminders.ts';
 import { signAuthSession } from '../functions/api/exam/utils.ts';
 
 function createMockPushDb(seed: {
@@ -152,6 +152,15 @@ function createMockPushDb(seed: {
               target_type, target_value, sent_count: 0, failed_count: 0, expired_count: 0, created_at
             });
             return { meta: { changes: 1 } };
+          }
+          if (normalized.startsWith('UPDATE exam_configs SET push_notification_config')) {
+            const [push_notification_config, updated_at, id] = boundParams;
+            const rec = exams.find((e) => String(e.id) === String(id));
+            if (rec) {
+              rec.push_notification_config = push_notification_config;
+              rec.updated_at = updated_at;
+            }
+            return { meta: { changes: rec ? 1 : 0 }, changes: rec ? 1 : 0 };
           }
           if (normalized.startsWith('UPDATE push_notifications')) {
             const [sent, failed, expired, id] = boundParams;
@@ -669,4 +678,141 @@ test('POST /api/exam-push-reminders supports test_self mode and fails fast with 
   assert.equal(db._tables.notifications[0].target_type, 'self');
   assert.equal(db._tables.notifications[0].target_value, 'teacher-a');
 });
+
+test('GET and POST update_config on /api/exam-push-reminders enforce RBAC, validate strictly, and persist only push_notification_config', async () => {
+  const jwtSecret = 'test-secret-key-for-exam-push-update-cfg';
+  const teacherA = {
+    id: 'teacher-a',
+    user_id: 'teacher-a',
+    role: 'teacher',
+    target_audience: 'Giáo viên',
+    full_name: 'Thầy A',
+    username: 'thaya',
+    donvi: 'THPT A',
+    password: 'hashed-password-a',
+    is_active: 1,
+    profile_active: 1,
+    expiry_date: '',
+    profile_expiry_date: ''
+  };
+  const teacherB = {
+    id: 'teacher-b',
+    user_id: 'teacher-b',
+    role: 'teacher',
+    target_audience: 'Giáo viên',
+    full_name: 'Cô B',
+    username: 'cob',
+    donvi: 'THPT A',
+    password: 'hashed-password-b',
+    is_active: 1,
+    profile_active: 1,
+    expiry_date: '',
+    profile_expiry_date: ''
+  };
+  const db = createMockPushDb({
+    users: [teacherA, teacherB],
+    exams: [
+      {
+        id: 'exam-cfg-1',
+        name: 'Đề Kiểm tra Học kỳ',
+        creator_id: 'teacher-a',
+        chedodethi: 'Đề cho đơn vị',
+        target_donvi: 'THPT A',
+        target_lop: '12A1',
+        time_limit: 45,
+        count_41: 20,
+        push_notification_config: JSON.stringify({ enabled: false, dailyTimes: ['06:30'] }),
+        updated_at: '2026-05-10T00:00:00.000Z#init'
+      }
+    ],
+    results: [
+      { exam_id: 'exam-cfg-1', user_id: 's1', grading_status: 'FINAL' }
+    ]
+  });
+
+  const tokenA = await signAuthSession(
+    teacherA,
+    { id: 'teacher-a', user_id: 'teacher-a', role: 'teacher', full_name: 'Thầy A', username: 'thaya' },
+    jwtSecret,
+    db.connectionUrl
+  );
+  const tokenB = await signAuthSession(
+    teacherB,
+    { id: 'teacher-b', user_id: 'teacher-b', role: 'teacher', full_name: 'Cô B', username: 'cob' },
+    jwtSecret,
+    db.connectionUrl
+  );
+
+  // 1. Another teacher cannot read or update push config for teacher-a's exam
+  const forbiddenGet = await onRequestGet({
+    request: new Request('https://testpro.id.vn/api/exam-push-reminders?examId=exam-cfg-1', {
+      headers: { Authorization: 'Bearer ' + tokenB }
+    }),
+    env: { DB: db, JWT_SECRET: jwtSecret }
+  } as any);
+  assert.equal(forbiddenGet.status, 403);
+
+  const forbiddenUpdate = await onRequestPost({
+    request: new Request('https://testpro.id.vn/api/exam-push-reminders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tokenB },
+      body: JSON.stringify({ mode: 'update_config', examId: 'exam-cfg-1', pushNotificationConfig: { enabled: true } })
+    }),
+    env: { DB: db, JWT_SECRET: jwtSecret }
+  } as any);
+  assert.equal(forbiddenUpdate.status, 403);
+
+  // 2. Invalid dailyTimes is rejected with 400
+  const invalidUpdate = await onRequestPost({
+    request: new Request('https://testpro.id.vn/api/exam-push-reminders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tokenA },
+      body: JSON.stringify({
+        mode: 'update_config',
+        examId: 'exam-cfg-1',
+        pushNotificationConfig: { enabled: true, dailyTimes: ['99:99'] }
+      })
+    }),
+    env: { DB: db, JWT_SECRET: jwtSecret }
+  } as any);
+  assert.equal(invalidUpdate.status, 400);
+
+  // 3. Valid update persists push_notification_config without mutating exam counts/metadata
+  const validUpdate = await onRequestPost({
+    request: new Request('https://testpro.id.vn/api/exam-push-reminders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tokenA },
+      body: JSON.stringify({
+        mode: 'update_config',
+        examId: 'exam-cfg-1',
+        pushNotificationConfig: {
+          enabled: true,
+          dailyTimes: ['06:30', '19:00'],
+          customTitle: 'Nhắc nhẹ: {ten_de}'
+        }
+      })
+    }),
+    env: { DB: db, JWT_SECRET: jwtSecret }
+  } as any);
+  assert.equal(validUpdate.status, 200);
+  const updateJson: any = await validUpdate.json();
+  assert.equal(updateJson.data.pushNotificationConfig.enabled, true);
+  assert.deepEqual(updateJson.data.pushNotificationConfig.dailyTimes, ['06:30', '19:00']);
+  assert.equal(db._tables.exams[0].count_41, 20);
+
+  // 4. Owner GET returns latest pushNotificationConfig and completedStudentsCount
+  const ownerGet = await onRequestGet({
+    request: new Request('https://testpro.id.vn/api/exam-push-reminders?examId=exam-cfg-1', {
+      headers: { Authorization: 'Bearer ' + tokenA }
+    }),
+    env: { DB: db, JWT_SECRET: jwtSecret }
+  } as any);
+  assert.equal(ownerGet.status, 200);
+  const getJson: any = await ownerGet.json();
+  assert.equal(getJson.data.examName, 'Đề Kiểm tra Học kỳ');
+  assert.equal(getJson.data.completedStudentsCount, 1);
+  assert.equal(getJson.data.pushNotificationConfig.enabled, true);
+  assert.equal(getJson.data.pushNotificationConfig.customTitle, 'Nhắc nhẹ: {ten_de}');
+});
+
 

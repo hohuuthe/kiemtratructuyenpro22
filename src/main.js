@@ -6562,6 +6562,9 @@ if (contentType && contentType.includes("application/json")) {
                 case 'export':
                     window.openExportDocxModal(id);
                     break;
+                case 'push-config':
+                    if (own) window.openExamPushConfigModal(id);
+                    break;
                 case 'delete-results':
                     if (isAdminLoggedIn || own) window.deleteExamResultsByExamId(encodeURIComponent(id));
                     break;
@@ -6701,7 +6704,7 @@ if (contentType && contentType.includes("application/json")) {
                             .some(owner => String(item.creator_id || item.creatorId) === String(owner)))));
                     return renderExamConfigMobileCard({
                         exam:item, ordinal:startIdx + idx + 1, creator, creation, attemptCount,
-                        canDeleteExam:isCreator, canDeleteResults:isAdminLoggedIn || isCreator
+                        canDeleteExam:isCreator, canDeleteResults:isAdminLoggedIn || isCreator, canManagePush:isCreator
                     });
                 });
                 mobileContainer.innerHTML = mobileCards.join('');
@@ -6770,6 +6773,13 @@ if (contentType && contentType.includes("application/json")) {
                 const escapedName = escapeHTML(item.name || 'Không tên');
                 const creator = examCreatorDisplayName(item,accountsMap,currentUser);
                 const isCreator = currentUser && (isAdminLoggedIn || (isTeacherLoggedIn && [currentUser.id, currentUser.user_id].filter(Boolean).some(ownerId => String(item.creator_id || item.creatorId) === String(ownerId))));
+                const pushCfgRow = normalizeExamPushConfig(item.push_notification_config ?? item.pushNotificationConfig, { strict: false });
+                const pushBtnCls = pushCfgRow.enabled
+                    ? 'bg-sky-100 text-sky-800 border border-sky-300 hover:bg-sky-200'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200 hover:bg-sky-50 hover:text-sky-700';
+                const pushBtnTitle = pushCfgRow.enabled
+                    ? 'Thông báo đẩy đang BẬT — Nhấn để xem lịch sử, chỉnh sửa hoặc gửi thủ công'
+                    : 'Cấu hình thông báo đẩy, xem lịch sử gửi & gửi thủ công cho đề thi này';
                 // created_at is the immutable creation instant, NOT updated_at or the exam code.
                 const creation = formatExamCreatedAtVN(item.created_at ?? item.createdAt);
                 const creationHtml = creation
@@ -6814,6 +6824,10 @@ if (contentType && contentType.includes("application/json")) {
                                 <button onclick="openExportDocxModal('${item.id}')" class="px-2.5 py-1 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded text-xs font-medium hover:from-blue-700 hover:to-indigo-700 transition flex items-center gap-1 shadow-2xs" title="Xuất đề thi ra file Word (.docx)">
                                     <span>📄</span> Xuất
                                 </button>
+                                ${isCreator ? `
+                                <button type="button" onclick="openExamPushConfigModal('${String(item.id || '').replace(/'/g, "\\'")}')" class="px-2 py-1 ${pushBtnCls} rounded text-xs font-medium transition inline-flex items-center gap-1" title="${pushBtnTitle}" aria-label="Thông báo đề thi ${escapedName}">
+                                    <span>🔔</span>${pushCfgRow.enabled ? '<span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true"></span>' : ''}
+                                </button>` : ''}
                                 ${(isAdminLoggedIn || isCreator) ? `
                                 <button type="button" onclick="deleteExamResultsByExamId('${encodeURIComponent(String(item.id || ''))}')" class="exam-config-delete-results-btn rounded bg-rose-600 text-white hover:bg-rose-700 font-bold" title="Xóa toàn bộ kết quả bài làm đã lưu cho đề thi này, không xóa đề thi">🗑️ Xóa KQ</button>` : ''}
                                 ${isCreator ? `
@@ -18255,6 +18269,812 @@ D. Phát biểu SAI</pre>
             } catch (err) {
                 container.textContent = '❌ Không thể tải lịch sử gửi thông báo.';
             }
+        };
+
+        // ==================== MODAL CẤU HÌNH & LỊCH SỬ THÔNG BÁO ĐỀ THI (TỪ BẢNG QL ĐỀ THI) ====================
+        let examPushModalState = null;
+
+        function formatExamPushLogTimeVN(isoStr) {
+            if (!isoStr) return '—';
+            const d = new Date(isoStr);
+            if (Number.isNaN(d.getTime())) return String(isoStr);
+            try {
+                return d.toLocaleString('vi-VN', {
+                    timeZone: 'Asia/Ho_Chi_Minh',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric'
+                });
+            } catch {
+                return d.toISOString().slice(0, 16).replace('T', ' ');
+            }
+        }
+
+        function renderExamPushModalTimeSlots() {
+            const container = document.getElementById('exam-push-modal-time-slots');
+            if (!container || !examPushModalState) return;
+            container.textContent = '';
+
+            const selectedSet = new Set(examPushModalState.config.dailyTimes || []);
+            const allSlots = [...new Set([...EXAM_PUSH_PRESET_TIMES, ...selectedSet])].sort();
+
+            allSlots.forEach((slot) => {
+                const isSelected = selectedSet.has(slot);
+                const isCustom = !EXAM_PUSH_PRESET_TIMES.includes(slot);
+
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = isSelected
+                    ? 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-600 text-white border border-sky-700 shadow-sm hover:bg-sky-700 transition cursor-pointer'
+                    : 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-300 hover:bg-sky-50 hover:border-sky-300 transition cursor-pointer';
+                chip.onclick = () => {
+                    const current = examPushModalState.config.dailyTimes || [];
+                    if (current.includes(slot)) {
+                        examPushModalState.config.dailyTimes = current.filter((t) => t !== slot);
+                    } else {
+                        if (current.length >= 16) {
+                            showToast('⚠️ Chỉ được chọn tối đa 16 khung giờ mỗi ngày.', 'warning');
+                            return;
+                        }
+                        examPushModalState.config.dailyTimes = [...current, slot].sort();
+                    }
+                    examPushModalState.dirty = true;
+                    renderExamPushModalTimeSlots();
+                };
+
+                const iconSpan = document.createElement('span');
+                iconSpan.textContent = isSelected ? '✓' : '+';
+                chip.appendChild(iconSpan);
+
+                const labelSpan = document.createElement('span');
+                labelSpan.textContent = formatPresetTimeChipLabel(slot);
+                chip.appendChild(labelSpan);
+
+                if (isCustom) {
+                    const customBadge = document.createElement('span');
+                    customBadge.textContent = '×';
+                    customBadge.className = 'ml-0.5 text-[11px] opacity-85';
+                    chip.appendChild(customBadge);
+                }
+                container.appendChild(chip);
+            });
+
+            const summaryEl = document.getElementById('exam-push-modal-slots-summary');
+            if (summaryEl) {
+                summaryEl.textContent = `Đã chọn ${selectedSet.size} khung giờ/ngày`;
+            }
+        }
+
+        function renderExamPushModalDays() {
+            const container = document.getElementById('exam-push-modal-days-of-week');
+            if (!container || !examPushModalState) return;
+            container.textContent = '';
+
+            const selectedSet = new Set(examPushModalState.config.daysOfWeek || EXAM_PUSH_ALL_DAYS);
+            EXAM_PUSH_ALL_DAYS.forEach((dayNum) => {
+                const isSelected = selectedSet.has(dayNum);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = EXAM_PUSH_DAY_LABELS[dayNum] || String(dayNum);
+                btn.className = isSelected
+                    ? 'px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-600 text-white border border-sky-700 shadow-sm hover:bg-sky-700 transition cursor-pointer'
+                    : 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-300 hover:bg-sky-50 transition cursor-pointer';
+                btn.onclick = () => {
+                    const current = examPushModalState.config.daysOfWeek || [];
+                    const next = current.includes(dayNum)
+                        ? current.filter((d) => d !== dayNum)
+                        : [...current, dayNum];
+                    examPushModalState.config.daysOfWeek = EXAM_PUSH_ALL_DAYS.filter((d) => next.includes(d));
+                    examPushModalState.dirty = true;
+                    renderExamPushModalDays();
+                };
+                container.appendChild(btn);
+            });
+        }
+
+        function readExamPushModalConfigFromUI() {
+            if (!examPushModalState) return createDefaultExamPushConfig();
+            const elEnabled = document.getElementById('exam-push-modal-enabled');
+            if (!elEnabled) return examPushModalState.config;
+
+            const cfg = normalizeExamPushConfig({
+                enabled: !!elEnabled.checked,
+                sendOnCreate: !!document.getElementById('exam-push-modal-send-on-create')?.checked,
+                onlyUncompleted: !!document.getElementById('exam-push-modal-only-uncompleted')?.checked,
+                repeatDailyUntilCompleted: !!document.getElementById('exam-push-modal-repeat-daily')?.checked,
+                stopAfterExamEnd: !!document.getElementById('exam-push-modal-stop-after-end')?.checked,
+                dailyTimes: examPushModalState.config.dailyTimes,
+                daysOfWeek: examPushModalState.config.daysOfWeek,
+                urgency: document.getElementById('exam-push-modal-urgency')?.value || 'high',
+                maxReminderDays: Number(document.getElementById('exam-push-modal-max-days')?.value || 0),
+                endDate: document.getElementById('exam-push-modal-end-date')?.value || '',
+                customTitle: document.getElementById('exam-push-modal-custom-title')?.value || '',
+                customBody: document.getElementById('exam-push-modal-custom-body')?.value || ''
+            });
+            examPushModalState.config = cfg;
+            return cfg;
+        }
+
+        function updateExamPushModalStatusPill(enabled) {
+            const pill = document.getElementById('exam-push-modal-status-pill');
+            if (!pill) return;
+            if (enabled) {
+                pill.className = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+                pill.textContent = '● Đang bật';
+            } else {
+                pill.className = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-300';
+                pill.textContent = '○ Đang tắt';
+            }
+        }
+
+        function updateExamPushModalPreview() {
+            if (!examPushModalState) return;
+            const cfg = readExamPushModalConfigFromUI();
+            updateExamPushModalStatusPill(cfg.enabled);
+            const titleEl = document.getElementById('exam-push-modal-preview-title');
+            const bodyEl = document.getElementById('exam-push-modal-preview-body');
+            if (!titleEl || !bodyEl) return;
+
+            const rendered = renderExamPushMessage(cfg, examPushModalState.exam, 'reminder');
+            titleEl.textContent = rendered.title;
+            bodyEl.textContent = rendered.body;
+        }
+
+        function syncExamPushModalVisibility() {
+            if (!examPushModalState) return;
+            const cfg = readExamPushModalConfigFromUI();
+            document.getElementById('exam-push-modal-config-body')?.classList.toggle('hidden', !cfg.enabled);
+            const dailySec = document.getElementById('exam-push-modal-daily-section');
+            if (dailySec) {
+                dailySec.classList.toggle('opacity-50', !cfg.repeatDailyUntilCompleted);
+                dailySec.classList.toggle('pointer-events-none', !cfg.repeatDailyUntilCompleted);
+            }
+            updateExamPushModalPreview();
+        }
+
+        function renderExamPushModalLogs(logs = [], completedCount = 0) {
+            const countBadge = document.getElementById('exam-push-modal-history-count');
+            if (countBadge) countBadge.textContent = String(logs.length);
+
+            const completedEl = document.getElementById('exam-push-modal-completed-count');
+            if (completedEl) completedEl.textContent = Number(completedCount || 0).toLocaleString('vi-VN');
+
+            const container = document.getElementById('exam-push-modal-logs-list');
+            if (!container) return;
+            container.textContent = '';
+
+            if (!Array.isArray(logs) || logs.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'text-center py-8 text-sm text-gray-500 italic bg-slate-50 rounded-xl border border-dashed border-slate-300';
+                empty.textContent = 'Chưa có lượt gửi thông báo đẩy nào cho đề thi này.';
+                container.appendChild(empty);
+                return;
+            }
+
+            logs.forEach((log) => {
+                const card = document.createElement('div');
+                card.className = 'flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white rounded-xl border border-slate-200 hover:border-sky-300 transition shadow-2xs';
+
+                const leftWrap = document.createElement('div');
+                leftWrap.className = 'space-y-1';
+
+                const topLine = document.createElement('div');
+                topLine.className = 'flex flex-wrap items-center gap-2';
+
+                const modeBadge = document.createElement('span');
+                if (log.mode === 'on_create') {
+                    modeBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800';
+                    modeBadge.textContent = '⚡ Khi tạo đề';
+                } else if (log.mode === 'manual_now') {
+                    modeBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800';
+                    modeBadge.textContent = '📣 Gửi thủ công';
+                } else {
+                    modeBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800';
+                    modeBadge.textContent = '⏰ Nhắc tự động';
+                }
+                topLine.appendChild(modeBadge);
+
+                const timeSpan = document.createElement('span');
+                timeSpan.className = 'text-xs font-semibold text-slate-700';
+                timeSpan.textContent = formatExamPushLogTimeVN(log.created_at);
+                topLine.appendChild(timeSpan);
+
+                leftWrap.appendChild(topLine);
+
+                const slotLine = document.createElement('div');
+                slotLine.className = 'text-[11px] text-slate-500 font-mono';
+                slotLine.textContent = `Khóa phiên gửi: ${log.slot_key || '—'}`;
+                leftWrap.appendChild(slotLine);
+
+                const rightWrap = document.createElement('div');
+                rightWrap.className = 'flex flex-wrap items-center gap-2 text-xs';
+
+                const sentBadge = document.createElement('span');
+                const sentNum = Number(log.sent_count || 0);
+                const targetNum = Number(log.target_devices || 0);
+                sentBadge.className = sentNum > 0
+                    ? 'px-2.5 py-1 rounded-lg font-bold bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'px-2.5 py-1 rounded-lg font-bold bg-slate-100 text-slate-600 border border-slate-200';
+                sentBadge.textContent = `Đã gửi: ${sentNum}/${targetNum} thiết bị`;
+                rightWrap.appendChild(sentBadge);
+
+                const failedNum = Number(log.failed_count || 0);
+                if (failedNum > 0) {
+                    const failBadge = document.createElement('span');
+                    failBadge.className = 'px-2 py-1 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200';
+                    failBadge.textContent = `Lỗi: ${failedNum}`;
+                    rightWrap.appendChild(failBadge);
+                }
+
+                const skippedNum = Number(log.skipped_completed_count || 0);
+                const skipBadge = document.createElement('span');
+                skipBadge.className = 'px-2 py-1 rounded-lg font-medium bg-amber-50 text-amber-800 border border-amber-200';
+                skipBadge.textContent = `Bỏ qua đã làm: ${skippedNum}`;
+                rightWrap.appendChild(skipBadge);
+
+                card.appendChild(leftWrap);
+                card.appendChild(rightWrap);
+                container.appendChild(card);
+            });
+        }
+
+        function syncSavedExamPushToClientStores(examId, savedConfig, nextUpdatedAt) {
+            if (Array.isArray(window.allExamConfigsList)) {
+                const idx = window.allExamConfigsList.findIndex((item) => String(item.id) === String(examId));
+                if (idx >= 0) {
+                    window.allExamConfigsList[idx] = {
+                        ...window.allExamConfigsList[idx],
+                        push_notification_config: savedConfig,
+                        pushNotificationConfig: savedConfig,
+                        ...(nextUpdatedAt ? { updated_at: nextUpdatedAt } : {})
+                    };
+                }
+            }
+            if (examConfig && String(examConfig.id) === String(examId)) {
+                examConfig.pushNotificationConfig = savedConfig;
+                if (nextUpdatedAt) examConfig.updatedAt = String(nextUpdatedAt);
+                syncExamPushConfigUI(savedConfig);
+            }
+            if (typeof window.renderExamConfigsTable === 'function') {
+                window.renderExamConfigsTable();
+            }
+        }
+
+        window.switchExamPushModalTab = function switchExamPushModalTab(tabName) {
+            const isHistory = tabName === 'history';
+            document.getElementById('exam-push-modal-panel-config')?.classList.toggle('hidden', isHistory);
+            document.getElementById('exam-push-modal-panel-history')?.classList.toggle('hidden', !isHistory);
+
+            const cfgBtn = document.getElementById('exam-push-modal-tab-config');
+            const histBtn = document.getElementById('exam-push-modal-tab-history');
+            if (cfgBtn && histBtn) {
+                cfgBtn.className = !isHistory
+                    ? 'px-3.5 py-2 rounded-lg text-xs font-bold bg-sky-600 text-white shadow-sm transition'
+                    : 'px-3.5 py-2 rounded-lg text-xs font-bold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition';
+                histBtn.className = isHistory
+                    ? 'px-3.5 py-2 rounded-lg text-xs font-bold bg-sky-600 text-white shadow-sm transition inline-flex items-center gap-1.5'
+                    : 'px-3.5 py-2 rounded-lg text-xs font-bold bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition inline-flex items-center gap-1.5';
+            }
+        };
+
+        window.refreshExamPushModalData = async function refreshExamPushModalData(silent = false) {
+            if (!examPushModalState?.examId) return;
+            const token = currentUser?.token || localStorage.getItem(window.tenantStorageKey('auth_token')) || sessionStorage.getItem('auth_token') || '';
+            if (!token) return;
+
+            const container = document.getElementById('exam-push-modal-logs-list');
+            if (!silent && container) {
+                container.textContent = '⏳ Đang tải lịch sử và cấu hình mới nhất...';
+            }
+
+            try {
+                const res = await fetch(`/api/exam-push-reminders?examId=${encodeURIComponent(examPushModalState.examId)}`, {
+                    headers: { 'Authorization': 'Bearer ' + token }
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || json.error) {
+                    if (container) container.textContent = '❌ ' + (json.error || 'Không tải được dữ liệu thông báo đề thi.');
+                    return;
+                }
+                const d = json.data || {};
+                if (d.pushNotificationConfig && !examPushModalState.dirty) {
+                    examPushModalState.config = normalizeExamPushConfig(d.pushNotificationConfig, { strict: false });
+                    if (d.examName) examPushModalState.exam.name = d.examName;
+                    if (d.chedodethi) examPushModalState.exam.chedodethi = d.chedodethi;
+                    if (d.targetLop !== undefined) examPushModalState.exam.target_lop = d.targetLop;
+                    if (d.targetDonvi !== undefined) examPushModalState.exam.target_donvi = d.targetDonvi;
+                    if (d.timeLimit) examPushModalState.exam.time_limit = d.timeLimit;
+                    if (d.tgKt !== undefined) examPushModalState.exam.tg_kt = d.tgKt;
+
+                    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+                    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v == null ? '' : String(v); };
+                    const cfg = examPushModalState.config;
+                    setChk('exam-push-modal-enabled', cfg.enabled);
+                    setChk('exam-push-modal-send-on-create', cfg.sendOnCreate);
+                    setChk('exam-push-modal-only-uncompleted', cfg.onlyUncompleted);
+                    setChk('exam-push-modal-repeat-daily', cfg.repeatDailyUntilCompleted);
+                    setChk('exam-push-modal-stop-after-end', cfg.stopAfterExamEnd);
+                    setVal('exam-push-modal-urgency', cfg.urgency);
+                    setVal('exam-push-modal-max-days', cfg.maxReminderDays || 0);
+                    setVal('exam-push-modal-end-date', cfg.endDate || '');
+                    setVal('exam-push-modal-custom-title', cfg.customTitle || '');
+                    setVal('exam-push-modal-custom-body', cfg.customBody || '');
+                    renderExamPushModalTimeSlots();
+                    renderExamPushModalDays();
+                    syncExamPushModalVisibility();
+                }
+                renderExamPushModalLogs(d.logs || [], d.completedStudentsCount || 0);
+            } catch (err) {
+                if (container) container.textContent = '❌ Lỗi kết nối khi tải lịch sử thông báo.';
+            }
+        };
+
+        window.saveExamPushModalConfig = async function saveExamPushModalConfig({ silentToast = false } = {}) {
+            if (!examPushModalState?.examId) return false;
+            const token = currentUser?.token || localStorage.getItem(window.tenantStorageKey('auth_token')) || sessionStorage.getItem('auth_token') || '';
+            if (!token) {
+                showToast('❌ Vui lòng đăng nhập lại để lưu cấu hình.', 'error');
+                return false;
+            }
+            const cfg = readExamPushModalConfigFromUI();
+            const btn = document.getElementById('btn-exam-push-modal-save');
+            const prevText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Đang lưu cấu hình...';
+            }
+            try {
+                const res = await fetch('/api/exam-push-reminders', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer ' + token
+                    },
+                    body: JSON.stringify({
+                        mode: 'update_config',
+                        examId: examPushModalState.examId,
+                        pushNotificationConfig: cfg
+                    })
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || json.error) {
+                    showToast('❌ ' + (json.error || `Không thể lưu cấu hình (HTTP ${res.status})`), 'error');
+                    return false;
+                }
+                const savedCfg = normalizeExamPushConfig(json.data?.pushNotificationConfig || cfg, { strict: false });
+                examPushModalState.config = savedCfg;
+                examPushModalState.dirty = false;
+                syncSavedExamPushToClientStores(examPushModalState.examId, savedCfg, json.data?.updated_at);
+                updateExamPushModalStatusPill(savedCfg.enabled);
+                if (!silentToast) {
+                    showToast(
+                        savedCfg.enabled
+                            ? '✅ Đã lưu cấu hình và BẬT thông báo đẩy cho đề thi!'
+                            : '✅ Đã lưu cấu hình (Thông báo đẩy đang TẮT).',
+                        'success'
+                    );
+                }
+                return true;
+            } catch (err) {
+                showToast('❌ Lỗi khi lưu cấu hình thông báo: ' + (err?.message || err), 'error');
+                return false;
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = prevText || '💾 Lưu cấu hình thông báo';
+                }
+            }
+        };
+
+        window.triggerExamPushModalSendNow = async function triggerExamPushModalSendNow() {
+            if (!examPushModalState?.examId) return;
+            const cfg = readExamPushModalConfigFromUI();
+            if (!cfg.enabled) {
+                cfg.enabled = true;
+                const elEnabled = document.getElementById('exam-push-modal-enabled');
+                if (elEnabled) elEnabled.checked = true;
+                examPushModalState.dirty = true;
+                syncExamPushModalVisibility();
+            }
+
+            const btn = document.getElementById('btn-exam-push-modal-send-now');
+            const prevText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Đang lưu & gửi...';
+            }
+            try {
+                // Luôn lưu cấu hình thông báo mới nhất trước khi gửi thủ công
+                const savedOk = await window.saveExamPushModalConfig({ silentToast: true });
+                if (!savedOk) return;
+
+                const result = await dispatchExamPushRequest('manual_now', examPushModalState.examId);
+                if (!result.ok) {
+                    showToast('❌ ' + result.error, 'error');
+                    return;
+                }
+                const d = result.data || {};
+                if (typeof window.pushNotificationController?.refreshInbox === 'function') {
+                    void window.pushNotificationController.refreshInbox();
+                }
+                if (d.duplicate) {
+                    showToast('ℹ️ Vừa gửi nhắc trong phút này, vui lòng đợi 1 phút để tránh gửi trùng.', 'info');
+                } else if (d.sent > 0) {
+                    showToast(`📣 Đã gửi thông báo đẩy tới ${d.sent}/${d.targetDevices} thiết bị (Web: ${d.webSent || 0}, Android FCM: ${d.androidFcmSent || 0}; bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong).`, 'success');
+                } else {
+                    showToast(`⚠️ Đã lưu vào hộp thư nhưng gửi được 0/${d.targetDevices || 0} thiết bị (bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong). Hãy kiểm tra học sinh đã bật thông báo đẩy chưa.`, 'warning');
+                }
+                await window.refreshExamPushModalData(true);
+            } catch (err) {
+                showToast('❌ Lỗi khi gửi thông báo thủ công: ' + (err?.message || err), 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = prevText || '📣 Gửi thông báo thủ công';
+                }
+            }
+        };
+
+        window.testExamPushModalToSelf = async function testExamPushModalToSelf() {
+            if (!examPushModalState?.examId) return;
+            const btn = document.getElementById('btn-exam-push-modal-test-self');
+            const prevText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Đang gửi thử...';
+            }
+            try {
+                if (examPushModalState.dirty) {
+                    await window.saveExamPushModalConfig({ silentToast: true });
+                }
+                const result = await dispatchExamPushRequest('test_self', examPushModalState.examId);
+                if (!result.ok) {
+                    showToast('❌ ' + result.error, 'error');
+                    return;
+                }
+                const d = result.data || {};
+                if (typeof window.pushNotificationController?.refreshInbox === 'function') {
+                    void window.pushNotificationController.refreshInbox();
+                }
+                if (d.sent > 0) {
+                    showToast(`✅ Đã gửi thử thông báo đề thi tới ${d.sent}/${d.targetDevices} thiết bị của bạn (Web: ${d.webSent || 0}, Android FCM: ${d.androidFcmSent || 0})!`, 'success');
+                } else if ((d.targetDevices || 0) === 0) {
+                    showToast('⚠️ Thiết bị hiện tại của bạn chưa bật "Nhận thông báo đẩy" trong Trung tâm thông báo (biểu tượng 🔔). Hãy bật trước rồi thử lại!', 'warning');
+                } else {
+                    showToast(`❌ Thiết bị có đăng ký (${d.targetDevices}) nhưng gửi thất bại (${d.failed || 0}). Hãy kiểm tra cấu hình VAPID/FCM trên máy chủ.`, 'error');
+                }
+            } catch (err) {
+                showToast('❌ Lỗi khi gửi thử thông báo đề thi: ' + (err?.message || err), 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = prevText || '🧪 Gửi thử về máy tôi';
+                }
+            }
+        };
+
+        window.openExamPushConfigModal = async function openExamPushConfigModal(explicitExamId, initialTab = 'config') {
+            const examId = String(explicitExamId || '').trim();
+            if (!examId) return;
+            const listExam = (window.allExamConfigsList || []).find((item) => String(item.id) === examId);
+            if (!listExam) {
+                showToast('❌ Không tìm thấy thông tin đề thi.', 'error');
+                return;
+            }
+
+            const initialCfg = normalizeExamPushConfig(
+                listExam.push_notification_config ?? listExam.pushNotificationConfig,
+                { strict: false }
+            );
+
+            examPushModalState = {
+                examId,
+                dirty: false,
+                exam: { ...listExam },
+                config: {
+                    ...initialCfg,
+                    dailyTimes: [...(initialCfg.dailyTimes || [])],
+                    daysOfWeek: [...(initialCfg.daysOfWeek || [])]
+                }
+            };
+
+            const examNameSafe = escapeHTML(String(listExam.name || 'Đề thi'));
+            const examMode = String(listExam.chedodethi || 'Đề công khai');
+            const scopeParts = [];
+            if (examMode === 'Đề cho đơn vị' || examMode === 'Đề thi cho đơn vị') {
+                const dv = String(listExam.target_donvi || listExam.donvi || '').trim();
+                const lp = String(listExam.target_lop || listExam.lop || '').trim();
+                if (dv) scopeParts.push(`🏫 ${dv}`);
+                if (lp) scopeParts.push(`🏷️ Lớp ${lp}`);
+                if (!dv && !lp) scopeParts.push('Tất cả đơn vị & lớp');
+            } else {
+                scopeParts.push(examMode);
+            }
+            const scopeTextSafe = escapeHTML(scopeParts.join(' · '));
+
+            const html = `
+                <div class="p-4 sm:p-6 space-y-4">
+                    <div class="pr-10 border-b border-sky-100 pb-3.5">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-2xl">🔔</span>
+                            <h3 class="text-lg sm:text-xl font-bold text-slate-900">Thông báo đẩy đề thi</h3>
+                            <span id="exam-push-modal-status-pill"></span>
+                        </div>
+                        <p class="text-sm font-semibold text-sky-900 mt-1">${examNameSafe}</p>
+                        <p class="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                            <span class="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">${escapeHTML(examId)}</span>
+                            <span>•</span>
+                            <span>${scopeTextSafe}</span>
+                            <span>•</span>
+                            <span>HS đã hoàn thành: <strong id="exam-push-modal-completed-count" class="text-emerald-700">…</strong></span>
+                        </p>
+                    </div>
+
+                    <!-- Hành động gửi thông báo thủ công & gửi thử luôn sẵn sàng -->
+                    <div class="p-3 bg-gradient-to-r from-sky-50 to-indigo-50 rounded-2xl border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div class="text-xs text-sky-950">
+                            <div class="font-bold">🚀 Gửi thông báo tức thì</div>
+                            <div class="text-sky-700">Đẩy ngay tới khay thông báo thiết bị (Web &amp; Android) và chuông trong ứng dụng.</div>
+                        </div>
+                        <div class="flex flex-wrap gap-2 shrink-0">
+                            <button type="button" id="btn-exam-push-modal-send-now" onclick="window.triggerExamPushModalSendNow()" class="px-3.5 py-2 bg-sky-600 text-white rounded-xl text-xs font-bold hover:bg-sky-700 transition shadow-sm cursor-pointer">
+                                📣 Gửi thông báo thủ công
+                            </button>
+                            <button type="button" id="btn-exam-push-modal-test-self" onclick="window.testExamPushModalToSelf()" class="px-3 py-2 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600 transition shadow-sm cursor-pointer">
+                                🧪 Gửi thử về máy tôi
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Tab chuyển đổi giữa Cấu hình và Lịch sử gửi -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" id="exam-push-modal-tab-config" onclick="window.switchExamPushModalTab('config')">
+                                ⚙️ Cấu hình thông báo
+                            </button>
+                            <button type="button" id="exam-push-modal-tab-history" onclick="window.switchExamPushModalTab('history')">
+                                📋 Lịch sử gửi <span id="exam-push-modal-history-count" class="px-1.5 py-0.5 rounded-full text-[10px] bg-slate-200 text-slate-800">0</span>
+                            </button>
+                        </div>
+                        <button type="button" onclick="window.refreshExamPushModalData()" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer" title="Tải lại cấu hình và lịch sử mới nhất">
+                            🔄 Tải lại
+                        </button>
+                    </div>
+
+                    <!-- PANEL 1: CẤU HÌNH THÔNG BÁO -->
+                    <div id="exam-push-modal-panel-config" class="space-y-4">
+                        <div class="flex items-center justify-between gap-4 p-3.5 bg-sky-50/70 rounded-xl border border-sky-200">
+                            <div>
+                                <div class="text-sm font-bold text-sky-950">Bật chế độ gửi thông báo đẩy cho đề thi</div>
+                                <p class="text-xs text-sky-700 mt-0.5">Tự động nhắc học sinh chưa làm bài theo lịch hằng ngày và gửi tức thì.</p>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input type="checkbox" id="exam-push-modal-enabled" class="sr-only peer" ${initialCfg.enabled ? 'checked' : ''}>
+                                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-sky-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-600"></div>
+                                <span class="ml-2 text-xs font-bold text-sky-900">Bật</span>
+                            </label>
+                        </div>
+
+                        <div id="exam-push-modal-config-body" class="space-y-4 ${initialCfg.enabled ? '' : 'hidden'}">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                <label class="flex items-start justify-between gap-3 p-3 bg-white rounded-xl border border-sky-100 cursor-pointer hover:border-sky-300 transition">
+                                    <div>
+                                        <div class="text-xs sm:text-sm font-semibold text-gray-800">⚡ Gửi ngay khi tạo xong đề thi</div>
+                                        <p class="text-[11px] text-gray-500 mt-0.5">Thông báo tức thì cho học sinh biết khi giao đề mới.</p>
+                                    </div>
+                                    <input type="checkbox" id="exam-push-modal-send-on-create" class="mt-1 h-4 w-4 accent-sky-600 shrink-0" ${initialCfg.sendOnCreate ? 'checked' : ''}>
+                                </label>
+                                <label class="flex items-start justify-between gap-3 p-3 bg-white rounded-xl border border-sky-100 cursor-pointer hover:border-sky-300 transition">
+                                    <div>
+                                        <div class="text-xs sm:text-sm font-semibold text-gray-800">🎯 Chỉ gửi nếu HS chưa hoàn thành</div>
+                                        <p class="text-[11px] text-gray-500 mt-0.5">Tự động loại trừ học sinh đã nộp bài thi này.</p>
+                                    </div>
+                                    <input type="checkbox" id="exam-push-modal-only-uncompleted" class="mt-1 h-4 w-4 accent-sky-600 shrink-0" ${initialCfg.onlyUncompleted ? 'checked' : ''}>
+                                </label>
+                                <label class="flex items-start justify-between gap-3 p-3 bg-white rounded-xl border border-sky-100 cursor-pointer hover:border-sky-300 transition">
+                                    <div>
+                                        <div class="text-xs sm:text-sm font-semibold text-gray-800">🔁 Gửi hằng ngày đến khi làm bài</div>
+                                        <p class="text-[11px] text-gray-500 mt-0.5">Tự động nhắc theo các khung giờ đã chọn bên dưới.</p>
+                                    </div>
+                                    <input type="checkbox" id="exam-push-modal-repeat-daily" class="mt-1 h-4 w-4 accent-sky-600 shrink-0" ${initialCfg.repeatDailyUntilCompleted ? 'checked' : ''}>
+                                </label>
+                                <label class="flex items-start justify-between gap-3 p-3 bg-white rounded-xl border border-sky-100 cursor-pointer hover:border-sky-300 transition">
+                                    <div>
+                                        <div class="text-xs sm:text-sm font-semibold text-gray-800">🛑 Dừng khi hết giờ thi (tg_kt)</div>
+                                        <p class="text-[11px] text-gray-500 mt-0.5">Ngừng nhắc tự động sau thời gian kết thúc đề thi.</p>
+                                    </div>
+                                    <input type="checkbox" id="exam-push-modal-stop-after-end" class="mt-1 h-4 w-4 accent-sky-600 shrink-0" ${initialCfg.stopAfterExamEnd ? 'checked' : ''}>
+                                </label>
+                            </div>
+
+                            <div id="exam-push-modal-daily-section" class="p-3.5 bg-slate-50 rounded-xl border border-sky-200 space-y-3">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h5 class="text-xs sm:text-sm font-bold text-sky-900">🕒 Khung giờ gửi nhắc hằng ngày (Giờ Việt Nam)</h5>
+                                        <p class="text-[11px] text-gray-500">Chọn nhanh các mốc phổ biến hoặc thêm giờ tùy chỉnh.</p>
+                                    </div>
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <button type="button" id="exam-push-modal-preset-default" class="text-[11px] px-2 py-1 rounded-lg bg-sky-100 text-sky-800 font-semibold hover:bg-sky-200">Mặc định (8 mốc)</button>
+                                        <button type="button" id="exam-push-modal-preset-peak" class="text-[11px] px-2 py-1 rounded-lg bg-amber-100 text-amber-800 font-semibold hover:bg-amber-200">4 giờ vàng</button>
+                                        <button type="button" id="exam-push-modal-preset-none" class="text-[11px] px-2 py-1 rounded-lg bg-gray-200 text-gray-700 font-semibold hover:bg-gray-300">Bỏ chọn hết</button>
+                                    </div>
+                                </div>
+
+                                <div id="exam-push-modal-time-slots" class="flex flex-wrap gap-1.5"></div>
+
+                                <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-sky-100">
+                                    <label for="exam-push-modal-custom-time" class="text-xs font-semibold text-gray-700">Thêm giờ:</label>
+                                    <input type="time" id="exam-push-modal-custom-time" class="px-2.5 py-1 border border-sky-300 rounded-lg text-xs font-semibold bg-white focus:border-sky-500 focus:outline-none">
+                                    <button type="button" id="exam-push-modal-add-time-btn" class="px-2.5 py-1 bg-sky-600 text-white rounded-lg text-xs font-bold hover:bg-sky-700 transition">＋ Thêm</button>
+                                    <span id="exam-push-modal-slots-summary" class="text-xs text-sky-700 font-medium ml-auto"></span>
+                                </div>
+
+                                <div class="pt-2 border-t border-sky-100">
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                        <span class="text-xs font-bold text-gray-700">📅 Ngày áp dụng trong tuần:</span>
+                                        <div class="flex gap-1.5">
+                                            <button type="button" id="exam-push-modal-days-all" class="text-[11px] px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold hover:bg-sky-200">Cả tuần</button>
+                                            <button type="button" id="exam-push-modal-days-weekdays" class="text-[11px] px-2 py-0.5 rounded bg-gray-200 text-gray-700 font-semibold hover:bg-gray-300">T2 – T6</button>
+                                        </div>
+                                    </div>
+                                    <div id="exam-push-modal-days-of-week" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div class="p-3 bg-white rounded-xl border border-slate-200">
+                                    <label for="exam-push-modal-urgency" class="block text-xs font-bold text-gray-700 mb-1">🚀 Độ ưu tiên gửi</label>
+                                    <select id="exam-push-modal-urgency" class="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold focus:border-sky-500 focus:outline-none">
+                                        <option value="high" ${initialCfg.urgency !== 'normal' ? 'selected' : ''}>Cao (Đánh thức màn hình)</option>
+                                        <option value="normal" ${initialCfg.urgency === 'normal' ? 'selected' : ''}>Bình thường</option>
+                                    </select>
+                                </div>
+                                <div class="p-3 bg-white rounded-xl border border-slate-200">
+                                    <label for="exam-push-modal-max-days" class="block text-xs font-bold text-gray-700 mb-1">⏳ Số ngày nhắc tối đa</label>
+                                    <input type="number" id="exam-push-modal-max-days" value="${Number(initialCfg.maxReminderDays || 0)}" min="0" max="365" class="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold focus:border-sky-500 focus:outline-none">
+                                    <p class="text-[10px] text-gray-500 mt-0.5">0 = nhắc tới khi làm xong.</p>
+                                </div>
+                                <div class="p-3 bg-white rounded-xl border border-slate-200">
+                                    <label for="exam-push-modal-end-date" class="block text-xs font-bold text-gray-700 mb-1">📆 Ngày dừng nhắc</label>
+                                    <input type="date" id="exam-push-modal-end-date" value="${escapeHTML(initialCfg.endDate || '')}" class="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold focus:border-sky-500 focus:outline-none">
+                                </div>
+                            </div>
+
+                            <div class="p-3.5 bg-white rounded-xl border border-sky-200 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-xs sm:text-sm font-bold text-sky-900">✍️ Tùy biến tiêu đề &amp; nội dung</span>
+                                    <div class="flex flex-wrap items-center gap-1">
+                                        <span class="text-[11px] text-gray-500">Chèn biến:</span>
+                                        <button type="button" data-modal-token="{ten_de}" class="exam-push-modal-token text-[11px] px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-mono hover:bg-sky-100">{ten_de}</button>
+                                        <button type="button" data-modal-token="{thoi_gian_lam_bai}" class="exam-push-modal-token text-[11px] px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-mono hover:bg-sky-100">{thoi_gian_lam_bai}</button>
+                                        <button type="button" data-modal-token="{han_nop}" class="exam-push-modal-token text-[11px] px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-mono hover:bg-sky-100">{han_nop}</button>
+                                        <button type="button" data-modal-token="{lop}" class="exam-push-modal-token text-[11px] px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 font-mono hover:bg-sky-100">{lop}</button>
+                                    </div>
+                                </div>
+                                <input type="text" id="exam-push-modal-custom-title" maxlength="120" value="${escapeHTML(initialCfg.customTitle || '')}" placeholder="Để trống dùng tiêu đề tự động (VD: ⏰ Nhắc làm bài thi: {ten_de})" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:border-sky-500 focus:outline-none">
+                                <textarea id="exam-push-modal-custom-body" rows="2" maxlength="500" placeholder="Để trống dùng nội dung tự động theo tên đề, thời gian và hạn nộp..." class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:border-sky-500 focus:outline-none">${escapeHTML(initialCfg.customBody || '')}</textarea>
+                                <div class="p-2.5 rounded-lg bg-sky-50/80 border border-sky-200 text-xs">
+                                    <div class="text-[10px] font-bold uppercase tracking-wide text-sky-600 mb-0.5">👁️ Xem trước thông báo</div>
+                                    <div id="exam-push-modal-preview-title" class="font-bold text-gray-900"></div>
+                                    <div id="exam-push-modal-preview-body" class="text-gray-700 mt-0.5"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer">
+                                Đóng
+                            </button>
+                            <button type="button" id="btn-exam-push-modal-save" onclick="window.saveExamPushModalConfig()" class="px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-600 to-indigo-600 text-white hover:from-sky-700 hover:to-indigo-700 shadow-md transition cursor-pointer">
+                                💾 Lưu cấu hình thông báo
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- PANEL 2: LỊCH SỬ GỬI THÔNG BÁO -->
+                    <div id="exam-push-modal-panel-history" class="hidden space-y-3">
+                        <div id="exam-push-modal-logs-list" class="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+                            <div class="text-center py-6 text-xs text-gray-500 italic">⏳ Đang tải lịch sử gửi thông báo...</div>
+                        </div>
+                        <div class="flex justify-end pt-2 border-t border-slate-100">
+                            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer">
+                                Đóng
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            showModal(html, 'wide');
+            window.switchExamPushModalTab(initialTab === 'history' ? 'history' : 'config');
+            renderExamPushModalTimeSlots();
+            renderExamPushModalDays();
+            syncExamPushModalVisibility();
+
+            // Wire modal interactive controls cleanly without inline fragile quoting
+            const markDirtyAndSync = () => {
+                if (examPushModalState) examPushModalState.dirty = true;
+                syncExamPushModalVisibility();
+            };
+            document.getElementById('exam-push-modal-enabled')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-send-on-create')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-only-uncompleted')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-repeat-daily')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-stop-after-end')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-urgency')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-max-days')?.addEventListener('input', markDirtyAndSync);
+            document.getElementById('exam-push-modal-end-date')?.addEventListener('change', markDirtyAndSync);
+            document.getElementById('exam-push-modal-custom-title')?.addEventListener('input', markDirtyAndSync);
+            document.getElementById('exam-push-modal-custom-body')?.addEventListener('input', markDirtyAndSync);
+
+            document.getElementById('exam-push-modal-preset-default')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                examPushModalState.config.dailyTimes = [...EXAM_PUSH_PRESET_TIMES];
+                examPushModalState.dirty = true;
+                renderExamPushModalTimeSlots();
+            });
+            document.getElementById('exam-push-modal-preset-peak')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                examPushModalState.config.dailyTimes = ['06:30', '12:30', '17:30', '20:00'];
+                examPushModalState.dirty = true;
+                renderExamPushModalTimeSlots();
+            });
+            document.getElementById('exam-push-modal-preset-none')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                examPushModalState.config.dailyTimes = [];
+                examPushModalState.dirty = true;
+                renderExamPushModalTimeSlots();
+            });
+            document.getElementById('exam-push-modal-add-time-btn')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                const input = document.getElementById('exam-push-modal-custom-time');
+                const normalized = normalizeDailyTimeSlot(input?.value || '');
+                if (!normalized) {
+                    showToast('⚠️ Vui lòng chọn khung giờ hợp lệ (HH:MM).', 'warning');
+                    return;
+                }
+                const list = examPushModalState.config.dailyTimes || [];
+                if (list.includes(normalized)) {
+                    showToast(`ℹ️ Khung giờ ${normalized} đã có trong danh sách.`, 'info');
+                    return;
+                }
+                if (list.length >= 16) {
+                    showToast('⚠️ Chỉ được thêm tối đa 16 khung giờ mỗi ngày.', 'warning');
+                    return;
+                }
+                examPushModalState.config.dailyTimes = [...list, normalized].sort();
+                examPushModalState.dirty = true;
+                if (input) input.value = '';
+                renderExamPushModalTimeSlots();
+            });
+            document.getElementById('exam-push-modal-days-all')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                examPushModalState.config.daysOfWeek = [...EXAM_PUSH_ALL_DAYS];
+                examPushModalState.dirty = true;
+                renderExamPushModalDays();
+            });
+            document.getElementById('exam-push-modal-days-weekdays')?.addEventListener('click', () => {
+                if (!examPushModalState) return;
+                examPushModalState.config.daysOfWeek = [1, 2, 3, 4, 5];
+                examPushModalState.dirty = true;
+                renderExamPushModalDays();
+            });
+            document.querySelectorAll('.exam-push-modal-token').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const token = btn.getAttribute('data-modal-token') || '';
+                    const target = document.getElementById('exam-push-modal-custom-body');
+                    if (!target || !token) return;
+                    const start = target.selectionStart ?? target.value.length;
+                    const end = target.selectionEnd ?? target.value.length;
+                    target.value = (target.value.slice(0, start) + token + target.value.slice(end)).slice(0, 500);
+                    target.focus();
+                    markDirtyAndSync();
+                });
+            });
+
+            await window.refreshExamPushModalData(false);
         };
 
         function toggleExamMode() {

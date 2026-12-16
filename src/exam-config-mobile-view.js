@@ -46,7 +46,7 @@ const pair = (name, content) =>
   '<div class="exam-mobile-pair"><dt>' + escapeHtml(name) + '</dt><dd>' + escapeHtml(content) + '</dd></div>';
 const setting = (name, enabled) => pair(name, enabled ? 'Bật' : 'Tắt');
 
-export function renderExamConfigMobileCard({exam, ordinal, creator, creation, attemptCount, canDeleteExam = false, canDeleteResults = false}) {
+export function renderExamConfigMobileCard({exam, ordinal, creator, creation, attemptCount, canDeleteExam = false, canDeleteResults = false, canManagePush = canDeleteExam}) {
   const id = String(exam?.id ?? '');
   const title = textValue(exam, ['name'], 'Đề thi chưa có tên');
   const mode = textValue(exam, ['chedodethi'], 'Đề công khai');
@@ -101,6 +101,8 @@ export function renderExamConfigMobileCard({exam, ordinal, creator, creation, at
   const summaryMode = mode === 'Đề cho đơn vị' || mode === 'Đề thi cho đơn vị'
     ? 'exam-mobile-mode unit' : mode === 'Đề có mã bảo mật'
       ? 'exam-mobile-mode protected' : 'exam-mobile-mode public';
+  const pushCfg = asObject(valueOf(exam, ['push_notification_config', 'pushNotificationConfig'], {}));
+  const pushEnabled = truthy(pushCfg.enabled);
   const details = [
     pair('Mã đề đầy đủ',id || '—'),
     pair('Người tạo',creator || '—'),
@@ -153,6 +155,7 @@ export function renderExamConfigMobileCard({exam, ordinal, creator, creation, at
     '<div class="exam-mobile-actions">',
     button('load','⚙️ Nạp / Sửa','primary'),
     button('export','📄 Xuất Word','secondary'),
+    canManagePush ? button('push-config', pushEnabled ? '🔔 Thông báo (Bật)' : '🔔 Thông báo', 'secondary') : '',
     canDeleteResults ? button('delete-results','Xóa KQ','danger-outline') : '',
     canDeleteExam ? button('delete-exam','Xóa đề','danger-outline') : '',
     '</div></article>'

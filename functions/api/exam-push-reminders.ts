@@ -616,7 +616,14 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     const examId = String(url.searchParams.get('examId') || '').trim();
     if (!examId) return jsonResponse({ error: 'Thiếu examId.' }, 400);
 
-    const exam = await db.prepare('SELECT id, name, creator_id, push_notification_config FROM exam_configs WHERE id = ?').bind(examId).first();
+    const exam = await db
+      .prepare(
+        `SELECT id, name, creator_id, chedodethi, target_lop, lop, target_donvi, donvi,
+                time_limit, tg_kt, access_control, push_notification_config, updated_at
+         FROM exam_configs WHERE id = ?`
+      )
+      .bind(examId)
+      .first();
     if (!exam) return jsonResponse({ error: 'Không tìm thấy đề thi.' }, 404);
     if (!canManageExamConfig(user, exam.creator_id, checkIsAdmin(user))) {
       return jsonResponse({ error: 'Bạn không có quyền xem lịch sử thông báo của đề thi này.' }, 403);
@@ -628,7 +635,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
          FROM push_exam_reminder_logs
          WHERE exam_id = ?
          ORDER BY created_at DESC
-         LIMIT 20`
+         LIMIT 30`
       )
       .bind(examId)
       .all();
@@ -637,6 +644,14 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return jsonResponse({
       data: {
         examId,
+        examName: String(exam.name || ''),
+        chedodethi: String(exam.chedodethi || 'Đề công khai'),
+        targetLop: String(exam.target_lop || exam.lop || ''),
+        targetDonvi: String(exam.target_donvi || exam.donvi || ''),
+        timeLimit: Number(exam.time_limit || 45) || 45,
+        tgKt: String(exam.tg_kt || ''),
+        updatedAt: String(exam.updated_at || ''),
+        pushNotificationConfig: normalizeExamPushConfig(exam.push_notification_config, { strict: false }),
         completedStudentsCount: completedSet.size,
         logs: logsRes?.results || []
       },
@@ -750,8 +765,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
     }
 
-    // --- MODE: ON_CREATE / MANUAL_NOW / TEST_SELF (Authenticated Teacher owner or Admin) ---
-    if (mode !== 'on_create' && mode !== 'manual_now' && mode !== 'test_self') {
+    // --- MODE: UPDATE_CONFIG / ON_CREATE / MANUAL_NOW / TEST_SELF (Authenticated Teacher owner or Admin) ---
+    if (mode !== 'update_config' && mode !== 'on_create' && mode !== 'manual_now' && mode !== 'test_self') {
       return jsonResponse({ error: 'Chế độ gửi thông báo đề thi không hợp lệ.' }, 400);
     }
 
@@ -761,7 +776,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const user = await verifyAuthSession(authHeader.slice(7).trim(), secret, db);
     if (!user || !user.id) return jsonResponse({ error: 'Phiên đăng nhập không hợp lệ.' }, 401);
     if (!checkIsTeacherOrAdmin(user)) {
-      return jsonResponse({ error: 'Chỉ Giáo viên hoặc Quản trị viên mới được gửi thông báo đề thi.' }, 403);
+      return jsonResponse({ error: 'Chỉ Giáo viên hoặc Quản trị viên mới được thao tác thông báo đề thi.' }, 403);
     }
 
     const examId = String(body?.examId || '').trim();
@@ -770,7 +785,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const exam = await db
       .prepare(
         `SELECT id, name, creator_id, chedodethi, contest_status, target_lop, lop, target_donvi, donvi,
-                time_limit, tg_bd, tg_kt, access_control, push_notification_config, created_at
+                time_limit, tg_bd, tg_kt, access_control, push_notification_config, created_at, updated_at
          FROM exam_configs
          WHERE id = ?`
       )
@@ -780,7 +795,34 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (!exam) return jsonResponse({ error: 'Không tìm thấy đề thi.' }, 404);
     const isAdmin = checkIsAdmin(user);
     if (!canManageExamConfig(user, exam.creator_id, isAdmin)) {
-      return jsonResponse({ error: 'Bạn không có quyền gửi thông báo cho đề thi của người khác.' }, 403);
+      return jsonResponse({ error: 'Bạn không có quyền quản lý thông báo cho đề thi của người khác.' }, 403);
+    }
+
+    if (mode === 'update_config') {
+      const rawPushCfg = body?.pushNotificationConfig ?? body?.push_notification_config;
+      if (rawPushCfg === undefined) {
+        return jsonResponse({ error: 'Thiếu dữ liệu cấu hình thông báo (pushNotificationConfig).' }, 400);
+      }
+      let validatedConfig;
+      try {
+        validatedConfig = normalizeExamPushConfig(rawPushCfg, { strict: true });
+      } catch (validationErr: any) {
+        return jsonResponse({ error: validationErr?.message || 'Cấu hình thông báo không hợp lệ.' }, 400);
+      }
+      const nextUpdatedAt = new Date().toISOString() + '#' + crypto.randomUUID();
+      await db
+        .prepare('UPDATE exam_configs SET push_notification_config = ?, updated_at = ? WHERE id = ?')
+        .bind(JSON.stringify(validatedConfig), nextUpdatedAt, examId)
+        .run();
+
+      return jsonResponse({
+        data: {
+          examId,
+          pushNotificationConfig: validatedConfig,
+          updated_at: nextUpdatedAt
+        },
+        error: null
+      });
     }
 
     const config = normalizeExamPushConfig(exam.push_notification_config, { strict: false });
