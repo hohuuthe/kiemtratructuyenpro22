@@ -38,7 +38,22 @@ export interface CapNhatApkPluginInterface {
   ): Promise<PluginListenerHandle>;
 }
 
+export interface AndroidNotificationPermissionStatus {
+  daCapQuyen: boolean;
+  trangThai: 'granted' | 'denied' | 'prompt';
+  sdkInt: number;
+  daMoCaiDat?: boolean;
+}
+
 export interface ThongBaoAmThanhPluginInterface {
+  kiemTraQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
+  yeuCauQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
+  moCaiDatThongBaoHeThong(): Promise<{ ok: boolean }>;
+  hienThiThongBaoLocal(options: {
+    id?: number;
+    tieuDe: string;
+    noiDung: string;
+  }): Promise<{ ok: boolean; id?: number }>;
   phatChuongThongBao(): Promise<{ ok: boolean }>;
   luuTepVaoThuMucTaiXuong(options: {
     tenTep: string;
@@ -96,6 +111,61 @@ export async function initNativeAndroidChrome(): Promise<void> {
     await StatusBar.setStyle({ style: Style.Dark });
   } catch {
     // Ignore on emulators or older Android builds
+  }
+}
+
+export async function checkAndroidNotificationPermission(): Promise<AndroidNotificationPermissionStatus> {
+  if (!isNativeAndroidApk()) {
+    return { daCapQuyen: false, trangThai: 'denied', sdkInt: 0 };
+  }
+  try {
+    const res = await ThongBaoAmThanh.kiemTraQuyenThongBao();
+    return {
+      daCapQuyen: Boolean(res?.daCapQuyen),
+      trangThai: res?.trangThai || (res?.daCapQuyen ? 'granted' : 'prompt'),
+      sdkInt: Number(res?.sdkInt || 0)
+    };
+  } catch {
+    return { daCapQuyen: false, trangThai: 'prompt', sdkInt: 0 };
+  }
+}
+
+export async function requestAndroidNotificationPermission(): Promise<AndroidNotificationPermissionStatus> {
+  if (!isNativeAndroidApk()) {
+    return { daCapQuyen: false, trangThai: 'denied', sdkInt: 0 };
+  }
+  const res = await ThongBaoAmThanh.yeuCauQuyenThongBao();
+  return {
+    daCapQuyen: Boolean(res?.daCapQuyen),
+    trangThai: res?.trangThai || (res?.daCapQuyen ? 'granted' : 'denied'),
+    sdkInt: Number(res?.sdkInt || 0),
+    daMoCaiDat: Boolean(res?.daMoCaiDat)
+  };
+}
+
+export async function openAndroidNotificationSettings(): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const res = await ThongBaoAmThanh.moCaiDatThongBaoHeThong();
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function showAndroidLocalNotification(options: {
+  id?: number;
+  tieuDe: string;
+  noiDung: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!isNativeAndroidApk()) {
+    return { ok: false, error: 'Chỉ hỗ trợ trên ứng dụng Android APK.' };
+  }
+  try {
+    const res = await ThongBaoAmThanh.hienThiThongBaoLocal(options);
+    return { ok: Boolean(res?.ok) };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Không thể hiển thị thông báo trên Android.' };
   }
 }
 

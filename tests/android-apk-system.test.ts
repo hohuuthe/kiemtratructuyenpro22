@@ -230,12 +230,20 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     assert.match(updaterJava, /canRequestPackageInstalls/);
 
     const soundJava = fs.readFileSync(path.join(pkgDir, 'ThongBaoAmThanhPlugin.java'), 'utf8');
-    assert.match(soundJava, /@CapacitorPlugin\(name = "ThongBaoAmThanh"\)/);
+    assert.match(soundJava, /name = "ThongBaoAmThanh"/);
+    assert.match(soundJava, /Manifest\.permission\.POST_NOTIFICATIONS/);
+    assert.match(soundJava, /public void kiemTraQuyenThongBao/);
+    assert.match(soundJava, /public void yeuCauQuyenThongBao/);
+    assert.match(soundJava, /public void moCaiDatThongBaoHeThong/);
+    assert.match(soundJava, /public void hienThiThongBaoLocal/);
+    assert.match(soundJava, /ACTION_APP_NOTIFICATION_SETTINGS/);
     assert.match(soundJava, /MediaStore\.Downloads/);
 
     const mainJava = fs.readFileSync(path.join(pkgDir, 'MainActivity.java'), 'utf8');
     assert.match(mainJava, /registerPlugin\(CapNhatApkPlugin\.class\)/);
     assert.match(mainJava, /registerPlugin\(ThongBaoAmThanhPlugin\.class\)/);
+    assert.match(mainJava, /requestNotificationPermissionOnFirstLaunch/);
+    assert.match(mainJava, /Manifest\.permission\.POST_NOTIFICATIONS/);
     assert.match(mainJava, /ViewCompat\.setOnApplyWindowInsetsListener/);
     assert.match(mainJava, /WindowInsetsCompat\.Type\.systemBars\(\)/);
     assert.match(mainJava, /WindowInsetsCompat\.Type\.displayCutout\(\)/);

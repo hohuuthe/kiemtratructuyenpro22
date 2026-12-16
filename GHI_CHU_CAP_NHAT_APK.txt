@@ -1,3 +1,4 @@
+- Tự động yêu cầu bật quyền nhận thông báo khi cài ứng dụng Android APK và bổ sung nút kích hoạt/mở Cài đặt thông báo ngay trong Trung tâm thông báo đẩy.
 - Khắc phục hoàn toàn lỗi thanh tiêu đề bị đồng hồ/thanh trạng thái che trên Android 15 và các máy màn hình đục lỗ/tai thỏ.
 - Tối ưu giao diện Trung tâm thông báo đẩy toàn màn hình trên di động, có icon ký tự chuyên nghiệp trước mỗi tiêu đề.
 - Hỗ trợ tự động kiểm tra bản mới, tải và cài đặt cập nhật ngay trong ứng dụng có kiểm chứng SHA-256.

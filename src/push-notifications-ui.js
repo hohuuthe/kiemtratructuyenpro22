@@ -4,6 +4,7 @@
 // Đồng bộ App Badge ngoài màn hình chính, & Gửi thông báo hàng loạt (Admin/GV)
 // =========================================================================
 
+import { App } from '@capacitor/app';
 import {
   isWebPushSupported,
   isIosDevice,
@@ -23,6 +24,15 @@ import {
   dispatchChunkedWebPush,
   getAuthToken
 } from './utils/webPushClient';
+import {
+  isNativeAndroidApk,
+  checkAndroidNotificationPermission,
+  requestAndroidNotificationPermission,
+  openAndroidNotificationSettings,
+  showAndroidLocalNotification
+} from './utils/androidNativeBridge';
+
+const ANDROID_NOTIFIED_IDS_KEY = 'kttt_android_notified_ids_v1';
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -222,6 +232,16 @@ class PushNotificationController {
     this.notifications = [];
     this.unreadCount = 0;
 
+    this.isNativeAndroid = isNativeAndroidApk();
+    this.nativeNotifPermission = {
+      daCapQuyen: false,
+      trangThai: 'prompt',
+      sdkInt: 0
+    };
+    this.isRequestingNativeNotif = false;
+    this.isTestingNativeNotif = false;
+    this.nativePollTimer = null;
+
     this.composeState = {
       targetType: 'all',
       targetValue: '',
@@ -240,12 +260,110 @@ class PushNotificationController {
     window.pushNotificationController = this;
 
     this.attachServiceWorkerListeners();
+    this.attachNativeAndroidListeners();
     this.checkInitialNotificationIntent();
 
     // Refresh initial state if session already exists
     setTimeout(() => {
       void this.handleAuthStateChanged();
     }, 600);
+  }
+
+  attachNativeAndroidListeners() {
+    if (!this.isNativeAndroid) return;
+
+    void this.syncNativeAndroidNotifPermission();
+
+    try {
+      void App.addListener('appStateChange', ({ isActive }) => {
+        if (!isActive) return;
+        void this.syncNativeAndroidNotifPermission();
+        if (this.isLoggedIn()) {
+          void this.refreshInbox();
+        }
+      });
+    } catch {
+      // Ignore listener setup error on unsupported runtime
+    }
+
+    if (!this.nativePollTimer) {
+      this.nativePollTimer = setInterval(() => {
+        if (document.visibilityState !== 'visible') return;
+        if (!this.isLoggedIn()) return;
+        if (
+          typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+          window.appVersionManager.isStudentExamInProgress()
+        ) {
+          return;
+        }
+        void this.refreshInbox();
+      }, 90_000);
+    }
+  }
+
+  async syncNativeAndroidNotifPermission() {
+    if (!this.isNativeAndroid) return this.nativeNotifPermission;
+    const status = await checkAndroidNotificationPermission();
+    this.nativeNotifPermission = status;
+    this.deviceSubscribed = Boolean(status.daCapQuyen);
+    this.updateHeaderIndicators();
+    if (this.isOpen) {
+      this.renderModal();
+    }
+    return status;
+  }
+
+  notifyNewInboxItemsOnAndroid(items) {
+    if (!this.isNativeAndroid || !this.nativeNotifPermission?.daCapQuyen) return;
+    if (!Array.isArray(items) || items.length === 0) return;
+    if (
+      typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+      window.appVersionManager.isStudentExamInProgress()
+    ) {
+      return;
+    }
+
+    try {
+      const raw = localStorage.getItem(ANDROID_NOTIFIED_IDS_KEY);
+      if (raw === null) {
+        // Lần đồng bộ đầu tiên sau cài đặt: ghi nhận các thông báo cũ để tránh báo dồn
+        const initialIds = items.map((item) => String(item.id || '')).filter(Boolean).slice(0, 100);
+        localStorage.setItem(ANDROID_NOTIFIED_IDS_KEY, JSON.stringify(initialIds));
+        return;
+      }
+
+      const parsed = JSON.parse(raw);
+      const seen = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+      const newlyArrived = [];
+
+      for (const item of items) {
+        const id = String(item?.id || '');
+        if (!id) continue;
+        if (!seen.has(id)) {
+          seen.add(id);
+          if (!item.isRead) {
+            newlyArrived.push(item);
+          }
+        }
+      }
+
+      if (newlyArrived.length > 0) {
+        const merged = [...Array.from(seen)].slice(-100);
+        localStorage.setItem(ANDROID_NOTIFIED_IDS_KEY, JSON.stringify(merged));
+        newlyArrived.slice(0, 3).forEach((item, idx) => {
+          const numericId = Math.abs(
+            Array.from(String(item.id || idx)).reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) | 0, 17)
+          ) || (2000 + idx);
+          void showAndroidLocalNotification({
+            id: numericId,
+            tieuDe: item.title || 'Thông báo mới',
+            noiDung: item.body || 'Bạn có thông báo mới trong hệ thống.'
+          });
+        });
+      }
+    } catch {
+      // Ignore storage or notification errors
+    }
   }
 
   isLoggedIn() {
@@ -325,9 +443,13 @@ class PushNotificationController {
       this.notifications = [];
       this.unreadCount = 0;
       this.overview = null;
-      this.deviceSubscribed = false;
       this.deviceEndpoint = '';
-      this.updateHeaderIndicators();
+      if (this.isNativeAndroid) {
+        await this.syncNativeAndroidNotifPermission();
+      } else {
+        this.deviceSubscribed = false;
+        this.updateHeaderIndicators();
+      }
       await syncAppBadgeToSw(0);
       if (this.isOpen) this.renderModal();
       return;
@@ -338,9 +460,11 @@ class PushNotificationController {
     this.composeState.targetValue = this.isAdmin() ? '' : 'student';
 
     // Silently re-sync subscription if user already granted Notification permission
-    try {
-      await syncPushSubscriptionIfGranted();
-    } catch (_) {}
+    if (!this.isNativeAndroid) {
+      try {
+        await syncPushSubscriptionIfGranted();
+      } catch (_) {}
+    }
 
     await Promise.allSettled([
       this.refreshDeviceState(),
@@ -351,16 +475,21 @@ class PushNotificationController {
   }
 
   async refreshDeviceState() {
-    const [vapidStatus, currentSub, overviewRes] = await Promise.all([
+    const [vapidStatus, currentSub, overviewRes, nativePerm] = await Promise.all([
       fetchPushPublicKeyStatus(),
-      getCurrentDeviceSubscription(),
-      this.isLoggedIn() ? fetchPushSubscriptionsOverview() : Promise.resolve({ ok: false })
+      this.isNativeAndroid ? Promise.resolve(null) : getCurrentDeviceSubscription(),
+      this.isLoggedIn() ? fetchPushSubscriptionsOverview() : Promise.resolve({ ok: false }),
+      this.isNativeAndroid ? checkAndroidNotificationPermission() : Promise.resolve(null)
     ]);
 
     this.vapidStatus = vapidStatus;
     this.overview = overviewRes.ok ? overviewRes.data : null;
 
-    if (currentSub) {
+    if (this.isNativeAndroid && nativePerm) {
+      this.nativeNotifPermission = nativePerm;
+      this.deviceEndpoint = '';
+      this.deviceSubscribed = Boolean(nativePerm.daCapQuyen);
+    } else if (currentSub) {
       const myEndpoints = Array.isArray(this.overview?.myEndpoints) ? this.overview.myEndpoints : [];
       this.deviceEndpoint = currentSub.endpoint;
       this.deviceSubscribed = myEndpoints.length > 0
@@ -387,6 +516,7 @@ class PushNotificationController {
       this.unreadCount = res.unreadCount;
       this.updateHeaderIndicators();
       await syncAppBadgeToSw(this.unreadCount);
+      this.notifyNewInboxItemsOnAndroid(res.items);
     }
   }
 
@@ -572,6 +702,82 @@ class PushNotificationController {
     }
   }
 
+  async handleRequestAndroidNotifPermission() {
+    if (!this.isNativeAndroid || this.isRequestingNativeNotif) return;
+    this.isRequestingNativeNotif = true;
+    this.renderModal();
+    try {
+      const res = await requestAndroidNotificationPermission();
+      this.nativeNotifPermission = res;
+      this.deviceSubscribed = Boolean(res.daCapQuyen);
+      this.updateHeaderIndicators();
+
+      if (res.daCapQuyen) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('✅ Đã bật chế độ nhận thông báo cho ứng dụng Android!', 'success');
+        }
+        void showAndroidLocalNotification({
+          id: 9002,
+          tieuDe: 'Đã bật thông báo thành công',
+          noiDung: 'Ứng dụng Kiểm Tra Trực Tuyến sẽ gửi thông báo lịch thi, điểm số và tin quan trọng cho bạn.'
+        });
+      } else if (res.daMoCaiDat) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('⚙️ Hãy gạt bật "Cho phép thông báo" trong màn hình Cài đặt vừa mở rồi quay lại ứng dụng.', 'info');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast('⚠️ Bạn chưa cho phép nhận thông báo. Nhấn lại nút kích hoạt hoặc mở Cài đặt thông báo để bật.', 'warning');
+        }
+      }
+    } catch {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Không thể mở hộp thoại xin quyền. Đang mở Cài đặt thông báo của máy...', 'warning');
+      }
+      await openAndroidNotificationSettings();
+    } finally {
+      this.isRequestingNativeNotif = false;
+      await this.syncNativeAndroidNotifPermission();
+      this.renderModal();
+    }
+  }
+
+  async handleOpenAndroidNotifSettings() {
+    if (!this.isNativeAndroid) return;
+    const opened = await openAndroidNotificationSettings();
+    if (opened && typeof window.showToast === 'function') {
+      window.showToast('⚙️ Hãy bật mục "Hiển thị thông báo" rồi quay lại ứng dụng.', 'info');
+    }
+  }
+
+  async handleSendAndroidNativeTest() {
+    if (!this.isNativeAndroid || this.isTestingNativeNotif) return;
+    this.isTestingNativeNotif = true;
+    this.renderModal();
+    try {
+      const perm = await this.syncNativeAndroidNotifPermission();
+      if (!perm.daCapQuyen) {
+        await this.handleRequestAndroidNotifPermission();
+        return;
+      }
+      const res = await showAndroidLocalNotification({
+        id: Math.floor(Date.now() % 100000),
+        tieuDe: 'Kiểm tra thông báo Android thành công',
+        noiDung: 'Ứng dụng Kiểm Tra Trực Tuyến đã sẵn sàng nhận thông báo có âm thanh & rung trên máy này.'
+      });
+      if (res.ok) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('✅ Đã gửi thông báo thử nghiệm lên thanh trạng thái Android!', 'success');
+        }
+      } else if (typeof window.showToast === 'function') {
+        window.showToast(res.error || 'Không thể gửi thông báo thử nghiệm.', 'error');
+      }
+    } finally {
+      this.isTestingNativeNotif = false;
+      this.renderModal();
+    }
+  }
+
   async handleMarkRead(notificationId) {
     const res = await markNotificationRead({ notificationId });
     if (res.ok) {
@@ -707,7 +913,86 @@ class PushNotificationController {
     }
   }
 
+  renderNativeAndroidPromptBanner() {
+    if (!this.isNativeAndroid || this.nativeNotifPermission?.daCapQuyen) return '';
+    const isDenied = this.nativeNotifPermission?.trangThai === 'denied';
+    return `
+      <div class="p-3 sm:p-3.5 rounded-2xl ${isDenied ? 'bg-rose-50 border-rose-200' : 'bg-amber-50 border-amber-200'} border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
+        <div class="space-y-0.5 min-w-0">
+          <p class="text-xs sm:text-sm font-black ${isDenied ? 'text-rose-900' : 'text-amber-950'}">
+            ${isDenied ? '🚫 Quyền nhận thông báo đang bị tắt trên Android' : '🔔 Chưa bật quyền nhận thông báo cho ứng dụng'}
+          </p>
+          <p class="text-[11px] sm:text-xs ${isDenied ? 'text-rose-800' : 'text-amber-800'} leading-snug">
+            ${isDenied
+              ? 'Nhấn nút bên dưới để mở thẳng trang Cài đặt thông báo của ứng dụng trên Android và gạt bật.'
+              : 'Kích hoạt quyền nhận thông báo để không bỏ lỡ lịch thi, kết quả và tin quan trọng từ nhà trường.'}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button type="button" onclick="window.pushNotificationController.handleRequestAndroidNotifPermission()" ${this.isRequestingNativeNotif ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+            ${this.isRequestingNativeNotif ? '⏳ Đang yêu cầu...' : (isDenied ? '🔔 Mở bật thông báo' : '🔔 Kích hoạt nhận thông báo')}
+          </button>
+          <button type="button" onclick="window.pushNotificationController.handleOpenAndroidNotifSettings()" class="px-2.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs transition cursor-pointer" title="Mở Cài đặt thông báo của Android">
+            ⚙️ Cài đặt
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   renderDeviceStatusSection() {
+    if (this.isNativeAndroid) {
+      const granted = Boolean(this.nativeNotifPermission?.daCapQuyen);
+      const isDenied = this.nativeNotifPermission?.trangThai === 'denied';
+      const statusPill = granted
+        ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">✅ Đã bật thông báo trên Android APK</span>`
+        : isDenied
+          ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">🚫 Đang tắt quyền thông báo trên Android</span>`
+          : `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">🔕 Chưa bật quyền thông báo trên Android</span>`;
+
+      return `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-black text-slate-900">📱 Quyền thông báo ứng dụng Android</span>
+                ${statusPill}
+              </div>
+              <p class="text-xs text-slate-600">
+                ${granted
+                  ? 'Ứng dụng đã được cấp quyền hiển thị thông báo kèm âm thanh và rung trên thiết bị Android này.'
+                  : 'Hệ thống Android đang chưa cho phép ứng dụng gửi thông báo. Hãy nhấn kích hoạt để yêu cầu quyền ngay.'}
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              ${!granted ? `
+                <button type="button" onclick="window.pushNotificationController.handleRequestAndroidNotifPermission()" ${this.isRequestingNativeNotif ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+                  ${this.isRequestingNativeNotif ? '⏳ Đang yêu cầu...' : '🔔 Yêu cầu bật thông báo'}
+                </button>
+              ` : `
+                <button type="button" onclick="window.pushNotificationController.handleSendAndroidNativeTest()" ${this.isTestingNativeNotif ? 'disabled' : ''} class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+                  ${this.isTestingNativeNotif ? '⏳ Đang gửi...' : '🧪 Gửi thử thông báo'}
+                </button>
+              `}
+              <button type="button" onclick="window.pushNotificationController.handleOpenAndroidNotifSettings()" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs transition cursor-pointer">
+                ⚙️ Cài đặt thông báo máy
+              </button>
+            </div>
+          </div>
+
+          <details class="text-xs text-slate-600">
+            <summary class="cursor-pointer font-semibold text-emerald-700 hover:text-emerald-800 select-none">
+              🤖 Mẹo nhận thông báo ổn định trên Android (Samsung, Xiaomi, Oppo, Vivo)
+            </summary>
+            <ul class="mt-1.5 pl-4 list-disc space-y-1 text-[11px] text-slate-600 leading-relaxed">
+              <li>Nhấn <strong>⚙️ Cài đặt thông báo máy</strong> và đảm bảo mục <strong>Hiển thị thông báo</strong> + kênh <strong>Thông báo Kiểm Tra Trực Tuyến</strong> đều đang bật.</li>
+              <li>Vào <strong>Cài đặt điện thoại → Ứng dụng → Kiểm Tra Trực Tuyến → Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để hệ thống không ngủ đông ứng dụng.</li>
+            </ul>
+          </details>
+        </div>
+      `;
+    }
+
     const loggedIn = this.isLoggedIn();
     const supported = isWebPushSupported();
     const permission = getBrowserPushPermission();
@@ -805,29 +1090,42 @@ class PushNotificationController {
   }
 
   renderDeviceStatusToggleIcon() {
-    const loggedIn = this.isLoggedIn();
-    const supported = isWebPushSupported();
-    const permission = getBrowserPushPermission();
-    const vapidReady = Boolean(this.vapidStatus?.readyToSend);
-
     let dotClass = 'bg-sky-300';
     let statusTitle = 'Trạng thái thiết bị: Chưa bật thông báo đẩy (Nhấn để cài đặt)';
 
-    if (!loggedIn) {
-      dotClass = 'bg-amber-300';
-      statusTitle = 'Trạng thái thiết bị: Chưa đăng nhập (Nhấn để xem)';
-    } else if (!supported) {
-      dotClass = 'bg-slate-400';
-      statusTitle = 'Trạng thái thiết bị: Trình duyệt chưa hỗ trợ Web Push (Nhấn để xem)';
-    } else if (!vapidReady) {
-      dotClass = 'bg-amber-400';
-      statusTitle = 'Trạng thái thiết bị: Chờ cấu hình VAPID trên máy chủ (Nhấn để xem)';
-    } else if (permission === 'denied') {
-      dotClass = 'bg-rose-400';
-      statusTitle = 'Trạng thái thiết bị: Quyền thông báo đang bị chặn (Nhấn để xem hướng dẫn)';
-    } else if (this.deviceSubscribed) {
-      dotClass = 'bg-emerald-400';
-      statusTitle = `Trạng thái thiết bị: Đã bật thông báo đẩy (${Number(this.overview?.myDevicesCount || 1)} thiết bị) — Nhấn để gửi thử / tắt`;
+    if (this.isNativeAndroid) {
+      if (this.nativeNotifPermission?.daCapQuyen) {
+        dotClass = 'bg-emerald-400';
+        statusTitle = 'Android APK: Đã bật quyền nhận thông báo (Nhấn để gửi thử / mở Cài đặt)';
+      } else if (this.nativeNotifPermission?.trangThai === 'denied') {
+        dotClass = 'bg-rose-400';
+        statusTitle = 'Android APK: Quyền thông báo đang bị tắt (Nhấn để bật lại)';
+      } else {
+        dotClass = 'bg-amber-400';
+        statusTitle = 'Android APK: Chưa bật quyền nhận thông báo (Nhấn để kích hoạt)';
+      }
+    } else {
+      const loggedIn = this.isLoggedIn();
+      const supported = isWebPushSupported();
+      const permission = getBrowserPushPermission();
+      const vapidReady = Boolean(this.vapidStatus?.readyToSend);
+
+      if (!loggedIn) {
+        dotClass = 'bg-amber-300';
+        statusTitle = 'Trạng thái thiết bị: Chưa đăng nhập (Nhấn để xem)';
+      } else if (!supported) {
+        dotClass = 'bg-slate-400';
+        statusTitle = 'Trạng thái thiết bị: Trình duyệt chưa hỗ trợ Web Push (Nhấn để xem)';
+      } else if (!vapidReady) {
+        dotClass = 'bg-amber-400';
+        statusTitle = 'Trạng thái thiết bị: Chờ cấu hình VAPID trên máy chủ (Nhấn để xem)';
+      } else if (permission === 'denied') {
+        dotClass = 'bg-rose-400';
+        statusTitle = 'Trạng thái thiết bị: Quyền thông báo đang bị chặn (Nhấn để xem hướng dẫn)';
+      } else if (this.deviceSubscribed) {
+        dotClass = 'bg-emerald-400';
+        statusTitle = `Trạng thái thiết bị: Đã bật thông báo đẩy (${Number(this.overview?.myDevicesCount || 1)} thiết bị) — Nhấn để gửi thử / tắt`;
+      }
     }
 
     const activeClass = this.showDeviceStatusPanel
@@ -1092,7 +1390,7 @@ class PushNotificationController {
 
           <!-- Scrollable Content -->
           <div class="px-2.5 py-2 sm:px-4 sm:py-3 overflow-y-auto flex-1 space-y-2.5 custom-scrollbar">
-            ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : ''}
+            ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : this.renderNativeAndroidPromptBanner()}
             <div>
               ${this.activeTab === 'compose' && canCompose ? this.renderComposeTab() : this.renderInboxTab()}
             </div>

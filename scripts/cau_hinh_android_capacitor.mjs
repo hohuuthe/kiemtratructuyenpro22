@@ -490,12 +490,17 @@ public class CapNhatApkPlugin extends Plugin {
 function buildThongBaoAmThanhPluginJava(packageName) {
   return `package ${packageName};
 
+import android.Manifest;
+import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -506,22 +511,41 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.WebView;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 
-@CapacitorPlugin(name = "ThongBaoAmThanh")
+@CapacitorPlugin(
+    name = "ThongBaoAmThanh",
+    permissions = {
+        @Permission(
+            alias = "notifications",
+            strings = { Manifest.permission.POST_NOTIFICATIONS }
+        )
+    }
+)
 public class ThongBaoAmThanhPlugin extends Plugin {
     public static final String CHANNEL_ID = "kttt_thong_bao_quan_trong";
+    private static final String PREFS_NAME = "kttt_app_prefs";
+    private static final String KEY_NOTIF_ASKED = "da_xin_quyen_thong_bao";
 
     @Override
     public void load() {
@@ -550,6 +574,198 @@ public class ThongBaoAmThanhPlugin extends Plugin {
             channel.setSound(soundUri, audioAttrs);
             manager.createNotificationChannel(channel);
         } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isNotificationPermissionGranted() {
+        Context ctx = getContext();
+        boolean systemEnabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            boolean runtimeGranted = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED;
+            return runtimeGranted && systemEnabled;
+        }
+        return systemEnabled;
+    }
+
+    private void openSystemNotificationSettingsInternal() {
+        Context ctx = getContext();
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+        } else {
+            intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+    }
+
+    @PluginMethod
+    public void kiemTraQuyenThongBao(PluginCall call) {
+        try {
+            boolean granted = isNotificationPermissionGranted();
+            String status;
+            if (granted) {
+                status = "granted";
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                boolean askedBefore = prefs.getBoolean(KEY_NOTIF_ASKED, false);
+                Activity act = getActivity();
+                boolean canRationale = act != null && ActivityCompat.shouldShowRequestPermissionRationale(
+                    act,
+                    Manifest.permission.POST_NOTIFICATIONS
+                );
+                status = (askedBefore && !canRationale) ? "denied" : "prompt";
+            } else {
+                status = "denied";
+            }
+
+            JSObject res = new JSObject();
+            res.put("daCapQuyen", granted);
+            res.put("trangThai", status);
+            res.put("sdkInt", Build.VERSION.SDK_INT);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể kiểm tra quyền thông báo: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void yeuCauQuyenThongBao(PluginCall call) {
+        try {
+            createHighPriorityChannel();
+            if (isNotificationPermissionGranted()) {
+                JSObject res = new JSObject();
+                res.put("daCapQuyen", true);
+                res.put("trangThai", "granted");
+                res.put("daMoCaiDat", false);
+                call.resolve(res);
+                return;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Context ctx = getContext();
+                boolean runtimeGranted = ContextCompat.checkSelfPermission(
+                    ctx,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED;
+
+                if (runtimeGranted) {
+                    // Quyền runtime đã cấp nhưng người dùng tắt thông báo trong Cài đặt máy
+                    openSystemNotificationSettingsInternal();
+                    JSObject res = new JSObject();
+                    res.put("daCapQuyen", false);
+                    res.put("trangThai", "denied");
+                    res.put("daMoCaiDat", true);
+                    call.resolve(res);
+                    return;
+                }
+
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                boolean askedBefore = prefs.getBoolean(KEY_NOTIF_ASKED, false);
+                Activity act = getActivity();
+                boolean canShowDialog = !askedBefore
+                    || (act != null && ActivityCompat.shouldShowRequestPermissionRationale(
+                        act,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ));
+
+                if (!canShowDialog) {
+                    // Android đã chặn hiện lại hộp thoại xin quyền -> mở thẳng Cài đặt thông báo của app
+                    openSystemNotificationSettingsInternal();
+                    JSObject res = new JSObject();
+                    res.put("daCapQuyen", false);
+                    res.put("trangThai", "denied");
+                    res.put("daMoCaiDat", true);
+                    call.resolve(res);
+                    return;
+                }
+
+                prefs.edit().putBoolean(KEY_NOTIF_ASKED, true).apply();
+                requestPermissionForAlias("notifications", call, "xuLyKetQuaQuyenThongBao");
+                return;
+            }
+
+            // Android 12 trở xuống: mở thẳng cài đặt thông báo của ứng dụng
+            openSystemNotificationSettingsInternal();
+            JSObject res = new JSObject();
+            res.put("daCapQuyen", false);
+            res.put("trangThai", "denied");
+            res.put("daMoCaiDat", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể yêu cầu quyền thông báo: " + e.getMessage(), e);
+        }
+    }
+
+    @PermissionCallback
+    private void xuLyKetQuaQuyenThongBao(PluginCall call) {
+        boolean granted = getPermissionState("notifications") == PermissionState.GRANTED
+            && isNotificationPermissionGranted();
+        JSObject res = new JSObject();
+        res.put("daCapQuyen", granted);
+        res.put("trangThai", granted ? "granted" : "denied");
+        res.put("daMoCaiDat", false);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void moCaiDatThongBaoHeThong(PluginCall call) {
+        try {
+            openSystemNotificationSettingsInternal();
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể mở Cài đặt thông báo của ứng dụng: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void hienThiThongBaoLocal(PluginCall call) {
+        try {
+            createHighPriorityChannel();
+            if (!isNotificationPermissionGranted()) {
+                call.reject("Ứng dụng chưa được cấp quyền hiển thị thông báo trên Android.");
+                return;
+            }
+
+            Context ctx = getContext();
+            String tieuDe = call.getString("tieuDe", "Thông báo Kiểm tra Trực tuyến");
+            String noiDung = call.getString("noiDung", "Bạn có thông báo mới từ hệ thống.");
+            int notifId = call.getInt("id", (int) (System.currentTimeMillis() % 1000000));
+
+            Intent launchIntent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            if (launchIntent == null) {
+                launchIntent = new Intent(ctx, MainActivity.class);
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, pendingFlags);
+
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
+                .setSmallIcon(ctx.getApplicationInfo().icon)
+                .setContentTitle(tieuDe)
+                .setContentText(noiDung)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(noiDung))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent);
+
+            NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
+
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("id", notifId);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể hiển thị thông báo hệ thống: " + e.getMessage(), e);
         }
     }
 
@@ -678,13 +894,19 @@ public class ThongBaoAmThanhPlugin extends Plugin {
 function buildMainActivityJava(packageName) {
   return `package ${packageName};
 
+import android.Manifest;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -696,6 +918,9 @@ import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
     private static final int HEADER_STATUS_BAR_COLOR = Color.parseColor("#064E3B");
+    private static final int REQ_POST_NOTIFICATIONS = 9001;
+    private static final String PREFS_NAME = "kttt_app_prefs";
+    private static final String KEY_NOTIF_ASKED = "da_xin_quyen_thong_bao";
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -704,6 +929,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         applySafeSystemBarInsets();
+        requestNotificationPermissionOnFirstLaunch();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
@@ -720,6 +946,24 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+    }
+
+    private void requestNotificationPermissionOnFirstLaunch() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_NOTIF_ASKED, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_NOTIF_ASKED, true).apply();
+        ActivityCompat.requestPermissions(
+            this,
+            new String[]{ Manifest.permission.POST_NOTIFICATIONS },
+            REQ_POST_NOTIFICATIONS
+        );
     }
 
     private void applySafeSystemBarInsets() {
