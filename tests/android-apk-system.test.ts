@@ -22,6 +22,18 @@ import {
   sendFcmBatch,
   ANDROID_HIGH_PRIORITY_CHANNEL_ID
 } from '../functions/_lib/fcmEdge';
+import {
+  isAllowedApiOrigin,
+  onRequest as apiCorsMiddleware
+} from '../functions/_middleware';
+import {
+  onRequestGet as authSessionGet,
+  onRequestOptions as authSessionOptions
+} from '../functions/api/auth/session';
+import {
+  signAuthSession,
+  PERSISTENT_AUTH_SESSION_TTL_SECONDS
+} from '../functions/api/exam/utils';
 
 function createMockApkDb() {
   let storedRow: any = null;
@@ -250,6 +262,11 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     assert.match(soundJava, /public void dongBoPhienNhanThongBaoNen/);
     assert.match(soundJava, /public void xoaPhienNhanThongBaoNen/);
     assert.match(soundJava, /public void moCaiDatPinKhongHanChe/);
+    assert.match(soundJava, /public void luuPhienDangNhap/);
+    assert.match(soundJava, /public void docPhienDangNhap/);
+    assert.match(soundJava, /public void xoaPhienDangNhap/);
+    assert.match(soundJava, /kttt_auth_session_vault/);
+    assert.match(soundJava, /editor\.commit\(\)/);
     assert.match(soundJava, /ACTION_APP_NOTIFICATION_SETTINGS/);
     assert.match(soundJava, /MediaStore\.Downloads/);
 
@@ -397,3 +414,132 @@ test('FCM HTTP v1 engine validates tokens, signs RS256 OAuth JWT, dispatches HIG
   assert.equal(capturedBodies[0].message.android.notification.channel_id, ANDROID_HIGH_PRIORITY_CHANNEL_ID);
   assert.equal(capturedBodies[0].message.android.notification.visibility, 'PUBLIC');
 });
+
+test('API CORS middleware & /api/auth/session allow Capacitor Android APK origin, reject untrusted origins, and support persistent sliding refresh', async () => {
+  assert.equal(isAllowedApiOrigin('https://localhost', 'https://testpro.id.vn/api/auth/session'), true);
+  assert.equal(isAllowedApiOrigin('capacitor://localhost', 'https://testpro.id.vn/api/auth/session'), true);
+  assert.equal(isAllowedApiOrigin('https://testpro.id.vn', 'https://testpro.id.vn/api/auth/session'), true);
+  assert.equal(isAllowedApiOrigin('https://demo.pages.dev', 'https://testpro.id.vn/api/auth/session'), true);
+  assert.equal(isAllowedApiOrigin('https://evil.example.com', 'https://testpro.id.vn/api/auth/session'), false);
+
+  // Middleware preflight for Capacitor Android APK origin
+  const preflightRes = await apiCorsMiddleware({
+    request: new Request('https://testpro.id.vn/api/auth/session', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://localhost' }
+    }),
+    next: async () => new Response('should not reach', { status: 500 })
+  } as any);
+  assert.equal(preflightRes.status, 204);
+  assert.equal(preflightRes.headers.get('Access-Control-Allow-Origin'), 'https://localhost');
+  assert.match(preflightRes.headers.get('Access-Control-Allow-Headers') || '', /Authorization/);
+
+  // Middleware rejects untrusted origin preflight
+  const evilPreflight = await apiCorsMiddleware({
+    request: new Request('https://testpro.id.vn/api/auth/session', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example.com' }
+    }),
+    next: async () => new Response('should not reach', { status: 500 })
+  } as any);
+  assert.equal(evilPreflight.status, 403);
+
+  // Direct OPTIONS handler on /api/auth/session
+  const directOpt = await authSessionOptions({
+    request: new Request('https://testpro.id.vn/api/auth/session', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://localhost' }
+    })
+  } as any);
+  assert.equal(directOpt.status, 204);
+  assert.equal(directOpt.headers.get('Access-Control-Allow-Origin'), 'https://localhost');
+
+  // Verify live session + sliding persistent renewal + revocation on password change
+  const secret = 'test-secret-persistent-session-android-apk-2026';
+  const accountRow: any = {
+    id: 'acc-1',
+    user_id: 'usr-1',
+    username: 'gv_test',
+    password: 'pbkdf2:sha256:100000:aa:bb',
+    role: 'teacher',
+    is_active: 1,
+    expiry_date: null,
+    full_name: 'Nguyễn Văn A',
+    target_audience: 'Giáo viên',
+    donvi: 'THPT A',
+    lop: '12A1',
+    profile_vip: 0,
+    profile_active: 1,
+    profile_expiry_date: null
+  };
+  const mockDb = {
+    connectionUrl: 'mock-session-db',
+    prepare(sql: string) {
+      if (sql.includes('information_schema.columns')) {
+        return { async first() { return { ok: 1 }; } };
+      }
+      return {
+        bind() {
+          return {
+            async first() { return { ...accountRow }; }
+          };
+        }
+      };
+    }
+  };
+
+  // Issue a short-lived token first and verify sliding refresh upgrades to persistent 365-day token
+  const shortToken = await signAuthSession(
+    accountRow,
+    { id: accountRow.id, role: accountRow.role, target_audience: accountRow.target_audience, persistent: true },
+    secret,
+    mockDb.connectionUrl,
+    3600
+  );
+
+  const sessionRes = await authSessionGet({
+    request: new Request('https://testpro.id.vn/api/auth/session', {
+      method: 'GET',
+      headers: {
+        Origin: 'https://localhost',
+        Authorization: `Bearer ${shortToken}`,
+        'X-Persistent-Session': '1'
+      }
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+
+  assert.equal(sessionRes.status, 200);
+  assert.equal(sessionRes.headers.get('Access-Control-Allow-Origin'), 'https://localhost');
+  const sessionBody: any = await sessionRes.json();
+  assert.equal(sessionBody.data?.id, 'acc-1');
+  assert.equal(sessionBody.data?.username, 'gv_test');
+  assert.ok(typeof sessionBody.token === 'string' && sessionBody.token.split('.').length === 3);
+
+  const refreshedPayload = JSON.parse(
+    Buffer.from(sessionBody.token.split('.')[1], 'base64url').toString('utf8')
+  );
+  assert.ok(
+    refreshedPayload.exp - refreshedPayload.iat >= PERSISTENT_AUTH_SESSION_TTL_SECONDS - 60,
+    'Refreshed persistent session should last 365 days'
+  );
+
+  // Revocation check: changing password immediately invalidates even the 365-day token
+  accountRow.password = 'pbkdf2:sha256:100000:cc:dd';
+  const revokedRes = await authSessionGet({
+    request: new Request('https://testpro.id.vn/api/auth/session', {
+      method: 'GET',
+      headers: {
+        Origin: 'https://localhost',
+        Authorization: `Bearer ${sessionBody.token}`
+      }
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+  assert.equal(revokedRes.status, 401);
+
+  // Multi-tenant slug router includes auth/session
+  const slugRouter = fs.readFileSync(path.resolve('functions/[slug]/api/[[path]].ts'), 'utf8');
+  assert.match(slugRouter, /'auth\/session':\s*authSession/);
+});
+

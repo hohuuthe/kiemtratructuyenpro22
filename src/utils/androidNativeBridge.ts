@@ -71,6 +71,24 @@ export interface ThongBaoAmThanhPluginInterface {
   }): Promise<{ ok: boolean; scheduled: boolean }>;
   xoaPhienNhanThongBaoNen(): Promise<{ ok: boolean }>;
   moCaiDatPinKhongHanChe(): Promise<{ ok: boolean }>;
+  luuPhienDangNhap(options: {
+    tenantKey?: string;
+    authToken: string;
+    username?: string;
+    userProfileJson?: string;
+  }): Promise<{ ok: boolean }>;
+  docPhienDangNhap(options?: {
+    tenantKey?: string;
+  }): Promise<{
+    hasSession: boolean;
+    authToken: string;
+    username: string;
+    userProfileJson: string;
+  }>;
+  xoaPhienDangNhap(options?: {
+    tenantKey?: string;
+    keepUsername?: boolean;
+  }): Promise<{ ok: boolean }>;
   phatChuongThongBao(): Promise<{ ok: boolean }>;
   luuTepVaoThuMucTaiXuong(options: {
     tenTep: string;
@@ -237,6 +255,87 @@ export async function openAndroidBatteryOptimizationSettings(): Promise<boolean>
   if (!isNativeAndroidApk()) return false;
   try {
     const res = await ThongBaoAmThanh.moCaiDatPinKhongHanChe();
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export interface AndroidNativeSessionData {
+  hasSession: boolean;
+  authToken: string;
+  username: string;
+  userProfile: Record<string, any> | null;
+}
+
+export async function saveAndroidNativeSession(options: {
+  tenantKey?: string;
+  authToken: string;
+  username?: string;
+  userProfile?: Record<string, any> | null;
+}): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const safeProfile = options.userProfile
+      ? {
+          id: options.userProfile.id || '',
+          user_id: options.userProfile.user_id || options.userProfile.id || '',
+          username: options.userProfile.username || options.username || '',
+          role: options.userProfile.role || 'user',
+          target_audience: options.userProfile.target_audience || 'Học sinh',
+          full_name: options.userProfile.full_name || options.userProfile.username || '',
+          donvi: options.userProfile.donvi || '',
+          lop: options.userProfile.lop || '',
+          is_vip: Boolean(options.userProfile.is_vip)
+        }
+      : null;
+    const res = await ThongBaoAmThanh.luuPhienDangNhap({
+      tenantKey: String(options.tenantKey || 'default'),
+      authToken: String(options.authToken || ''),
+      username: String(options.username || ''),
+      userProfileJson: safeProfile ? JSON.stringify(safeProfile) : ''
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function loadAndroidNativeSession(tenantKey = 'default'): Promise<AndroidNativeSessionData | null> {
+  if (!isNativeAndroidApk()) return null;
+  try {
+    const res = await ThongBaoAmThanh.docPhienDangNhap({
+      tenantKey: String(tenantKey || 'default')
+    });
+    let userProfile: Record<string, any> | null = null;
+    if (res?.userProfileJson) {
+      try {
+        const parsed = JSON.parse(res.userProfileJson);
+        if (parsed && typeof parsed === 'object' && parsed.id) {
+          userProfile = parsed;
+        }
+      } catch {
+        userProfile = null;
+      }
+    }
+    return {
+      hasSession: Boolean(res?.hasSession && res?.authToken),
+      authToken: String(res?.authToken || ''),
+      username: String(res?.username || ''),
+      userProfile
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearAndroidNativeSession(tenantKey = 'default', keepUsername = true): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const res = await ThongBaoAmThanh.xoaPhienDangNhap({
+      tenantKey: String(tenantKey || 'default'),
+      keepUsername
+    });
     return Boolean(res?.ok);
   } catch {
     return false;

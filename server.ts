@@ -49,7 +49,8 @@ import { onRequestPost as sendPushNotificationPost } from './functions/api/send-
 import { onRequestGet as notificationsGet, onRequestPost as notificationsPost } from './functions/api/notifications';
 import { onRequestGet as androidApkVersionGet, onRequestPost as androidApkVersionPost, onRequestOptions as androidApkVersionOptions } from './functions/api/android-apk-version';
 import { normalizedHeaderBranding } from './src/header-branding-policy.js';
-import { signAuthSession as signCloudflareAuthSession } from './functions/api/exam/utils';
+import { signAuthSession as signCloudflareAuthSession, PERSISTENT_AUTH_SESSION_TTL_SECONDS, DEFAULT_AUTH_SESSION_TTL_SECONDS } from './functions/api/exam/utils';
+import { isAllowedApiOrigin } from './functions/_middleware';
 import { normalizeDatabaseUrl } from './functions/api/neon-adapter';
 import { normalizeQuestionType, validateQuestionAnswer } from './src/exam-grading-core.js';
 
@@ -229,6 +230,28 @@ async function startServer() {
     }
     const normalizedDbUrl = databaseUrl ? normalizeDatabaseUrl(databaseUrl) : '';
     tenantStorage.run({tenantSlug:slug,databaseUrl:normalizedDbUrl},()=>next());
+  });
+
+  // Allowlisted CORS cho Capacitor Android APK (https://localhost) & domain chính thức trên mọi API
+  app.use((req, res, next) => {
+    const isApiReq = req.path.startsWith('/api/') || req.path === '/api' || /^\/[^/]+\/api(\/|$)/.test(req.path);
+    if (!isApiReq) return next();
+    const origin = String(req.headers.origin || '');
+    const fullUrl = `${req.protocol}://${req.get('host') || 'localhost'}${req.originalUrl}`;
+    if (origin && isAllowedApiOrigin(origin, fullUrl)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Tenant-Slug, X-Account-Authorization, X-Requested-With, X-APK-Admin-Secret, X-Persistent-Session');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      res.vary('Origin');
+    }
+    if (req.method === 'OPTIONS') {
+      if (origin && !isAllowedApiOrigin(origin, fullUrl)) {
+        return res.status(403).end();
+      }
+      return res.status(204).end();
+    }
+    return next();
   });
 
   // Áp dụng Rate Limit vào các tuyến API
@@ -796,18 +819,21 @@ async function startServer() {
       account.target_audience = finalTargetAudience;
       account.full_name = finalFullName;
       
+      const isPersistent = Boolean(req.body?.persistent === true || req.body?.remember === true);
+      const sessionTtl = isPersistent ? PERSISTENT_AUTH_SESSION_TTL_SECONDS : DEFAULT_AUTH_SESSION_TTL_SECONDS;
       const secret = await getServerSecret();
       const token = signJWTSync({ 
           id: account.id,
           auth_state: crypto.createHash('sha256').update(accountSessionMaterial(account)).digest('hex'),
-          exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+          exp: Math.floor(Date.now() / 1000) + sessionTtl,
           user_id: account.user_id || account.id,
           role: account.role, 
           target_audience: finalTargetAudience,
           full_name: finalFullName,
           username: account.username,
           donvi: account.donvi || '',
-          lop: account.lop || ''
+          lop: account.lop || '',
+          persistent: isPersistent
       }, secret);
       
       const { password: _passwordHash, ...safeAccount } = account;
@@ -839,11 +865,31 @@ async function startServer() {
       const expected=crypto.createHash('sha256').update(accountSessionMaterial(row)).digest('hex');
       if(expected!==claims.auth_state) return res.status(401).json({error:"Phiên đăng nhập đã hết hạn hoặc không còn hiệu lực."});
       const audience=row.target_audience||(String(row.role).toLowerCase()==='admin'?'Quản trị viên':['teacher','giáo viên'].includes(String(row.role).toLowerCase())?'Giáo viên':'Học sinh');
+      const wantsPersistent = Boolean(claims.persistent) || req.headers['x-persistent-session'] === '1';
+      const nowSec = Math.floor(Date.now() / 1000);
+      const remainingSec = Number(claims.exp || 0) - nowSec;
+      let refreshedToken: string | undefined;
+      if ((wantsPersistent && remainingSec < 300 * 24 * 3600) || (!wantsPersistent && remainingSec < 6 * 3600)) {
+        const ttl = wantsPersistent ? PERSISTENT_AUTH_SESSION_TTL_SECONDS : DEFAULT_AUTH_SESSION_TTL_SECONDS;
+        refreshedToken = signJWTSync({
+          id: row.id,
+          auth_state: expected,
+          exp: nowSec + ttl,
+          user_id: row.user_id || row.id,
+          role: row.role,
+          target_audience: audience,
+          full_name: row.full_name || row.username,
+          username: row.username,
+          donvi: row.donvi || '',
+          lop: row.lop || '',
+          persistent: wantsPersistent
+        }, await getServerSecret());
+      }
       return res.json({data:{
         id:row.id,user_id:row.user_id||row.id,username:row.username,role:row.role,
         target_audience:audience,full_name:row.full_name||row.username,
         donvi:row.donvi||'',lop:row.lop||'',is_vip:false
-      },error:null});
+      },...(refreshedToken ? { token: refreshedToken } : {}),error:null});
     } catch {
       return res.status(503).json({error:"Không thể xác minh phiên đăng nhập."});
     }

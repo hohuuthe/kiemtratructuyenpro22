@@ -1,3 +1,4 @@
+- Lưu bền vững tài khoản và phiên đăng nhập trên ứng dụng Android APK cho đến khi người dùng bấm Đăng xuất (khắc phục lỗi CORS khi khôi phục phiên, lưu kép vào bộ nhớ riêng của Android và tự động gia hạn phiên an toàn).
 - Hỗ trợ nhận thông báo đẩy trên mọi nền tảng ngay cả khi thoát app, đóng ứng dụng và tắt màn hình (FCM + dịch vụ chạy nền Android + Web Push).
 - Hiển thị chính xác phiên bản APK và thời gian xuất bản ngay phía dưới tiêu đề chính.
 - Tự động yêu cầu bật quyền nhận thông báo khi cài ứng dụng Android APK và bổ sung nút kích hoạt/mở Cài đặt thông báo ngay trong Trung tâm thông báo đẩy.

@@ -10,6 +10,7 @@ import * as r3 from '../../api/ai/generate';
 import * as r4 from '../../api/auth/change-password';
 import * as r5 from '../../api/auth/login';
 import * as r6 from '../../api/auth/register';
+import * as authSession from '../../api/auth/session';
 import * as r7 from '../../api/bootstrap';
 import * as r8 from '../../api/config';
 import * as r9 from '../../api/db';
@@ -65,6 +66,7 @@ const handlers: Record<string, any> = {
   'auth/change-password': r4,
   'auth/login': r5,
   'auth/register': r6,
+  'auth/session': authSession,
   'bootstrap': r7,
   'config': r8,
   'db': r9,

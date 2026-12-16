@@ -102,6 +102,12 @@ import {
     normalizeLatexInput, 
     SCIENTIFIC_FORMULA_SAMPLE_SUITE 
 } from './scientific-formula-engine.ts';
+import {
+    isNativeAndroidApk,
+    saveAndroidNativeSession,
+    loadAndroidNativeSession,
+    clearAndroidNativeSession
+} from './utils/androidNativeBridge.ts';
 
 if (typeof window !== 'undefined') {
     window.renderScientificContent = renderScientificContent;
@@ -1691,15 +1697,23 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                 try { localStorage.removeItem('appSettings'); } catch (_) {}
                 console.log('Initializing application components...');
                 
+                // Khôi phục phiên từ kho lưu trữ native Android (SharedPreferences) nếu WebView bị dọn localStorage
+                await hydrateAndroidPersistedSession();
+
                 // Kiểm tra và tự động đăng nhập nếu đã lưu (Làm sớm để tránh flicker)
-                if (localStorage.getItem(window.tenantStorageKey('is_auto_login')) === 'true') {
+                const shouldAutoRestore =
+                    localStorage.getItem(window.tenantStorageKey('is_auto_login')) === 'true' ||
+                    (isNativeAndroidApk() && Boolean(localStorage.getItem(window.tenantStorageKey('auth_token'))));
+                if (shouldAutoRestore) {
                     console.log('Attempting auto-login...');
                     try {
                         await adminLogin(true);
                     } catch (err) {
                         console.error('Auto-login failed:', err);
-                        document.getElementById('login-btn')?.classList.remove('hidden');
-                        await loadData().catch(e => console.error('Data loading failed:', e));
+                        if (!currentUser) {
+                            document.getElementById('login-btn')?.classList.remove('hidden');
+                            await loadData().catch(e => console.error('Data loading failed:', e));
+                        }
                     }
                 } else {
                     await loadData().catch(err => console.error('Data loading failed:', err));
@@ -1955,7 +1969,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
         function showAdminLoginModal() {
             const savedUsername = localStorage.getItem(window.tenantStorageKey('remember_username')) || '';
             const savedPassword = '';
-            const isRemembered = localStorage.getItem(window.tenantStorageKey('is_auto_login')) !== 'false' ? 'checked' : '';
+            const isRemembered = (isNativeAndroidApk() || localStorage.getItem(window.tenantStorageKey('is_auto_login')) !== 'false') ? 'checked' : '';
 
             const modalContent = `
                 <div class="p-8 text-center w-full mx-auto">
@@ -1965,7 +1979,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                     
                     <form onsubmit="event.preventDefault(); adminLogin();" class="space-y-4 text-left">
                         <div>
-                            <input type="text" id="login-username" name="username" autocomplete="username" value="${savedUsername}" placeholder="Tên đăng nhập" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
+                            <input type="text" id="login-username" name="username" autocomplete="username" value="${escapeHTML(savedUsername)}" placeholder="Tên đăng nhập" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
                         </div>
                         <div class="relative">
                             <input type="password" id="global-admin-password" name="password" autocomplete="current-password" value="${savedPassword}" placeholder="Nhập mật khẩu" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg pr-12">
@@ -1975,7 +1989,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                         </div>
                         <div class="flex items-center mt-2">
                             <input type="checkbox" id="login-remember" ${isRemembered} class="w-4 h-4 text-purple-600 bg-gray-100 border-gray-300 rounded focus:ring-purple-500">
-                            <label for="login-remember" class="ml-2 text-sm font-medium text-gray-700">Lưu tài khoản và mật khẩu</label>
+                            <label for="login-remember" class="ml-2 text-sm font-medium text-gray-700">Ghi nhớ phiên đăng nhập đến khi đăng xuất</label>
                         </div>
                         
                         <div class="mt-6 flex justify-end gap-3">
@@ -2231,34 +2245,230 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             }
         }
 
+        function getCurrentTenantVaultKey() {
+            return String(window.__CURRENT_TENANT_SLUG || 'default');
+        }
+
+        function buildSafeCachedUserProfile(user) {
+            if (!user || !user.id) return null;
+            return {
+                id: user.id,
+                user_id: user.user_id || user.id,
+                username: user.username || '',
+                role: user.role || 'user',
+                target_audience: user.target_audience || 'Học sinh',
+                full_name: user.full_name || user.username || '',
+                donvi: user.donvi || '',
+                lop: user.lop || '',
+                is_vip: Boolean(user.is_vip)
+            };
+        }
+
+        function readCachedUserProfile() {
+            try {
+                const raw = localStorage.getItem(window.tenantStorageKey('saved_user_profile'));
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                return parsed && typeof parsed === 'object' && parsed.id ? parsed : null;
+            } catch {
+                return null;
+            }
+        }
+
+        async function persistAuthSessionEverywhere(token, userObj, username) {
+            const safeProfile = buildSafeCachedUserProfile(userObj);
+            const finalUsername = String(username || safeProfile?.username || '').trim();
+            // Never persist the plaintext password in browser storage.
+            // The signed auth token is the only persisted login credential.
+            localStorage.removeItem(window.tenantStorageKey('remember_password'));
+            if (finalUsername) {
+                localStorage.setItem(window.tenantStorageKey('remember_username'), finalUsername);
+            }
+            if (token) {
+                localStorage.setItem(window.tenantStorageKey('auth_token'), token);
+                localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'true');
+            }
+            if (safeProfile) {
+                try {
+                    localStorage.setItem(window.tenantStorageKey('saved_user_profile'), JSON.stringify(safeProfile));
+                } catch {}
+            }
+            if (isNativeAndroidApk() && token) {
+                await saveAndroidNativeSession({
+                    tenantKey: getCurrentTenantVaultKey(),
+                    authToken: token,
+                    username: finalUsername,
+                    userProfile: safeProfile
+                }).catch(() => {});
+            }
+        }
+
+        function clearAuthSessionEverywhere(keepUsername = true) {
+            localStorage.removeItem(window.tenantStorageKey('auth_token'));
+            localStorage.removeItem(window.tenantStorageKey('saved_user_profile'));
+            localStorage.removeItem(window.tenantStorageKey('remember_password'));
+            localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'false');
+            if (!keepUsername) {
+                localStorage.removeItem(window.tenantStorageKey('remember_username'));
+            }
+            if (isNativeAndroidApk()) {
+                clearAndroidNativeSession(getCurrentTenantVaultKey(), keepUsername).catch(() => {});
+            }
+        }
+
+        async function hydrateAndroidPersistedSession() {
+            if (!isNativeAndroidApk()) return;
+            try {
+                const existingToken = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+                const existingAuto = localStorage.getItem(window.tenantStorageKey('is_auto_login'));
+                if (existingToken && existingAuto === 'true') {
+                    // Đồng bộ dự phòng ngược sang kho native nếu người dùng đăng nhập từ bản cũ
+                    const cachedProfile = readCachedUserProfile();
+                    const savedUser = localStorage.getItem(window.tenantStorageKey('remember_username')) || cachedProfile?.username || '';
+                    saveAndroidNativeSession({
+                        tenantKey: getCurrentTenantVaultKey(),
+                        authToken: existingToken,
+                        username: savedUser,
+                        userProfile: cachedProfile
+                    }).catch(() => {});
+                    return;
+                }
+                const nativeSession = await loadAndroidNativeSession(getCurrentTenantVaultKey());
+                if (nativeSession?.username && !localStorage.getItem(window.tenantStorageKey('remember_username'))) {
+                    localStorage.setItem(window.tenantStorageKey('remember_username'), nativeSession.username);
+                }
+                if (nativeSession?.hasSession && nativeSession.authToken) {
+                    localStorage.setItem(window.tenantStorageKey('auth_token'), nativeSession.authToken);
+                    localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'true');
+                    if (nativeSession.userProfile) {
+                        localStorage.setItem(
+                            window.tenantStorageKey('saved_user_profile'),
+                            JSON.stringify(nativeSession.userProfile)
+                        );
+                    }
+                }
+            } catch (err) {
+                console.warn('[AuthSession] Không thể đọc kho phiên Android:', err);
+            }
+        }
+
+        let pendingSessionReverifyBound = false;
+        function scheduleDeferredSessionReverify() {
+            if (pendingSessionReverifyBound || typeof window === 'undefined') return;
+            pendingSessionReverifyBound = true;
+            const retryHandler = async () => {
+                const savedToken = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+                if (!savedToken) return;
+                try {
+                    const res = await fetch('/api/auth/session', {
+                        headers: {
+                            'Authorization': 'Bearer ' + savedToken,
+                            'X-Persistent-Session': '1'
+                        },
+                        cache: 'no-store'
+                    });
+                    if (res.status === 401 || res.status === 403) {
+                        pendingSessionReverifyBound = false;
+                        window.removeEventListener('online', retryHandler);
+                        document.removeEventListener('visibilitychange', onVis);
+                        clearAuthSessionEverywhere(true);
+                        if (currentUser && typeof window.adminLogout === 'function') {
+                            window.adminLogout();
+                        }
+                        return;
+                    }
+                    const json = await res.json().catch(() => null);
+                    if (res.ok && json?.data) {
+                        pendingSessionReverifyBound = false;
+                        window.removeEventListener('online', retryHandler);
+                        document.removeEventListener('visibilitychange', onVis);
+                        const nextToken = json.token || savedToken;
+                        await persistAuthSessionEverywhere(nextToken, json.data, json.data.username);
+                        const hadUser = Boolean(currentUser);
+                        currentUser = json.data;
+                        window.currentUser = currentUser;
+                        const roleLower = String(currentUser.role || '').toLowerCase();
+                        const audienceLower = String(currentUser.target_audience || '').toLowerCase();
+                        isAdminLoggedIn = roleLower === 'admin' || audienceLower === 'admin' || audienceLower === 'quản trị viên';
+                        isTeacherLoggedIn = !isAdminLoggedIn && (roleLower === 'teacher' || roleLower === 'giáo viên' || audienceLower === 'giáo viên');
+                        window.isAdminLoggedIn = isAdminLoggedIn;
+                        window.isTeacherLoggedIn = isTeacherLoggedIn;
+                        if (!hadUser) {
+                            await handleSuccessfulLogin();
+                        } else if (typeof window.onPushAuthStateChanged === 'function') {
+                            window.onPushAuthStateChanged();
+                        }
+                    }
+                } catch {
+                    // Vẫn chưa có mạng, giữ nguyên phiên để thử lại lần sau
+                }
+            };
+            const onVis = () => {
+                if (document.visibilityState === 'visible') retryHandler();
+            };
+            window.addEventListener('online', retryHandler);
+            document.addEventListener('visibilitychange', onVis);
+        }
+
+        function applyUserSessionRoles(userObj) {
+            currentUser = userObj;
+            window.currentUser = currentUser;
+            const roleLower = String(currentUser.role || '').toLowerCase();
+            const audienceLower = String(currentUser.target_audience || '').toLowerCase();
+            isAdminLoggedIn = roleLower === 'admin' || audienceLower === 'admin' || audienceLower === 'quản trị viên';
+            isTeacherLoggedIn = !isAdminLoggedIn && (roleLower === 'teacher' || roleLower === 'giáo viên' || audienceLower === 'giáo viên');
+            window.isAdminLoggedIn = isAdminLoggedIn;
+            window.isTeacherLoggedIn = isTeacherLoggedIn;
+        }
+
         window.adminLogin = async function adminLogin(isAutoLogin = false) {
             if (isAutoLogin) {
-                const savedToken = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+                let savedToken = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+                if (!savedToken && isNativeAndroidApk()) {
+                    await hydrateAndroidPersistedSession();
+                    savedToken = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+                }
                 if (savedToken) {
                     try {
                         const sessionRes = await fetch('/api/auth/session', {
-                            headers: { 'Authorization': 'Bearer ' + savedToken },
+                            headers: {
+                                'Authorization': 'Bearer ' + savedToken,
+                                'X-Persistent-Session': '1'
+                            },
                             cache: 'no-store'
                         });
                         const sessionJson = await sessionRes.json().catch(() => null);
                         if (sessionRes.ok && sessionJson?.data) {
-                            currentUser = sessionJson.data;
-                            window.currentUser = currentUser;
-                            const roleLower = String(currentUser.role || '').toLowerCase();
-                            const audienceLower = String(currentUser.target_audience || '').toLowerCase();
-                            isAdminLoggedIn = roleLower === 'admin' || audienceLower === 'admin' || audienceLower === 'quản trị viên';
-                            isTeacherLoggedIn = !isAdminLoggedIn && (roleLower === 'teacher' || roleLower === 'giáo viên' || audienceLower === 'giáo viên');
-                            window.isAdminLoggedIn = isAdminLoggedIn;
-                            window.isTeacherLoggedIn = isTeacherLoggedIn;
+                            const activeToken = sessionJson.token || savedToken;
+                            await persistAuthSessionEverywhere(activeToken, sessionJson.data, sessionJson.data.username);
+                            applyUserSessionRoles(sessionJson.data);
                             await handleSuccessfulLogin();
                             return;
                         }
+                        if (sessionRes.status === 401 || sessionRes.status === 403) {
+                            // Máy chủ xác nhận phiên đã bị thu hồi / đổi mật khẩu / khóa tài khoản
+                            clearAuthSessionEverywhere(true);
+                            await loadData().catch(err => console.error('Data loading failed:', err));
+                            return;
+                        }
+                        // Lỗi tạm thời từ máy chủ (5xx / mạng chập chờn): KHÔNG xóa phiên đăng nhập đã lưu!
+                        console.warn('[AuthSession] Tạm thời không thể xác minh phiên (HTTP ' + sessionRes.status + '), giữ nguyên phiên đã lưu.');
                     } catch (error) {
-                        console.warn('[AuthSession] Không thể khôi phục phiên:', error);
+                        // Lỗi mạng / ngoại tuyến: KHÔNG xóa auth_token; khôi phục tạm từ hồ sơ đã lưu và tự xác minh lại khi có mạng
+                        console.warn('[AuthSession] Ngoại tuyến hoặc lỗi mạng khi khôi phục phiên, giữ nguyên phiên đã lưu:', error);
                     }
-                    localStorage.removeItem(window.tenantStorageKey('auth_token'));
+                    const cachedProfile = readCachedUserProfile();
+                    scheduleDeferredSessionReverify();
+                    if (cachedProfile) {
+                        applyUserSessionRoles(cachedProfile);
+                        await handleSuccessfulLogin();
+                        return;
+                    }
+                    await loadData().catch(err => console.error('Data loading failed:', err));
+                    return;
                 }
                 localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'false');
+                await loadData().catch(err => console.error('Data loading failed:', err));
                 return;
             }
             const usernameInput = document.getElementById('login-username');
@@ -2268,6 +2478,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
 
             const username = usernameInput ? usernameInput.value.trim() : '';
             const password = passwordInput ? passwordInput.value : '';
+            const shouldPersistSession = isNativeAndroidApk() || (rememberCheckbox ? Boolean(rememberCheckbox.checked) : true);
             
             if (!username || !password) {
                 if (!isAutoLogin) showToast('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu!', 'error');
@@ -2284,7 +2495,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 const response = await fetch('/api/auth/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
+                    body: JSON.stringify({ username, password, persistent: shouldPersistSession })
                 });
 
                 let data, error, token;
@@ -2335,17 +2546,17 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 // The signed auth token is the only persisted login credential.
                 localStorage.setItem(window.tenantStorageKey('remember_username'), username);
                 localStorage.removeItem(window.tenantStorageKey('remember_password'));
-                localStorage.setItem(window.tenantStorageKey('is_auto_login'), token ? 'true' : 'false');
-
-                if (token) localStorage.setItem(window.tenantStorageKey('auth_token'), token);
-                currentUser = data;
-                window.currentUser = currentUser;
-                const roleLower = String(data.role || '').toLowerCase();
-                const audienceLower = String(data.target_audience || '').toLowerCase();
-                isAdminLoggedIn = (roleLower === 'admin' || audienceLower === 'admin' || audienceLower === 'quản trị viên');
-                isTeacherLoggedIn = !isAdminLoggedIn && (audienceLower === 'giáo viên' || roleLower === 'teacher' || roleLower === 'giáo viên');
-                window.isAdminLoggedIn = isAdminLoggedIn;
-                window.isTeacherLoggedIn = isTeacherLoggedIn;
+                if (token && shouldPersistSession) {
+                    await persistAuthSessionEverywhere(token, data, username);
+                } else {
+                    localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'false');
+                    if (token) localStorage.setItem(window.tenantStorageKey('auth_token'), token);
+                    localStorage.removeItem(window.tenantStorageKey('saved_user_profile'));
+                    if (isNativeAndroidApk()) {
+                        clearAndroidNativeSession(getCurrentTenantVaultKey(), true).catch(() => {});
+                    }
+                }
+                applyUserSessionRoles(data);
                 
                 await handleSuccessfulLogin();
             } catch (err) {
@@ -2955,7 +3166,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             if (typeof window.__resetQrAnswerCards === 'function') window.__resetQrAnswerCards();
             if (typeof window.__resetLuckyWheel === 'function') window.__resetLuckyWheel();
             if (typeof window.__resetInteractiveBoards === 'function') window.__resetInteractiveBoards();
-            localStorage.removeItem(window.tenantStorageKey('auth_token'));
+            clearAuthSessionEverywhere(true);
             isAdminLoggedIn = false;
             isTeacherLoggedIn = false;
             currentUser = null;
@@ -3053,6 +3264,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             // Xóa mọi dấu vết đăng nhập cũ, kể cả plaintext password từ các phiên bản legacy.
             localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'false');
             localStorage.removeItem(window.tenantStorageKey('remember_password'));
+            localStorage.removeItem(window.tenantStorageKey('saved_user_profile'));
             
             // Ẩn auth status, hiện nút login
             document.getElementById('auth-status')?.classList.add('hidden');

@@ -1,6 +1,6 @@
 import { consumeSecurityAttempt, clearSecurityAttempts } from '../../../src/security-rate-limit';
 import { getAccountAccessStatus } from '../../../src/account-expiry';
-import { signAuthSession, isLiveAccount, getDynamicSecret, verifyPassword, hashPasswordPBKDF2, getDatabase, ensureUserVipColumn } from '../exam/utils';
+import { signAuthSession, PERSISTENT_AUTH_SESSION_TTL_SECONDS, DEFAULT_AUTH_SESSION_TTL_SECONDS, isLiveAccount, getDynamicSecret, verifyPassword, hashPasswordPBKDF2, getDatabase, ensureUserVipColumn } from '../exam/utils';
 
 interface Env {
   NEON_DATABASE_URL?: string;
@@ -37,7 +37,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Tenant-Slug, X-Persistent-Session',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Content-Type': 'application/json'
   };
@@ -118,7 +118,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     account.full_name = finalFullName;
     account.is_vip = Boolean(Number(account.is_vip || 0));
 
-    // Ký JWT
+    // Ký JWT (hỗ trợ phiên lưu dài hạn cho Android APK & "Ghi nhớ đăng nhập"; vẫn thu hồi tức thì nếu khóa/đổi mật khẩu/hết hạn nhờ authProof)
+    const isPersistent = Boolean(body?.persistent === true || body?.remember === true);
+    const sessionTtl = isPersistent ? PERSISTENT_AUTH_SESSION_TTL_SECONDS : DEFAULT_AUTH_SESSION_TTL_SECONDS;
     const SECRET = await getDynamicSecret(db, env.JWT_SECRET);
     const token = await signAuthSession(account, { 
         id: account.id,
@@ -130,7 +132,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         donvi: account.donvi || '',
         lop: account.lop || '',
         is_vip: account.is_vip,
-    }, SECRET, String(db.connectionUrl || ''));
+        persistent: isPersistent,
+    }, SECRET, String(db.connectionUrl || ''), sessionTtl);
 
     // Never return password hashes to the browser, even after successful login.
     const { password: _passwordHash, ...safeAccount } = account;
@@ -150,7 +153,7 @@ export const onRequestOptions: PagesFunction = async () => {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Tenant-Slug, X-Persistent-Session',
         'Access-Control-Allow-Methods': 'POST, OPTIONS'
       }
     });

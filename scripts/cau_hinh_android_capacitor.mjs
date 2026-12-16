@@ -903,6 +903,94 @@ public class ThongBaoAmThanhPlugin extends Plugin {
         }
     }
 
+    private static final String AUTH_VAULT_PREFS = "kttt_auth_session_vault";
+
+    private String sanitizeTenantVaultKey(String rawKey) {
+        if (rawKey == null || rawKey.trim().isEmpty()) {
+            return "default";
+        }
+        String cleaned = rawKey.trim().replaceAll("[^a-zA-Z0-9_-]", "_");
+        return cleaned.isEmpty() ? "default" : cleaned;
+    }
+
+    @PluginMethod
+    public void luuPhienDangNhap(PluginCall call) {
+        try {
+            String tenantKey = sanitizeTenantVaultKey(call.getString("tenantKey", "default"));
+            String authToken = call.getString("authToken", "").trim();
+            String username = call.getString("username", "").trim();
+            String userProfileJson = call.getString("userProfileJson", "").trim();
+
+            SharedPreferences prefs = getContext().getSharedPreferences(AUTH_VAULT_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
+            if (authToken.isEmpty()) {
+                editor.remove("token_" + tenantKey);
+                editor.remove("profile_" + tenantKey);
+                editor.putBoolean("auto_" + tenantKey, false);
+            } else {
+                editor.putString("token_" + tenantKey, authToken);
+                editor.putBoolean("auto_" + tenantKey, true);
+                if (!username.isEmpty()) {
+                    editor.putString("username_" + tenantKey, username);
+                }
+                if (!userProfileJson.isEmpty()) {
+                    editor.putString("profile_" + tenantKey, userProfileJson);
+                }
+                editor.putLong("saved_at_" + tenantKey, System.currentTimeMillis());
+            }
+            boolean committed = editor.commit();
+            JSObject res = new JSObject();
+            res.put("ok", committed);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể lưu phiên đăng nhập trên thiết bị: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void docPhienDangNhap(PluginCall call) {
+        try {
+            String tenantKey = sanitizeTenantVaultKey(call.getString("tenantKey", "default"));
+            SharedPreferences prefs = getContext().getSharedPreferences(AUTH_VAULT_PREFS, Context.MODE_PRIVATE);
+            String authToken = prefs.getString("token_" + tenantKey, "");
+            String username = prefs.getString("username_" + tenantKey, "");
+            String userProfileJson = prefs.getString("profile_" + tenantKey, "");
+            boolean autoLogin = prefs.getBoolean("auto_" + tenantKey, false);
+
+            JSObject res = new JSObject();
+            res.put("hasSession", autoLogin && authToken != null && !authToken.isEmpty());
+            res.put("authToken", authToken != null ? authToken : "");
+            res.put("username", username != null ? username : "");
+            res.put("userProfileJson", userProfileJson != null ? userProfileJson : "");
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể đọc phiên đăng nhập đã lưu: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void xoaPhienDangNhap(PluginCall call) {
+        try {
+            String tenantKey = sanitizeTenantVaultKey(call.getString("tenantKey", "default"));
+            boolean keepUsername = Boolean.TRUE.equals(call.getBoolean("keepUsername", true));
+            SharedPreferences prefs = getContext().getSharedPreferences(AUTH_VAULT_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit()
+                .remove("token_" + tenantKey)
+                .remove("profile_" + tenantKey)
+                .remove("saved_at_" + tenantKey)
+                .putBoolean("auto_" + tenantKey, false);
+            if (!keepUsername) {
+                editor.remove("username_" + tenantKey);
+            }
+            boolean committed = editor.commit();
+            JSObject res = new JSObject();
+            res.put("ok", committed);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể xóa phiên đăng nhập trên thiết bị: " + e.getMessage(), e);
+        }
+    }
+
     @PluginMethod
     public void phatChuongThongBao(PluginCall call) {
         try {

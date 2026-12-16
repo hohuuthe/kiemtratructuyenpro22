@@ -96,11 +96,23 @@ async function accountProof(account: any, secret: string, tenantKey = ''): Promi
       new TextEncoder().encode(JSON.stringify(parts)));
     return Array.from(new Uint8Array(signature)).map(v => v.toString(16).padStart(2, '0')).join('');
 }
-export async function signAuthSession(account: any, claims: any, secret: string, tenantKey = ''): Promise<string> {
+export const DEFAULT_AUTH_SESSION_TTL_SECONDS = 12 * 3600;
+export const PERSISTENT_AUTH_SESSION_TTL_SECONDS = 365 * 24 * 3600;
+
+export async function signAuthSession(
+    account: any,
+    claims: any,
+    secret: string,
+    tenantKey = '',
+    ttlSeconds: number = DEFAULT_AUTH_SESSION_TTL_SECONDS
+): Promise<string> {
     if (!isLiveAccount(account)) throw new Error('Account inactive or expired');
     const now = Math.floor(Date.now() / 1000);
+    const boundedTtl = Number.isFinite(Number(ttlSeconds)) && Number(ttlSeconds) > 0
+        ? Math.min(Math.floor(Number(ttlSeconds)), PERSISTENT_AUTH_SESSION_TTL_SECONDS)
+        : DEFAULT_AUTH_SESSION_TTL_SECONDS;
     const proof = await accountProof(account, secret, tenantKey);
-    return signJWT({...claims, tokenType:'auth', authProof:proof, iat:now, exp:now + 12*3600}, secret);
+    return signJWT({...claims, tokenType:'auth', authProof:proof, iat:now, exp:now + boundedTtl}, secret);
 }
 const vipSchemaReady = new Set<string>();
 export async function ensureUserVipColumn(db: any) {
