@@ -47,6 +47,7 @@ import { onRequestGet as pushPublicKeyGet } from './functions/api/push-public-ke
 import { onRequestGet as pushSubsGet, onRequestPost as pushSubsPost, onRequestDelete as pushSubsDelete } from './functions/api/push-subscriptions';
 import { onRequestPost as sendPushNotificationPost } from './functions/api/send-push-notification';
 import { onRequestGet as notificationsGet, onRequestPost as notificationsPost } from './functions/api/notifications';
+import { onRequestGet as androidApkVersionGet, onRequestPost as androidApkVersionPost, onRequestOptions as androidApkVersionOptions } from './functions/api/android-apk-version';
 import { normalizedHeaderBranding } from './src/header-branding-policy.js';
 import { signAuthSession as signCloudflareAuthSession } from './functions/api/exam/utils';
 import { normalizeDatabaseUrl } from './functions/api/neon-adapter';
@@ -214,7 +215,7 @@ async function startServer() {
       route.source === 'path' && req.path.startsWith(route.prefix + '/')
         ? req.path.slice(route.prefix.length)
         : req.path;
-    const isConfigEndpoint = apiPathWithoutPrefix === '/api/config' || apiPathWithoutPrefix === '/api/push-public-key';
+    const isConfigEndpoint = apiPathWithoutPrefix === '/api/config' || apiPathWithoutPrefix === '/api/push-public-key' || apiPathWithoutPrefix === '/api/android-apk-version';
     if (!isConfigEndpoint && (!databaseUrl || !/^postgres(?:ql)?:\/\//i.test(databaseUrl))) {
       if (req.originalUrl.includes('/api/')) return res.status(503).json({
         error:'Không thể kết nối tới Cơ sở dữ liệu, xin vui lòng liên hệ với quản trị hệ thống.',
@@ -4539,7 +4540,8 @@ async function startServer() {
         NEON_DATABASE_URL: tenantStorage.getStore()?.databaseUrl || process.env.NEON_DATABASE_URL,
         VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
         VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
-        VAPID_SUBJECT: process.env.VAPID_SUBJECT
+        VAPID_SUBJECT: process.env.VAPID_SUBJECT,
+        APK_RELEASE_SECRET: process.env.APK_RELEASE_SECRET
       };
       const result = await handler({ request: webReq, env } as any);
       res.status(result.status);
@@ -4560,6 +4562,9 @@ async function startServer() {
   app.post('/api/send-push-notification', (req, res) => { void callPushPagesHandler(req, res, sendPushNotificationPost); });
   app.get('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsGet); });
   app.post('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsPost); });
+  app.get('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionGet); });
+  app.post('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionPost); });
+  app.options('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionOptions); });
 
   // Helper to bridge Express requests (with Express JWT or Cloudflare JWT) to Cloudflare Pages handlers
   const invokeStaffCloudflarePostHandler = async (req: any, res: any, handler: any, defaultPath: string, errorLabel: string) => {

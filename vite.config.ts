@@ -75,6 +75,9 @@ export default defineConfig({
   define: {
     '__APP_BUILD_ID__': JSON.stringify(appBuildId),
     '__APP_BUILD_TIME__': JSON.stringify(buildTimestamp),
+    '__ANDROID_VER_CODE__': JSON.stringify(Number(process.env.VITE_ANDROID_VER_CODE || 1)),
+    '__ANDROID_VER_NAME__': JSON.stringify(String(process.env.VITE_ANDROID_VER_NAME || '1.0.0')),
+    '__APK_API_ORIGIN__': JSON.stringify(String(process.env.VITE_API_ORIGIN || '')),
     'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY),
     'process.env.APP_URL': JSON.stringify(process.env.APP_URL),
   },

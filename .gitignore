@@ -9,4 +9,10 @@ artifacts/
 !.env.example
 bun.lock
 bun.lockb
+android/
+*.keystore
+*.jks
+*.apk
+google-services.json
+
 

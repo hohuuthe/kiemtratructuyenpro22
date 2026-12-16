@@ -1,0 +1,3 @@
+- Phát hành bản ứng dụng Android Native (APK) chính thức với giao diện tối ưu toàn màn hình.
+- Hỗ trợ tự động kiểm tra bản mới, tải và cài đặt cập nhật ngay trong ứng dụng có kiểm chứng SHA-256.
+- Tối ưu nhận thông báo đẩy, quét thẻ QR mượt mà và lưu tài liệu xuất trực tiếp vào thư mục Download.

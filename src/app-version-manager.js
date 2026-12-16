@@ -97,7 +97,9 @@ function hasVisibleBlockingModal() {
     '#account-modal',
     '#user-modal',
     '#pwa-modal-root',
-    '#push-notification-modal-root'
+    '#push-notification-modal-root',
+    '#android-apk-update-modal-root',
+    '#android-apk-download-modal-root'
   ];
 
   for (const selector of roots) {
@@ -428,6 +430,11 @@ function installCrossTabChannel() {
 export async function initializeAppVersionGate() {
   window.__APP_BUILD_ID__ = CURRENT_BUILD_ID;
 
+  // Khi chạy bên trong App Android Native APK (Capacitor), dùng cơ chế tự cập nhật APK riêng.
+  if (typeof window.Capacitor?.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) {
+    return true;
+  }
+
   const latest = await fetchLatestVersion();
   lastVersionCheckAt = Date.now();
 
@@ -449,27 +456,32 @@ export async function initializeAppVersionGate() {
 }
 
 export function startAppVersionMonitoring() {
-  installActivityTracking();
-  installCrossTabChannel();
+  const isNativeCapacitor =
+    typeof window.Capacitor?.isNativePlatform === 'function' && window.Capacitor.isNativePlatform();
 
-  window.addEventListener('focus', () => {
-    window.setTimeout(checkForNewVersion, 800);
-  });
+  if (!isNativeCapacitor) {
+    installActivityTracking();
+    installCrossTabChannel();
 
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
+    window.addEventListener('focus', () => {
       window.setTimeout(checkForNewVersion, 800);
-      scheduleSafePrompt();
-    }
-  });
+    });
 
-  window.addEventListener('pageshow', (event) => {
-    if (event.persisted) {
-      window.setTimeout(checkForNewVersion, 800);
-    }
-  });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        window.setTimeout(checkForNewVersion, 800);
+        scheduleSafePrompt();
+      }
+    });
 
-  monitorTimer = window.setInterval(checkForNewVersion, CHECK_INTERVAL_MS);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) {
+        window.setTimeout(checkForNewVersion, 800);
+      }
+    });
+
+    monitorTimer = window.setInterval(checkForNewVersion, CHECK_INTERVAL_MS);
+  }
 
   // API cho các phần khác của ứng dụng đánh dấu vùng tuyệt đối không được reload.
   window.appVersionManager = {

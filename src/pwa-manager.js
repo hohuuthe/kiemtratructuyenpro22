@@ -326,8 +326,18 @@ class PwaManager {
                     </div>
                     ` : ''}
 
+                    <div class="p-3.5 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-2xl border border-emerald-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+                        <div class="text-xs text-emerald-950">
+                            <p class="font-extrabold text-sm">📦 Cài đặt bản ứng dụng Android gốc (File APK)</p>
+                            <p class="text-emerald-800 mt-0.5">Tải trực tiếp file <code>.apk</code> ký số chính thức, hỗ trợ mã QR và tự động cập nhật ngay trong App.</p>
+                        </div>
+                        <button type="button" onclick="closePwaModal(); if (typeof window.openAndroidApkModal === 'function') window.openAndroidApkModal();" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-sm transition cursor-pointer shrink-0">
+                            Tải file APK &amp; QR
+                        </button>
+                    </div>
+
                     <div class="p-3 bg-emerald-50/80 rounded-2xl border border-emerald-200/60 text-xs md:text-sm text-emerald-900">
-                        Áp dụng cho trình duyệt <strong>Google Chrome</strong>, <strong>Cốc Cốc</strong>, <strong>Samsung Internet</strong> hoặc <strong>Microsoft Edge</strong> trên Android:
+                        Hoặc cài dạng Web App (PWA) trên <strong>Google Chrome</strong>, <strong>Cốc Cốc</strong>, <strong>Samsung Internet</strong> hoặc <strong>Microsoft Edge</strong>:
                     </div>
 
                     <div class="space-y-3">
@@ -593,7 +603,10 @@ class PwaManager {
                     <!-- Footer -->
                     <div class="p-3.5 md:p-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between flex-shrink-0">
                         <span class="text-xs text-gray-500 hidden sm:inline">PWA v1.0 • Chuẩn quốc tế Progressive Web App</span>
-                        <div class="flex items-center gap-2 w-full sm:w-auto justify-end">
+                        <div class="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
+                            <button type="button" onclick="closePwaModal(); if (typeof window.openAndroidApkModal === 'function') window.openAndroidApkModal();" class="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs md:text-sm rounded-xl border border-emerald-200 transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer">
+                                📦 Tải APK Android
+                            </button>
                             <button onclick="window.pwaManager.copyAppUrl()" class="px-3.5 py-2 bg-white hover:bg-gray-100 text-gray-700 font-semibold text-xs md:text-sm rounded-xl border border-gray-200 transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer">
                                 📋 Sao chép link
                             </button>

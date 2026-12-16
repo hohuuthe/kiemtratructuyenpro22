@@ -213,6 +213,31 @@ if (typeof window !== 'undefined') {
                 }
             }
         }
+        // When running inside Capacitor Android Native APK (origin https://localhost),
+        // route relative /api/* requests to the configured HTTPS backend origin.
+        const isNativeCapacitorApk =
+            typeof window !== 'undefined' &&
+            typeof window.Capacitor?.isNativePlatform === 'function' &&
+            window.Capacitor.isNativePlatform();
+        if (isNativeCapacitorApk) {
+            const nativeApiOrigin = String(
+                (typeof __APK_API_ORIGIN__ !== 'undefined' && __APK_API_ORIGIN__) || 'https://testpro.id.vn'
+            ).replace(/\/+$/, '');
+            if (typeof resource === 'string' && resource.startsWith('/')) {
+                const isApiPath = resource.startsWith('/api/') || resource === '/api' || /^\/[^/]+\/api(\/|$)/.test(resource);
+                if (isApiPath) {
+                    resource = nativeApiOrigin + resource;
+                }
+            } else if (resource instanceof Request) {
+                try {
+                    const parsed = new URL(resource.url);
+                    const isApiPath = parsed.pathname.startsWith('/api/') || /^\/[^/]+\/api(\/|$)/.test(parsed.pathname);
+                    if (parsed.origin === window.location.origin && isApiPath) {
+                        resource = new Request(nativeApiOrigin + parsed.pathname + parsed.search + parsed.hash, resource);
+                    }
+                } catch {}
+            }
+        }
         const response = await originalWindowFetch(resource, init);
         if (response.status === 503 || response.status === 500) {
             try {

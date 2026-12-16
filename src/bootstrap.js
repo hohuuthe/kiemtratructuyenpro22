@@ -35,7 +35,8 @@ async function bootApplication() {
     loadModuleWithDevRetry(async () => await import('./student-attempt-history-controller.js'), '/src/student-attempt-history-controller.js'),
     loadModuleWithDevRetry(async () => await import('./teacher-delete-ui.js'), '/src/teacher-delete-ui.js'),
     loadModuleWithDevRetry(async () => await import('./batch-teacher-delete-ui.js'), '/src/batch-teacher-delete-ui.js'),
-    loadModuleWithDevRetry(async () => await import('./push-notifications-ui.js'), '/src/push-notifications-ui.js')
+    loadModuleWithDevRetry(async () => await import('./push-notifications-ui.js'), '/src/push-notifications-ui.js'),
+    loadModuleWithDevRetry(async () => await import('./android-apk-ui.js'), '/src/android-apk-ui.js')
   ]);
   // The guard wraps handlers installed by the batch controller; load it last.
   await loadModuleWithDevRetry(async () => await import('./user-selection-type-guard.js'), '/src/user-selection-type-guard.js');

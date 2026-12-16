@@ -1,0 +1,269 @@
+name: Build & Phát hành Android Native APK (Capacitor)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'capacitor.config.json'
+      - 'GHI_CHU_CAP_NHAT_APK.txt'
+      - 'scripts/cau_hinh_android_capacitor.mjs'
+      - 'scripts/phat_hanh_apk_neon.mjs'
+      - '.github/workflows/build_android_capacitor_apk.yml'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Tên phiên bản hiển thị (để trống = 1.0.<RUN_NUMBER>)'
+        required: false
+        default: ''
+      version_code:
+        description: 'Mã versionCode số nguyên (để trống = GITHUB_RUN_NUMBER)'
+        required: false
+        default: ''
+      ghi_chu:
+        description: 'Ghi chú phiên bản tiếng Việt (để trống = đọc GHI_CHU_CAP_NHAT_APK.txt)'
+        required: false
+        default: ''
+      bat_buoc:
+        description: 'Bắt buộc người dùng cập nhật (ẩn nút Để sau)?'
+        type: boolean
+        required: false
+        default: false
+      api_origin:
+        description: 'Tên miền máy chủ API (mặc định https://testpro.id.vn)'
+        required: false
+        default: 'https://testpro.id.vn'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-release
+  cancel-in-progress: false
+
+jobs:
+  build_and_release_apk:
+    name: Biên dịch, Ký số & Phát hành Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Tải mã nguồn (Checkout)
+        uses: actions/checkout@v4
+
+      - name: 2. Kiểm tra Secrets & tính phiên bản tự động
+        id: meta
+        shell: bash
+        env:
+          INPUT_VER_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_VER_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_GHI_CHU: ${{ github.event.inputs.ghi_chu }}
+          INPUT_BAT_BUOC: ${{ github.event.inputs.bat_buoc }}
+          INPUT_API_ORIGIN: ${{ github.event.inputs.api_origin }}
+          SECRET_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_API_ORIGIN: ${{ secrets.VITE_API_ORIGIN }}
+        run: |
+          if [ -z "$SECRET_KEYSTORE" ] || [ -z "$SECRET_KEYSTORE_PASS" ]; then
+            echo "::error::Thiếu GitHub Secrets ANDROID_KEYSTORE_BASE64 hoặc ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          VER_CODE="${INPUT_VER_CODE:-$GITHUB_RUN_NUMBER}"
+          if ! [[ "$VER_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::VER_CODE phải là số nguyên dương: $VER_CODE"
+            exit 1
+          fi
+
+          VER_NAME="${INPUT_VER_NAME:-1.0.${VER_CODE}}"
+          RELEASE_TAG="apk-v${VER_NAME}"
+          APK_FILENAME="KiemTraTrucTuyen_v${VER_NAME}.apk"
+          API_ORIGIN="${INPUT_API_ORIGIN:-${SECRET_API_ORIGIN:-https://testpro.id.vn}}"
+          BAT_BUOC="${INPUT_BAT_BUOC:-false}"
+
+          if [ -n "$INPUT_GHI_CHU" ]; then
+            NOTES="$INPUT_GHI_CHU"
+          elif [ -f GHI_CHU_CAP_NHAT_APK.txt ]; then
+            NOTES=$(grep -v '^\s*$' GHI_CHU_CAP_NHAT_APK.txt | grep -v '^#' | head -n 5)
+          else
+            NOTES="- Cải thiện hiệu năng và độ ổn định ứng dụng Android."
+          fi
+
+          echo "ver_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "ver_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "api_origin=${API_ORIGIN}" >> "$GITHUB_OUTPUT"
+          echo "bat_buoc=${BAT_BUOC}" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF_NOTES"
+            echo "$NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Phiên bản chuẩn bị đóng gói: v${VER_NAME} (code=${VER_CODE}) -> API=${API_ORIGIN}"
+
+      - name: 3. Cài đặt Node.js 22 & JDK 21 (Temurin)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 3b. Cài đặt JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: 4. Cài đặt thư viện & Build Web Bundle (dist/)
+        env:
+          VITE_API_ORIGIN: ${{ steps.meta.outputs.api_origin }}
+          VITE_ANDROID_VER_CODE: ${{ steps.meta.outputs.ver_code }}
+          VITE_ANDROID_VER_NAME: ${{ steps.meta.outputs.ver_name }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: 5. Khởi tạo Android Capacitor & Chạy Script cấu hình Native
+        env:
+          VER_CODE: ${{ steps.meta.outputs.ver_code }}
+          VER_NAME: ${{ steps.meta.outputs.ver_name }}
+          FIREBASE_JSON_B64: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          rm -rf android
+          npx cap add android
+          if [ -n "$FIREBASE_JSON_B64" ]; then
+            echo "$FIREBASE_JSON_B64" | base64 -d > android/app/google-services.json
+            echo "Đã giải mã google-services.json cho FCM Native."
+          fi
+          node scripts/cau_hinh_android_capacitor.mjs
+          npx cap sync android
+
+      - name: 6. Biên dịch Release APK bằng Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: 7. Căn chỉnh (zipalign) & Ký số Release APK (apksigner)
+        id: sign
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+        run: |
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::Không tìm thấy Android build-tools."
+            exit 1
+          fi
+
+          RAW_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            RAW_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Không tìm thấy file APK sau khi build Gradle."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="/tmp/kttt_release.keystore"
+          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+
+          RESOLVED_ALIAS="$KEY_ALIAS"
+          if [ -z "$RESOLVED_ALIAS" ]; then
+            RESOLVED_ALIAS=$(keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASS" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
+          fi
+          RESOLVED_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+
+          mkdir -p release_out
+          ALIGNED_APK="release_out/aligned.apk"
+          SIGNED_APK="release_out/${APK_FILENAME}"
+
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass "pass:${KEYSTORE_PASS}" \
+            --ks-key-alias "$RESOLVED_ALIAS" \
+            --key-pass "pass:${RESOLVED_KEY_PASS}" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+          SHA256_SUM=$(sha256sum "$SIGNED_APK" | awk '{print $1}')
+          echo "signed_apk=${SIGNED_APK}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256_SUM}" >> "$GITHUB_OUTPUT"
+          echo "Ký số APK thành công! SHA-256: ${SHA256_SUM}"
+
+      - name: 7b. Dọn dẹp khóa ký tạm thời
+        if: always()
+        run: |
+          rm -f /tmp/kttt_release.keystore
+
+      - name: 8. Lưu trữ APK vào GitHub Actions Artifacts (90 ngày)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.apk_filename }}
+          path: ${{ steps.sign.outputs.signed_apk }}
+          retention-days: 90
+
+      - name: 9. Phát hành lên GitHub Releases (hỗ trợ kho Public tải trực tiếp)
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLIC_TOKEN: ${{ secrets.APK_PUBLIC_RELEASE_TOKEN }}
+          PUBLIC_REPO: ${{ secrets.APK_PUBLIC_REPO }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          VER_NAME: ${{ steps.meta.outputs.ver_name }}
+          APK_FILENAME: ${{ steps.meta.outputs.apk_filename }}
+          SIGNED_APK: ${{ steps.sign.outputs.signed_apk }}
+          SHA256_SUM: ${{ steps.sign.outputs.sha256 }}
+          NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          RELEASE_BODY=$(printf "## Có gì mới trong phiên bản v%s\n\n%s\n\n**SHA-256:** \`%s\`" "$VER_NAME" "$NOTES" "$SHA256_SUM")
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$SIGNED_APK" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$SIGNED_APK" \
+              --title "Kiểm Tra Trực Tuyến Android v${VER_NAME}" \
+              --notes "$RELEASE_BODY"
+          fi
+
+          FINAL_APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${APK_FILENAME}"
+
+          if [ -n "$PUBLIC_TOKEN" ] && [ -n "$PUBLIC_REPO" ]; then
+            echo "Đẩy song song bản phát hành APK sang kho công khai ${PUBLIC_REPO}..."
+            if GH_TOKEN="$PUBLIC_TOKEN" gh release view "$RELEASE_TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+              GH_TOKEN="$PUBLIC_TOKEN" gh release upload "$RELEASE_TAG" "$SIGNED_APK" --repo "$PUBLIC_REPO" --clobber
+            else
+              GH_TOKEN="$PUBLIC_TOKEN" gh release create "$RELEASE_TAG" "$SIGNED_APK" \
+                --repo "$PUBLIC_REPO" \
+                --title "Kiểm Tra Trực Tuyến Android v${VER_NAME}" \
+                --notes "$RELEASE_BODY"
+            fi
+            FINAL_APK_URL="https://github.com/${PUBLIC_REPO}/releases/download/${RELEASE_TAG}/${APK_FILENAME}"
+          fi
+
+          echo "apk_url=${FINAL_APK_URL}" >> "$GITHUB_OUTPUT"
+          echo "Link tải APK chính thức: ${FINAL_APK_URL}"
+
+      - name: 10. Cập nhật Metadata phiên bản mới nhất lên Neon PostgreSQL
+        if: ${{ secrets.NEON_DATABASE_URL != '' }}
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          APK_PATH: ${{ steps.sign.outputs.signed_apk }}
+          APK_URL: ${{ steps.release.outputs.apk_url }}
+          VER_CODE: ${{ steps.meta.outputs.ver_code }}
+          VER_NAME: ${{ steps.meta.outputs.ver_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          GHI_CHU: ${{ steps.meta.outputs.notes }}
+          BAT_BUOC: ${{ steps.meta.outputs.bat_buoc }}
+        run: |
+          node scripts/phat_hanh_apk_neon.mjs
