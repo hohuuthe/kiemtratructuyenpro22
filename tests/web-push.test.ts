@@ -13,7 +13,7 @@ import {
   encryptWebPushPayload,
   sendWebPushBatch
 } from '../functions/_lib/webPushEdge';
-import { sanitizeNotificationUrl } from '../functions/_lib/pushSchema';
+import { ensurePushNotificationTables, sanitizeNotificationUrl } from '../functions/_lib/pushSchema';
 import { chunkSubscriptionsForCloudflare, CLOUDFLARE_FREE_SAFE_BATCH_SIZE } from '../src/utils/webPushClient';
 
 async function generateVapidKeyPair() {
@@ -347,4 +347,36 @@ test('PWA manifest, icons, Service Worker, headers, and .env.example meet produc
   assert.ok(envExample.includes('VAPID_PUBLIC_KEY='));
   assert.ok(envExample.includes('VAPID_PRIVATE_KEY='));
   assert.ok(envExample.includes('VAPID_SUBJECT='));
+});
+
+test('ensurePushNotificationTables deduplicates concurrent callers and handles pg_type_typname_nsp_index race', async () => {
+  let ddlCalls = 0;
+  const mockDb = {
+    connectionUrl: 'postgres://test-concurrent-race-' + Date.now(),
+    prepare(sql: string) {
+      return {
+        async first() {
+          return { cnt: 0 };
+        },
+        async run() {
+          if (sql.trim().startsWith('CREATE')) {
+            ddlCalls += 1;
+            await new Promise((r) => setTimeout(r, 10));
+            if (ddlCalls === 1) {
+              throw new Error('duplicate key value violates unique constraint "pg_type_typname_nsp_index"');
+            }
+          }
+          return { success: true };
+        }
+      };
+    }
+  };
+
+  await Promise.all([
+    ensurePushNotificationTables(mockDb),
+    ensurePushNotificationTables(mockDb),
+    ensurePushNotificationTables(mockDb)
+  ]);
+
+  assert.equal(ddlCalls, 9, '3 concurrent callers should share a single 9-statement DDL initialization');
 });

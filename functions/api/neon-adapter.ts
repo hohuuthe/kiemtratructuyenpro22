@@ -321,7 +321,13 @@ export function createNeonD1Shim(databaseUrl: string) {
               }
             };
           } catch (err: any) {
-            if (err.message && err.message.includes('already exists')) {
+            const msg = String(err?.message || '');
+            const isIdempotentCreateDdl = /^\s*CREATE\s+(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\b/i.test(queryText);
+            const isBenignDdlRace =
+              msg.includes('already exists') ||
+              (isIdempotentCreateDdl &&
+                (msg.includes('pg_type_typname_nsp_index') || msg.includes('pg_class_relname_nsp_index')));
+            if (isBenignDdlRace) {
               return { success: true, meta: { changes: 0, last_row_id: null } };
             }
             console.error('[NEON ERROR in run()]:', err.message, '\nQuery:', queryText, '\nParams:', boundParams);
@@ -347,7 +353,13 @@ export function createNeonD1Shim(databaseUrl: string) {
         const pgSql = convertSqliteToPostgres(rawSql);
         return await sqlClient.query(pgSql);
       } catch (err: any) {
-        if (err.message && err.message.includes('already exists')) {
+        const msg = String(err?.message || '');
+        const isIdempotentCreateDdl = /^\s*CREATE\s+(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\b/i.test(rawSql);
+        if (
+          msg.includes('already exists') ||
+          (isIdempotentCreateDdl &&
+            (msg.includes('pg_type_typname_nsp_index') || msg.includes('pg_class_relname_nsp_index')))
+        ) {
           return { rows: [], rowCount: 0 };
         }
         console.error('[NEON ERROR in exec()]:', err.message);

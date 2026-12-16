@@ -106,6 +106,7 @@ function playSoftNotificationChime() {
 class PushNotificationController {
   constructor() {
     this.isOpen = false;
+    this.showDeviceStatusPanel = false;
     this.activeTab = 'inbox'; // 'inbox' | 'compose'
     this.highlightNotifId = '';
     this.isLoading = false;
@@ -378,9 +379,15 @@ class PushNotificationController {
 
   closeModal() {
     this.isOpen = false;
+    this.showDeviceStatusPanel = false;
     this.highlightNotifId = '';
     const root = document.getElementById('push-notification-modal-root');
     if (root) root.innerHTML = '';
+  }
+
+  toggleDeviceStatusPanel() {
+    this.showDeviceStatusPanel = !this.showDeviceStatusPanel;
+    this.renderModal();
   }
 
   switchTab(tab) {
@@ -698,11 +705,62 @@ class PushNotificationController {
     `;
   }
 
+  renderDeviceStatusToggleIcon() {
+    const loggedIn = this.isLoggedIn();
+    const supported = isWebPushSupported();
+    const permission = getBrowserPushPermission();
+    const vapidReady = Boolean(this.vapidStatus?.readyToSend);
+
+    let dotClass = 'bg-sky-300';
+    let statusTitle = 'Trạng thái thiết bị: Chưa bật thông báo đẩy (Nhấn để cài đặt)';
+
+    if (!loggedIn) {
+      dotClass = 'bg-amber-300';
+      statusTitle = 'Trạng thái thiết bị: Chưa đăng nhập (Nhấn để xem)';
+    } else if (!supported) {
+      dotClass = 'bg-slate-400';
+      statusTitle = 'Trạng thái thiết bị: Trình duyệt chưa hỗ trợ Web Push (Nhấn để xem)';
+    } else if (!vapidReady) {
+      dotClass = 'bg-amber-400';
+      statusTitle = 'Trạng thái thiết bị: Chờ cấu hình VAPID trên máy chủ (Nhấn để xem)';
+    } else if (permission === 'denied') {
+      dotClass = 'bg-rose-400';
+      statusTitle = 'Trạng thái thiết bị: Quyền thông báo đang bị chặn (Nhấn để xem hướng dẫn)';
+    } else if (this.deviceSubscribed) {
+      dotClass = 'bg-emerald-400';
+      statusTitle = `Trạng thái thiết bị: Đã bật thông báo đẩy (${Number(this.overview?.myDevicesCount || 1)} thiết bị) — Nhấn để gửi thử / tắt`;
+    }
+
+    const activeClass = this.showDeviceStatusPanel
+      ? 'bg-white/25 ring-2 ring-emerald-300/80 text-white'
+      : 'bg-black/20 hover:bg-black/35 text-white/90 hover:text-white';
+
+    return `
+      <button
+        id="push-device-status-toggle-btn"
+        type="button"
+        onclick="window.pushNotificationController.toggleDeviceStatusPanel()"
+        class="relative w-9 h-9 rounded-full ${activeClass} flex items-center justify-center transition cursor-pointer shrink-0"
+        title="${escapeHtml(statusTitle)}"
+        aria-label="Trạng thái thiết bị hiện tại"
+        aria-expanded="${this.showDeviceStatusPanel ? 'true' : 'false'}"
+      >
+        <svg class="w-4.5 h-4.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.1">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+        </svg>
+        <span class="absolute top-1 right-1 w-2.5 h-2.5 rounded-full ${dotClass} ring-2 ring-emerald-900"></span>
+      </button>
+    `;
+  }
+
   renderInboxTab() {
     if (!this.isLoggedIn()) {
       return `
-        <div class="py-10 text-center text-slate-500 text-sm">
-          Đăng nhập để xem lịch sử thông báo của bạn.
+        <div class="py-10 text-center space-y-3">
+          <p class="text-slate-600 text-sm font-medium">Đăng nhập để xem lịch sử thông báo của bạn.</p>
+          <button type="button" onclick="closeNotificationCenterModal(); showAdminLoginModal();" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+            🔐 Đăng nhập ngay
+          </button>
         </div>
       `;
     }
@@ -904,20 +962,22 @@ class PushNotificationController {
     const canCompose = this.canComposePush();
 
     root.innerHTML = `
-      <div class="fixed inset-0 z-[9999998] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 md:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm Thông báo đẩy">
+      <div class="fixed inset-0 z-[9999998] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 md:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm thông báo đẩy">
         <div class="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 my-auto">
           <!-- Header -->
           <div class="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 p-4 sm:p-5 text-white flex items-center justify-between gap-3 shrink-0">
             <div class="flex items-center gap-3 min-w-0">
               <div class="w-11 h-11 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl shrink-0">🔔</div>
               <div class="min-w-0">
-                <h3 class="text-base sm:text-lg font-black tracking-tight uppercase truncate">Trung tâm Thông báo đẩy</h3>
-                <p class="text-xs text-emerald-100/90 truncate">Web Push chuẩn Android PWA, iOS Safari & Desktop</p>
+                <h3 class="text-base sm:text-lg font-black tracking-tight truncate">Trung tâm thông báo đẩy</h3>
               </div>
             </div>
-            <button type="button" onclick="closeNotificationCenterModal()" class="w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition cursor-pointer shrink-0" title="Đóng">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              ${this.renderDeviceStatusToggleIcon()}
+              <button type="button" onclick="closeNotificationCenterModal()" class="w-9 h-9 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition cursor-pointer shrink-0" title="Đóng">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
+              </button>
+            </div>
           </div>
 
           ${canCompose ? `
@@ -933,7 +993,7 @@ class PushNotificationController {
 
           <!-- Scrollable Content -->
           <div class="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 custom-scrollbar">
-            ${this.renderDeviceStatusSection()}
+            ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : ''}
             <div>
               ${this.activeTab === 'compose' && canCompose ? this.renderComposeTab() : this.renderInboxTab()}
             </div>
