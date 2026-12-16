@@ -1,0 +1,959 @@
+// =========================================================================
+// NOTIFICATION CENTER & WEB PUSH COMPOSER UI
+// Hỗ trợ đầy đủ: Bật/Tắt thông báo đẩy, Gửi thử thiết bị, Hộp thư thông báo,
+// Đồng bộ App Badge ngoài màn hình chính, & Gửi thông báo hàng loạt (Admin/GV)
+// =========================================================================
+
+import {
+  isWebPushSupported,
+  isIosDevice,
+  isStandalonePwa,
+  getBrowserPushPermission,
+  fetchPushPublicKeyStatus,
+  getCurrentDeviceSubscription,
+  registerPushSubscriptionForUser,
+  unsubscribePushForCurrentDevice,
+  syncPushSubscriptionIfGranted,
+  saveSubscriptionToServer,
+  syncAppBadgeToSw,
+  requestPendingNotifClickFromSw,
+  fetchPushSubscriptionsOverview,
+  fetchNotificationsInbox,
+  markNotificationRead,
+  dispatchChunkedWebPush,
+  getAuthToken
+} from './utils/webPushClient';
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatNotifTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+  } catch {
+    return String(iso);
+  }
+}
+
+function formatTargetBadge(targetType, targetValue) {
+  switch (targetType) {
+    case 'all':
+      return '🌐 Toàn hệ thống';
+    case 'role':
+      if (targetValue === 'student') return '🎓 Học sinh';
+      if (targetValue === 'teacher') return '👩‍🏫 Giáo viên';
+      if (targetValue === 'admin') return '🛡️ Quản trị viên';
+      return `👥 Nhóm ${targetValue || ''}`;
+    case 'lop':
+      return `🏫 Lớp ${targetValue || ''}`;
+    case 'donvi':
+      return `🏢 Đơn vị ${targetValue || ''}`;
+    case 'self':
+      return '🧪 Thử nghiệm cá nhân';
+    default:
+      return '🔔 Thông báo';
+  }
+}
+
+function playSoftNotificationChime() {
+  try {
+    // Không phát âm thanh làm phiền khi học sinh đang trong phòng thi
+    if (typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+        window.appVersionManager.isStudentExamInProgress()) {
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.09, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.24);
+    });
+    setTimeout(() => {
+      try { ctx.close(); } catch (_) {}
+    }, 600);
+  } catch {
+    // Ignore autoplay restriction
+  }
+}
+
+class PushNotificationController {
+  constructor() {
+    this.isOpen = false;
+    this.activeTab = 'inbox'; // 'inbox' | 'compose'
+    this.highlightNotifId = '';
+    this.isLoading = false;
+    this.isTogglingPush = false;
+    this.isSendingPush = false;
+    this.isTestingSelf = false;
+    this.sendProgress = null;
+    this.lastSendReport = null;
+
+    this.vapidStatus = null;
+    this.deviceSubscribed = false;
+    this.deviceEndpoint = '';
+    this.overview = null;
+    this.notifications = [];
+    this.unreadCount = 0;
+
+    this.composeState = {
+      targetType: 'all',
+      targetValue: '',
+      title: '',
+      body: '',
+      urgency: 'high'
+    };
+
+    this.init();
+  }
+
+  init() {
+    window.openNotificationCenterModal = (opts) => this.openModal(opts);
+    window.closeNotificationCenterModal = () => this.closeModal();
+    window.onPushAuthStateChanged = () => this.handleAuthStateChanged();
+    window.pushNotificationController = this;
+
+    this.attachServiceWorkerListeners();
+    this.checkInitialNotificationIntent();
+
+    // Refresh initial state if session already exists
+    setTimeout(() => {
+      void this.handleAuthStateChanged();
+    }, 600);
+  }
+
+  isLoggedIn() {
+    return Boolean(getAuthToken() && window.currentUser);
+  }
+
+  canComposePush() {
+    return Boolean(window.isAdminLoggedIn || window.isTeacherLoggedIn);
+  }
+
+  isAdmin() {
+    return Boolean(window.isAdminLoggedIn);
+  }
+
+  attachServiceWorkerListeners() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.addEventListener('message', async (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'PUSH_RECEIVED_SYNC') {
+        if (this.isLoggedIn()) {
+          await this.refreshInbox();
+        }
+        const title = msg.payload?.title || 'Thông báo mới';
+        const body = msg.payload?.body || '';
+        const inExam =
+          typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+          window.appVersionManager.isStudentExamInProgress();
+        if (!inExam && typeof window.showToast === 'function') {
+          window.showToast(`🔔 ${title}${body ? ': ' + body : ''}`, 'info');
+        }
+        return;
+      }
+
+      if (msg.type === 'PUSH_RECEIVED_CHIME') {
+        playSoftNotificationChime();
+        return;
+      }
+
+      if (msg.type === 'OPEN_NOTIFICATION_CENTER') {
+        this.openModal({ tab: 'inbox', highlightNotifId: msg.notifId || '' });
+        return;
+      }
+
+      if (msg.type === 'PUSH_SUBSCRIPTION_CHANGED' && msg.subscription && this.isLoggedIn()) {
+        await saveSubscriptionToServer(msg.subscription);
+        await this.refreshDeviceState();
+      }
+    });
+  }
+
+  checkInitialNotificationIntent() {
+    try {
+      const url = new URL(window.location.href);
+      const shouldOpen = url.searchParams.get('open_notifications') === '1';
+      const notifId = url.searchParams.get('notif_id') || '';
+      if (shouldOpen) {
+        url.searchParams.delete('open_notifications');
+        url.searchParams.delete('notif_id');
+        window.history.replaceState(window.history.state, '', url.toString());
+        setTimeout(() => {
+          this.openModal({ tab: 'inbox', highlightNotifId: notifId });
+        }, 700);
+      } else {
+        setTimeout(() => {
+          void requestPendingNotifClickFromSw();
+        }, 900);
+      }
+    } catch {
+      // Ignore URL parse error
+    }
+  }
+
+  async handleAuthStateChanged() {
+    if (!this.isLoggedIn()) {
+      this.notifications = [];
+      this.unreadCount = 0;
+      this.overview = null;
+      this.deviceSubscribed = false;
+      this.deviceEndpoint = '';
+      this.updateHeaderIndicators();
+      await syncAppBadgeToSw(0);
+      if (this.isOpen) this.renderModal();
+      return;
+    }
+
+    // Set sensible default target for teacher vs admin
+    this.composeState.targetType = this.isAdmin() ? 'all' : 'role';
+    this.composeState.targetValue = this.isAdmin() ? '' : 'student';
+
+    // Silently re-sync subscription if user already granted Notification permission
+    try {
+      await syncPushSubscriptionIfGranted();
+    } catch (_) {}
+
+    await Promise.allSettled([
+      this.refreshDeviceState(),
+      this.refreshInbox()
+    ]);
+
+    if (this.isOpen) this.renderModal();
+  }
+
+  async refreshDeviceState() {
+    const [vapidStatus, currentSub, overviewRes] = await Promise.all([
+      fetchPushPublicKeyStatus(),
+      getCurrentDeviceSubscription(),
+      this.isLoggedIn() ? fetchPushSubscriptionsOverview() : Promise.resolve({ ok: false })
+    ]);
+
+    this.vapidStatus = vapidStatus;
+    this.overview = overviewRes.ok ? overviewRes.data : null;
+
+    if (currentSub) {
+      const myEndpoints = Array.isArray(this.overview?.myEndpoints) ? this.overview.myEndpoints : [];
+      this.deviceEndpoint = currentSub.endpoint;
+      this.deviceSubscribed = myEndpoints.length > 0
+        ? myEndpoints.includes(currentSub.endpoint)
+        : getBrowserPushPermission() === 'granted';
+    } else {
+      this.deviceEndpoint = '';
+      this.deviceSubscribed = false;
+    }
+
+    this.updateHeaderIndicators();
+  }
+
+  async refreshInbox() {
+    if (!this.isLoggedIn()) {
+      this.notifications = [];
+      this.unreadCount = 0;
+      this.updateHeaderIndicators();
+      return;
+    }
+    const res = await fetchNotificationsInbox();
+    if (res.ok) {
+      this.notifications = res.items;
+      this.unreadCount = res.unreadCount;
+      this.updateHeaderIndicators();
+      await syncAppBadgeToSw(this.unreadCount);
+    }
+  }
+
+  updateHeaderIndicators() {
+    const headerBadge = document.getElementById('push-notif-badge');
+    const sidebarBadge = document.getElementById('sidebar-push-notif-badge');
+    const headerDot = document.getElementById('push-notif-dot');
+
+    const countText = this.unreadCount > 99 ? '99+' : String(this.unreadCount);
+    if (headerBadge) {
+      if (this.unreadCount > 0) {
+        headerBadge.textContent = countText;
+        headerBadge.classList.remove('hidden');
+      } else {
+        headerBadge.classList.add('hidden');
+      }
+    }
+    if (sidebarBadge) {
+      if (this.unreadCount > 0) {
+        sidebarBadge.textContent = countText;
+        sidebarBadge.classList.remove('hidden');
+      } else {
+        sidebarBadge.classList.add('hidden');
+      }
+    }
+    if (headerDot) {
+      if (this.deviceSubscribed && this.unreadCount === 0) {
+        headerDot.classList.remove('hidden');
+      } else {
+        headerDot.classList.add('hidden');
+      }
+    }
+  }
+
+  ensureModalRoot() {
+    let root = document.getElementById('push-notification-modal-root');
+    const activeFs =
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement;
+    const parent = activeFs || document.body;
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'push-notification-modal-root';
+      parent.appendChild(root);
+    } else if (root.parentElement !== parent) {
+      parent.appendChild(root);
+    }
+    return root;
+  }
+
+  async openModal(options = {}) {
+    if (options.tab === 'compose' && this.canComposePush()) {
+      this.activeTab = 'compose';
+    } else if (options.tab === 'inbox') {
+      this.activeTab = 'inbox';
+    }
+    if (options.highlightNotifId) {
+      this.highlightNotifId = String(options.highlightNotifId);
+    }
+
+    this.isOpen = true;
+    this.isLoading = true;
+    this.renderModal();
+
+    await Promise.allSettled([
+      this.refreshDeviceState(),
+      this.refreshInbox()
+    ]);
+
+    // Auto mark highlighted notification as read
+    if (this.highlightNotifId && this.isLoggedIn()) {
+      const matched = this.notifications.find((n) => n.id === this.highlightNotifId && !n.isRead);
+      if (matched) {
+        const res = await markNotificationRead({ notificationId: this.highlightNotifId });
+        if (res.ok) {
+          this.notifications = res.items;
+          this.unreadCount = res.unreadCount;
+          this.updateHeaderIndicators();
+          await syncAppBadgeToSw(this.unreadCount);
+        }
+      }
+    }
+
+    this.isLoading = false;
+    this.renderModal();
+  }
+
+  closeModal() {
+    this.isOpen = false;
+    this.highlightNotifId = '';
+    const root = document.getElementById('push-notification-modal-root');
+    if (root) root.innerHTML = '';
+  }
+
+  switchTab(tab) {
+    if (tab === 'compose' && !this.canComposePush()) return;
+    this.activeTab = tab;
+    this.renderModal();
+  }
+
+  async handleEnablePush() {
+    if (this.isTogglingPush) return;
+    this.isTogglingPush = true;
+    this.renderModal();
+    try {
+      const res = await registerPushSubscriptionForUser({ requestPermission: true });
+      if (res.ok) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('🔔 Đã bật thông báo đẩy thành công trên thiết bị này!', 'success');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(res.error || 'Không thể bật thông báo đẩy.', 'error');
+        }
+      }
+      await this.refreshDeviceState();
+    } finally {
+      this.isTogglingPush = false;
+      this.renderModal();
+    }
+  }
+
+  async handleDisablePush() {
+    if (this.isTogglingPush) return;
+    this.isTogglingPush = true;
+    this.renderModal();
+    try {
+      const res = await unsubscribePushForCurrentDevice();
+      if (res.ok) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('🔕 Đã tắt thông báo đẩy trên thiết bị này.', 'info');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(res.error || 'Không thể tắt thông báo đẩy.', 'error');
+        }
+      }
+      await this.refreshDeviceState();
+    } finally {
+      this.isTogglingPush = false;
+      this.renderModal();
+    }
+  }
+
+  async handleSendSelfTest() {
+    if (this.isTestingSelf) return;
+    this.isTestingSelf = true;
+    this.renderModal();
+    try {
+      const summary = await dispatchChunkedWebPush({
+        title: 'Kiểm tra thông báo đẩy thành công',
+        body: `Thiết bị của ${window.currentUser?.full_name || window.currentUser?.username || 'bạn'} đã sẵn sàng nhận thông báo ngay cả khi tắt màn hình.`,
+        targetType: 'self',
+        tag: 'self-test-' + Date.now(),
+        urgency: 'high'
+      });
+
+      if (summary.ok && summary.sent > 0) {
+        if (typeof window.showToast === 'function') {
+          window.showToast(`✅ Đã gửi thử thành công tới ${summary.sent} thiết bị của bạn!`, 'success');
+        }
+        await this.refreshInbox();
+      } else if (summary.ok && summary.totalDevices === 0) {
+        if (typeof window.showToast === 'function') {
+          window.showToast('⚠️ Thiết bị chưa được đăng ký nhận thông báo. Hãy bấm "Bật thông báo đẩy" trước.', 'warning');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(summary.error || 'Gửi thử thông báo đẩy thất bại.', 'error');
+        }
+      }
+    } finally {
+      this.isTestingSelf = false;
+      this.renderModal();
+    }
+  }
+
+  async handleMarkRead(notificationId) {
+    const res = await markNotificationRead({ notificationId });
+    if (res.ok) {
+      this.notifications = res.items;
+      this.unreadCount = res.unreadCount;
+      this.updateHeaderIndicators();
+      await syncAppBadgeToSw(this.unreadCount);
+      this.renderModal();
+    }
+  }
+
+  async handleMarkAllRead() {
+    const res = await markNotificationRead({ markAll: true });
+    if (res.ok) {
+      this.notifications = res.items;
+      this.unreadCount = res.unreadCount;
+      this.updateHeaderIndicators();
+      await syncAppBadgeToSw(this.unreadCount);
+      if (typeof window.showToast === 'function') {
+        window.showToast('✅ Đã đánh dấu tất cả thông báo là đã đọc.', 'success');
+      }
+      this.renderModal();
+    }
+  }
+
+  updateComposeField(field, value) {
+    this.composeState[field] = value;
+    if (field === 'targetType') {
+      if (value === 'role') {
+        this.composeState.targetValue = 'student';
+      } else if (value === 'lop') {
+        const firstClass = this.overview?.audienceSummary?.classes?.[0]?.name || '';
+        this.composeState.targetValue = firstClass;
+      } else if (value === 'donvi') {
+        const firstDonvi = this.overview?.audienceSummary?.donvis?.[0]?.name || '';
+        this.composeState.targetValue = firstDonvi;
+      } else {
+        this.composeState.targetValue = '';
+      }
+      this.renderModal();
+    }
+  }
+
+  getEstimatedTargetDevices() {
+    const summary = this.overview?.audienceSummary;
+    if (!summary) return 0;
+    const { targetType, targetValue } = this.composeState;
+    if (targetType === 'self') return Number(this.overview?.myDevicesCount || 0);
+    if (targetType === 'all') return Number(summary.totalDevices || 0);
+    if (targetType === 'role') {
+      if (targetValue === 'student') return Number(summary.studentDevices || 0);
+      if (targetValue === 'teacher') return Number(summary.teacherDevices || 0);
+      if (targetValue === 'admin') return Number(summary.adminDevices || 0);
+      return 0;
+    }
+    if (targetType === 'lop') {
+      const found = (summary.classes || []).find((c) => c.name === targetValue);
+      return found ? Number(found.devices || 0) : 0;
+    }
+    if (targetType === 'donvi') {
+      const found = (summary.donvis || []).find((d) => d.name === targetValue);
+      return found ? Number(found.devices || 0) : 0;
+    }
+    return 0;
+  }
+
+  async handleSubmitBroadcast(event) {
+    if (event) event.preventDefault();
+    if (this.isSendingPush) return;
+
+    const titleEl = document.getElementById('push-compose-title');
+    const bodyEl = document.getElementById('push-compose-body');
+    const title = String(titleEl?.value ?? this.composeState.title).trim();
+    const body = String(bodyEl?.value ?? this.composeState.body).trim();
+    this.composeState.title = title;
+    this.composeState.body = body;
+
+    if (!title || !body) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.', 'error');
+      }
+      return;
+    }
+
+    if ((this.composeState.targetType === 'lop' || this.composeState.targetType === 'donvi') && !this.composeState.targetValue) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Vui lòng chọn lớp hoặc đơn vị nhận thông báo.', 'error');
+      }
+      return;
+    }
+
+    this.isSendingPush = true;
+    this.sendProgress = { sent: 0, failed: 0, expiredCount: 0, processed: 0, totalDevices: this.getEstimatedTargetDevices() };
+    this.lastSendReport = null;
+    this.renderModal();
+
+    try {
+      const result = await dispatchChunkedWebPush({
+        title,
+        body,
+        targetType: this.composeState.targetType,
+        targetValue: this.composeState.targetValue,
+        urgency: this.composeState.urgency,
+        tag: 'broadcast-' + Date.now(),
+        onProgress: (progress) => {
+          this.sendProgress = progress;
+          this.renderModal();
+        }
+      });
+
+      this.lastSendReport = result;
+      if (result.ok) {
+        this.composeState.title = '';
+        this.composeState.body = '';
+        if (typeof window.showToast === 'function') {
+          window.showToast(
+            result.totalDevices > 0
+              ? `✅ Đã gửi thông báo đẩy tới ${result.sent}/${result.totalDevices} thiết bị!`
+              : '✅ Đã lưu thông báo vào hộp thư hệ thống (chưa có thiết bị nào đăng ký Push trong nhóm này).',
+            'success'
+          );
+        }
+        await Promise.allSettled([this.refreshInbox(), this.refreshDeviceState()]);
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(result.error || 'Không thể gửi thông báo đẩy.', 'error');
+        }
+      }
+    } finally {
+      this.isSendingPush = false;
+      this.sendProgress = null;
+      this.renderModal();
+    }
+  }
+
+  renderDeviceStatusSection() {
+    const loggedIn = this.isLoggedIn();
+    const supported = isWebPushSupported();
+    const permission = getBrowserPushPermission();
+    const vapidReady = Boolean(this.vapidStatus?.readyToSend);
+    const iosNeedsInstall = isIosDevice() && !isStandalonePwa();
+
+    if (!loggedIn) {
+      return `
+        <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div class="text-sm text-amber-950">
+            <p class="font-bold">🔐 Vui lòng đăng nhập để bật thông báo đẩy</p>
+            <p class="text-xs text-amber-800 mt-0.5">Đăng nhập tài khoản Giáo viên, Học sinh hoặc Quản trị viên để nhận thông báo trực tiếp về điện thoại và xem hộp thư.</p>
+          </div>
+          <button type="button" onclick="closeNotificationCenterModal(); showAdminLoginModal();" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition cursor-pointer shrink-0">
+            Đăng nhập ngay
+          </button>
+        </div>
+      `;
+    }
+
+    let statusPill = '';
+    if (!supported) {
+      statusPill = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-200 text-slate-700">Chưa hỗ trợ trên trình duyệt này</span>`;
+    } else if (!vapidReady) {
+      statusPill = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">⚙️ Chờ cấu hình khóa VAPID trên máy chủ</span>`;
+    } else if (permission === 'denied') {
+      statusPill = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">🚫 Đang bị chặn quyền thông báo</span>`;
+    } else if (this.deviceSubscribed) {
+      statusPill = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">✅ Đã bật thông báo đẩy (${Number(this.overview?.myDevicesCount || 1)} thiết bị)</span>`;
+    } else {
+      statusPill = `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-200">🔕 Chưa bật trên thiết bị này</span>`;
+    }
+
+    return `
+      <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-black text-slate-900">📲 Trạng thái thiết bị hiện tại</span>
+              ${statusPill}
+            </div>
+            <p class="text-xs text-slate-600">
+              ${this.deviceSubscribed
+                ? 'Thiết bị này sẽ nhận thông báo tức thì kể cả khi bạn đóng trình duyệt hoặc khóa màn hình.'
+                : 'Bật thông báo đẩy để nhận lịch thi, kết quả và thông báo quan trọng ngay lập tức.'}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            ${supported && vapidReady && !this.deviceSubscribed ? `
+              <button type="button" onclick="window.pushNotificationController.handleEnablePush()" ${this.isTogglingPush ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+                ${this.isTogglingPush ? '⏳ Đang kích hoạt...' : '🔔 Bật thông báo đẩy'}
+              </button>
+            ` : ''}
+            ${supported && this.deviceSubscribed ? `
+              <button type="button" onclick="window.pushNotificationController.handleSendSelfTest()" ${this.isTestingSelf ? 'disabled' : ''} class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+                ${this.isTestingSelf ? '⏳ Đang gửi thử...' : '🧪 Gửi thử'}
+              </button>
+              <button type="button" onclick="window.pushNotificationController.handleDisablePush()" ${this.isTogglingPush ? 'disabled' : ''} class="px-3 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold text-xs transition cursor-pointer">
+                ${this.isTogglingPush ? '⏳...' : '🔕 Tắt'}
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${iosNeedsInstall ? `
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+            <strong>🍏 Lưu ý cho iPhone / iPad (iOS 16.4+):</strong> Apple chỉ hỗ trợ thông báo đẩy khi đã cài ứng dụng ra Màn hình chính từ Safari. Hãy bấm nút <strong>Cài App</strong> và làm theo hướng dẫn 3 bước cho iOS.
+          </div>
+        ` : ''}
+
+        ${!vapidReady && this.vapidStatus ? `
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+            <strong>⚙️ Máy chủ chưa hoàn tất cấu hình VAPID:</strong> ${escapeHtml(this.vapidStatus.message)}
+            ${this.isAdmin() ? `<div class="mt-1 text-[11px] text-amber-800">Quản trị viên vui lòng thiết lập <code>VAPID_PUBLIC_KEY</code>, <code>VAPID_PRIVATE_KEY</code>, <code>VAPID_SUBJECT</code> trong Cloudflare Pages → Settings → Environment Variables rồi Redeploy.</div>` : ''}
+          </div>
+        ` : ''}
+
+        ${permission === 'denied' ? `
+          <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 leading-relaxed">
+            <strong>🚫 Quyền thông báo đang bị chặn:</strong> Hãy chạm vào biểu tượng ổ khóa (hoặc Cài đặt trang web) trên thanh địa chỉ trình duyệt → mục <strong>Thông báo</strong> → chọn <strong>Cho phép</strong>, sau đó tải lại trang.
+          </div>
+        ` : ''}
+
+        <details class="text-xs text-slate-600">
+          <summary class="cursor-pointer font-semibold text-emerald-700 hover:text-emerald-800 select-none">
+            🤖 Mẹo nhận thông báo đẩy 100% khi khóa màn hình trên Android (Xiaomi, Oppo, Samsung, Vivo)
+          </summary>
+          <ul class="mt-1.5 pl-4 list-disc space-y-1 text-[11px] text-slate-600 leading-relaxed">
+            <li>Cài ứng dụng ra màn hình chính bằng nút <strong>Cài App</strong> trên Chrome để Android tạo WebAPK chuẩn.</li>
+            <li>Vào <strong>Cài đặt điện thoại → Ứng dụng → Chrome / Kiểm Tra TT → Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để máy không chặn thông báo chạy nền khi tắt màn hình.</li>
+          </ul>
+        </details>
+      </div>
+    `;
+  }
+
+  renderInboxTab() {
+    if (!this.isLoggedIn()) {
+      return `
+        <div class="py-10 text-center text-slate-500 text-sm">
+          Đăng nhập để xem lịch sử thông báo của bạn.
+        </div>
+      `;
+    }
+
+    if (this.isLoading) {
+      return `
+        <div class="py-10 text-center text-slate-500 text-sm">
+          ⏳ Đang tải danh sách thông báo...
+        </div>
+      `;
+    }
+
+    if (!this.notifications.length) {
+      return `
+        <div class="py-10 text-center space-y-2">
+          <div class="text-3xl">📭</div>
+          <p class="text-sm font-bold text-slate-700">Chưa có thông báo nào</p>
+          <p class="text-xs text-slate-500">Khi Quản trị viên hoặc Giáo viên gửi thông báo, nội dung sẽ hiển thị tại đây.</p>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold text-slate-600">
+            Hiển thị ${this.notifications.length} thông báo gần nhất ${this.unreadCount > 0 ? `(${this.unreadCount} chưa đọc)` : ''}
+          </span>
+          ${this.unreadCount > 0 ? `
+            <button type="button" onclick="window.pushNotificationController.handleMarkAllRead()" class="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer">
+              ✓ Đánh dấu tất cả đã đọc
+            </button>
+          ` : ''}
+        </div>
+        <div class="space-y-2.5">
+          ${this.notifications.map((item) => {
+            const isHighlighted = this.highlightNotifId && item.id === this.highlightNotifId;
+            const unreadClass = !item.isRead
+              ? 'bg-emerald-50/80 border-emerald-300 shadow-sm'
+              : 'bg-white border-slate-200';
+            const highlightClass = isHighlighted ? 'ring-2 ring-amber-400' : '';
+            return `
+              <div class="p-3.5 rounded-2xl border ${unreadClass} ${highlightClass} transition">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                      ${!item.isRead ? '<span class="w-2 h-2 rounded-full bg-emerald-600 shrink-0"></span>' : ''}
+                      <h4 class="text-sm font-black text-slate-900 break-words">${escapeHtml(item.title)}</h4>
+                    </div>
+                    <p class="text-xs sm:text-sm text-slate-700 whitespace-pre-line break-words leading-relaxed">${escapeHtml(item.body)}</p>
+                  </div>
+                  ${!item.isRead ? `
+                    <button type="button" onclick="window.pushNotificationController.handleMarkRead('${escapeHtml(item.id)}')" class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">
+                      Đã đọc
+                    </button>
+                  ` : ''}
+                </div>
+                <div class="mt-2 pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-semibold text-slate-700">👤 ${escapeHtml(item.senderName)}</span>
+                    <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">${escapeHtml(formatTargetBadge(item.targetType, item.targetValue))}</span>
+                    ${this.canComposePush() && (item.sentCount > 0 || item.failedCount > 0) ? `
+                      <span class="text-emerald-700 font-semibold">Đã gửi: ${item.sentCount}${item.failedCount > 0 ? ` • Lỗi: ${item.failedCount}` : ''}</span>
+                    ` : ''}
+                  </div>
+                  <span>🕒 ${escapeHtml(formatNotifTime(item.createdAt))}</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  renderComposeTab() {
+    const summary = this.overview?.audienceSummary || {};
+    const isAdmin = this.isAdmin();
+    const classes = Array.isArray(summary.classes) ? summary.classes : [];
+    const donvis = Array.isArray(summary.donvis) ? summary.donvis : [];
+    const estimatedDevices = this.getEstimatedTargetDevices();
+    const vapidReady = Boolean(this.vapidStatus?.readyToSend);
+
+    return `
+      <form onsubmit="window.pushNotificationController.handleSubmitBroadcast(event)" class="space-y-4">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+            <div class="text-lg font-black text-emerald-800">${Number(summary.totalDevices || 0)}</div>
+            <div class="text-[11px] font-semibold text-emerald-700">Tổng thiết bị Push</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-sky-50 border border-sky-200">
+            <div class="text-lg font-black text-sky-800">${Number(summary.studentDevices || 0)}</div>
+            <div class="text-[11px] font-semibold text-sky-700">Thiết bị Học sinh</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+            <div class="text-lg font-black text-amber-800">${Number(summary.teacherDevices || 0)}</div>
+            <div class="text-[11px] font-semibold text-amber-700">Thiết bị Giáo viên</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200">
+            <div class="text-lg font-black text-indigo-800">${estimatedDevices}</div>
+            <div class="text-[11px] font-semibold text-indigo-700">Sẽ gửi lần này</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Đối tượng nhận thông báo</label>
+            <select onchange="window.pushNotificationController.updateComposeField('targetType', this.value)" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none">
+              ${isAdmin ? `<option value="all" ${this.composeState.targetType === 'all' ? 'selected' : ''}>🌐 Toàn hệ thống</option>` : ''}
+              <option value="role" ${this.composeState.targetType === 'role' ? 'selected' : ''}>${isAdmin ? '👥 Theo vai trò (Học sinh / Giáo viên / Admin)' : '🎓 Toàn bộ Học sinh thuộc phạm vi phụ trách'}</option>
+              <option value="lop" ${this.composeState.targetType === 'lop' ? 'selected' : ''}>🏫 Theo Lớp cụ thể</option>
+              ${isAdmin ? `<option value="donvi" ${this.composeState.targetType === 'donvi' ? 'selected' : ''}>🏢 Theo Đơn vị</option>` : ''}
+              <option value="self" ${this.composeState.targetType === 'self' ? 'selected' : ''}>🧪 Chỉ thiết bị của tôi (Kiểm thử)</option>
+            </select>
+          </div>
+
+          <div>
+            ${this.composeState.targetType === 'role' && isAdmin ? `
+              <label class="block text-xs font-bold text-slate-700 mb-1">Chọn vai trò</label>
+              <select onchange="window.pushNotificationController.updateComposeField('targetValue', this.value); window.pushNotificationController.renderModal();" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none">
+                <option value="student" ${this.composeState.targetValue === 'student' ? 'selected' : ''}>🎓 Học sinh (${Number(summary.studentDevices || 0)} thiết bị)</option>
+                <option value="teacher" ${this.composeState.targetValue === 'teacher' ? 'selected' : ''}>👩‍🏫 Giáo viên (${Number(summary.teacherDevices || 0)} thiết bị)</option>
+                <option value="admin" ${this.composeState.targetValue === 'admin' ? 'selected' : ''}>🛡️ Quản trị viên (${Number(summary.adminDevices || 0)} thiết bị)</option>
+              </select>
+            ` : this.composeState.targetType === 'lop' ? `
+              <label class="block text-xs font-bold text-slate-700 mb-1">Chọn lớp</label>
+              ${classes.length > 0 ? `
+                <select onchange="window.pushNotificationController.updateComposeField('targetValue', this.value); window.pushNotificationController.renderModal();" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none">
+                  ${classes.map((c) => `<option value="${escapeHtml(c.name)}" ${this.composeState.targetValue === c.name ? 'selected' : ''}>Lớp ${escapeHtml(c.name)} (${c.devices} thiết bị)</option>`).join('')}
+                </select>
+              ` : `
+                <input type="text" value="${escapeHtml(this.composeState.targetValue)}" oninput="window.pushNotificationController.updateComposeField('targetValue', this.value)" placeholder="Nhập tên lớp (VD: 12A1)" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-800 focus:border-emerald-500 focus:outline-none">
+              `}
+            ` : this.composeState.targetType === 'donvi' && isAdmin ? `
+              <label class="block text-xs font-bold text-slate-700 mb-1">Chọn đơn vị</label>
+              ${donvis.length > 0 ? `
+                <select onchange="window.pushNotificationController.updateComposeField('targetValue', this.value); window.pushNotificationController.renderModal();" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none">
+                  ${donvis.map((d) => `<option value="${escapeHtml(d.name)}" ${this.composeState.targetValue === d.name ? 'selected' : ''}>${escapeHtml(d.name)} (${d.devices} thiết bị)</option>`).join('')}
+                </select>
+              ` : `
+                <input type="text" value="${escapeHtml(this.composeState.targetValue)}" oninput="window.pushNotificationController.updateComposeField('targetValue', this.value)" placeholder="Nhập tên đơn vị" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-800 focus:border-emerald-500 focus:outline-none">
+              `}
+            ` : `
+              <label class="block text-xs font-bold text-slate-700 mb-1">Độ ưu tiên gửi (Android/iOS)</label>
+              <select onchange="window.pushNotificationController.updateComposeField('urgency', this.value)" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none">
+                <option value="high" ${this.composeState.urgency === 'high' ? 'selected' : ''}>⚡ Cao (Đánh thức màn hình ngay)</option>
+                <option value="normal" ${this.composeState.urgency === 'normal' ? 'selected' : ''}>📩 Bình thường</option>
+              </select>
+            `}
+          </div>
+        </div>
+
+        <div>
+          <label for="push-compose-title" class="block text-xs font-bold text-slate-700 mb-1">Tiêu đề thông báo <span class="text-rose-500">*</span></label>
+          <input id="push-compose-title" type="text" maxlength="120" required value="${escapeHtml(this.composeState.title)}" oninput="window.pushNotificationController.composeState.title = this.value" placeholder="VD: Thông báo mở đề kiểm tra giữa kỳ môn Toán" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:border-emerald-500 focus:outline-none">
+        </div>
+
+        <div>
+          <label for="push-compose-body" class="block text-xs font-bold text-slate-700 mb-1">Nội dung thông báo <span class="text-rose-500">*</span></label>
+          <textarea id="push-compose-body" rows="3" maxlength="500" required oninput="window.pushNotificationController.composeState.body = this.value" placeholder="Nhập nội dung ngắn gọn, rõ ràng hiển thị trên màn hình khóa của học sinh/giáo viên..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:border-emerald-500 focus:outline-none">${escapeHtml(this.composeState.body)}</textarea>
+        </div>
+
+        ${this.sendProgress ? `
+          <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 space-y-1.5">
+            <div class="flex items-center justify-between font-bold">
+              <span>🚀 Đang gửi theo từng đợt (25 thiết bị/đợt)...</span>
+              <span>${this.sendProgress.processed}/${Math.max(this.sendProgress.totalDevices, this.sendProgress.processed)}</span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-indigo-200 overflow-hidden">
+              <div class="h-full bg-indigo-600 transition-all" style="width:${this.sendProgress.totalDevices > 0 ? Math.min(100, Math.round((this.sendProgress.processed / this.sendProgress.totalDevices) * 100)) : 100}%"></div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${this.lastSendReport ? `
+          <div class="p-3.5 rounded-xl border text-xs ${this.lastSendReport.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}">
+            ${this.lastSendReport.ok ? `
+              <p class="font-black">✅ Hoàn tất gửi thông báo!</p>
+              <p class="mt-1">Thành công: <strong>${this.lastSendReport.sent}</strong> • Thất bại: <strong>${this.lastSendReport.failed}</strong> • Tự động dọn thiết bị hết hạn: <strong>${this.lastSendReport.expiredCount}</strong> (Tổng thiết bị mục tiêu: ${this.lastSendReport.totalDevices}).</p>
+            ` : `
+              <p class="font-black">❌ Không thể gửi thông báo đẩy</p>
+              <p class="mt-1">${escapeHtml(this.lastSendReport.error || 'Đã xảy ra lỗi.')}</p>
+            `}
+          </div>
+        ` : ''}
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button type="submit" ${this.isSendingPush || !vapidReady ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white font-black text-sm shadow-md transition cursor-pointer flex items-center gap-2">
+            <span>${this.isSendingPush ? '⏳ Đang gửi thông báo...' : '📢 Gửi thông báo đẩy ngay'}</span>
+          </button>
+        </div>
+      </form>
+    `;
+  }
+
+  renderModal() {
+    if (!this.isOpen) return;
+    const root = this.ensureModalRoot();
+    const canCompose = this.canComposePush();
+
+    root.innerHTML = `
+      <div class="fixed inset-0 z-[9999998] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 md:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm Thông báo đẩy">
+        <div class="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 my-auto">
+          <!-- Header -->
+          <div class="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-800 p-4 sm:p-5 text-white flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl shrink-0">🔔</div>
+              <div class="min-w-0">
+                <h3 class="text-base sm:text-lg font-black tracking-tight uppercase truncate">Trung tâm Thông báo đẩy</h3>
+                <p class="text-xs text-emerald-100/90 truncate">Web Push chuẩn Android PWA, iOS Safari & Desktop</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeNotificationCenterModal()" class="w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition cursor-pointer shrink-0" title="Đóng">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+          </div>
+
+          ${canCompose ? `
+            <div class="px-4 pt-3 pb-2 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+              <button type="button" onclick="window.pushNotificationController.switchTab('inbox')" class="flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'inbox' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+                📥 Hộp thư thông báo ${this.unreadCount > 0 ? `(${this.unreadCount})` : ''}
+              </button>
+              <button type="button" onclick="window.pushNotificationController.switchTab('compose')" class="flex-1 py-2 px-3 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'compose' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+                📢 Gửi thông báo đẩy
+              </button>
+            </div>
+          ` : ''}
+
+          <!-- Scrollable Content -->
+          <div class="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 custom-scrollbar">
+            ${this.renderDeviceStatusSection()}
+            <div>
+              ${this.activeTab === 'compose' && canCompose ? this.renderComposeTab() : this.renderInboxTab()}
+            </div>
+          </div>
+
+          <!-- Footer -->
+          <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+            <button type="button" onclick="window.pushNotificationController.openModal({ tab: window.pushNotificationController.activeTab })" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer">
+              🔄 Làm mới
+            </button>
+            <button type="button" onclick="closeNotificationCenterModal()" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition cursor-pointer">
+              Đóng
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  new PushNotificationController();
+}

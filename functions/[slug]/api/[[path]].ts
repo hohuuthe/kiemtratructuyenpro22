@@ -49,6 +49,10 @@ import * as boardModeration from '../../api/board/moderation';
 import * as boardImageProxy from '../../api/board/image-proxy';
 import * as accountId from '../../api/accounts/[id]';
 import * as userId from '../../api/users/[id]';
+import * as pushPublicKey from '../../api/push-public-key';
+import * as pushSubscriptions from '../../api/push-subscriptions';
+import * as sendPushNotification from '../../api/send-push-notification';
+import * as notificationsApi from '../../api/notifications';
 
 const handlers: Record<string, any> = {
   'contest/exams': contestExams,
@@ -97,6 +101,10 @@ const handlers: Record<string, any> = {
   'board/health': boardHealth,
   'board/moderation': boardModeration,
   'board/image-proxy': boardImageProxy,
+  'push-public-key': pushPublicKey,
+  'push-subscriptions': pushSubscriptions,
+  'send-push-notification': sendPushNotification,
+  'notifications': notificationsApi,
 };
 const ALLOWED_METHODS = new Set(['GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD']);
 

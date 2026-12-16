@@ -137,7 +137,7 @@ if (typeof window !== 'undefined') {
             const pathSegments = window.location.pathname.split('/').filter(s => s && s.trim().length > 0 && s !== 'index.html');
             if (pathSegments.length > 0) {
                 const firstSeg = pathSegments[0].trim();
-                const systemPaths = ['api', 'assets', 'static', 'src', 'css', 'js', 'fonts', 'images', 'img', 'favicon.ico', 'favicon.png', 'robots.txt', 'sitemap.xml', 'manifest.json', 'sw.js', 'index.html', 'pwa-192x192.png', 'pwa-512x512.png'];
+                const systemPaths = ['api', 'assets', 'static', 'src', 'css', 'js', 'fonts', 'images', 'img', 'favicon.ico', 'favicon.png', 'apple-touch-icon.png', 'robots.txt', 'sitemap.xml', 'manifest.json', 'sw.js', 'index.html', 'pwa-192x192.png', 'pwa-512x512.png'];
                 if (!systemPaths.includes(firstSeg.toLowerCase()) && /^[a-zA-Z0-9_-]{1,64}$/.test(firstSeg) && firstSeg !== 'default' && firstSeg !== 'root') {
                     return firstSeg;
                 }
@@ -2591,6 +2591,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             if (typeof window.__resetInteractiveBoards === 'function') window.__resetInteractiveBoards();
             if (typeof window.__resetQrAnswerCards === 'function') window.__resetQrAnswerCards();
             if (typeof window.__resetLuckyWheel === 'function') window.__resetLuckyWheel();
+            if (typeof window.onPushAuthStateChanged === 'function') window.onPushAuthStateChanged();
             window.__documentsTabRequested = false;
             resetRoleHelpCache();
             {
@@ -2936,6 +2937,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             window.isAdminLoggedIn = false;
             window.isTeacherLoggedIn = false;
             window.currentUser = null;
+            if (typeof window.onPushAuthStateChanged === 'function') window.onPushAuthStateChanged();
             resetRoleHelpCache();
             {
                 const helpRoot = document.getElementById('help-center-root');

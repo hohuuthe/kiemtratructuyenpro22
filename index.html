@@ -8,12 +8,17 @@
   <meta name="description" content="HỆ THỐNG KIỂM TRA TRỰC TUYẾN - Hệ thống kiểm tra, tạo đề thi, ngân hàng câu hỏi trực tuyến dành cho Giáo viên & Học sinh">
   <meta property="og:title" content="HỆ THỐNG KIỂM TRA TRỰC TUYẾN">
   <meta property="og:description" content="HỆ THỐNG KIỂM TRA TRỰC TUYẾN - Hệ thống kiểm tra, tạo đề thi, ngân hàng câu hỏi trực tuyến dành cho Giáo viên & Học sinh">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎓</text></svg>">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/src/style.css">
   <link rel="stylesheet" href="/lucky-wheel.css">
   <link rel="stylesheet" href="/header-branding.css">
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#1e1b4b">
+  <meta name="theme-color" content="#15803d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Kiểm Tra TT">
   
   <!-- Google Fonts: Noto Serif & JetBrains Mono cho hiển thị công thức khoa học & tiếng Việt có dấu chuẩn xuất bản -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -39,6 +44,30 @@
         console.warn('[Blocked native prompt]:', msg);
         return null;
       };
+    })();
+
+    // Bắt sớm beforeinstallprompt & đăng ký Service Worker chuẩn PWA Android/iOS + Web Push
+    (function() {
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.deferredPrompt = e;
+        if (typeof window.onBeforeInstallPromptReceived === 'function') {
+          window.onBeforeInstallPromptReceived(e);
+        }
+      });
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function() {
+          navigator.serviceWorker
+            .register('/sw.js', { updateViaCache: 'none' })
+            .then(function(reg) {
+              window.__pwaSwRegistration = reg;
+              try { reg.update(); } catch (_) {}
+            })
+            .catch(function(err) {
+              console.warn('[PWA] Service Worker registration failed:', err);
+            });
+        });
+      }
     })();
 
     window.MathJax = {
@@ -238,6 +267,11 @@
             <svg class="w-4.5 h-4.5 text-amber-300 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24"><path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm13-2h3v2h-3v-2zm-3 0h2v3h-2v-3zm3 3h3v5h-3v-5zm-3 2h2v3h-2v-3zm-3-2h2v2h-2v-2zm0 3h2v2h-2v-2z"/></svg>
             <span class="truncate">Quét mã QR</span>
           </button>
+          <button id="sidebar-push-notif-btn" onclick="openNotificationCenterModal(); closeMobileSidebar();" class="sidebar-nav-item w-full flex items-center gap-2.5 px-2.5 py-1 rounded-lg font-bold text-base text-amber-200 hover:bg-white/10 hover:text-amber-100 transition-all cursor-pointer" title="Thông báo đẩy & hộp thư thông báo">
+            <svg class="w-4.5 h-4.5 text-amber-300 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
+            <span class="truncate flex-1 text-left">Thông báo đẩy</span>
+            <span id="sidebar-push-notif-badge" class="hidden shrink-0 rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white leading-none">0</span>
+          </button>
           <button id="pwa-install-btn" onclick="handlePwaInstallClick(); closeMobileSidebar();" class="sidebar-nav-item w-full flex items-center gap-2.5 px-2.5 py-1 rounded-lg font-bold text-base text-emerald-200 hover:bg-white/10 hover:text-emerald-100 transition-all cursor-pointer" title="Cài đặt ứng dụng PWA">
             <svg class="w-4.5 h-4.5 text-emerald-300 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
             <span id="pwa-install-btn-text" class="truncate">Cài App</span>
@@ -270,6 +304,17 @@
         <span id="role-info" class="text-yellow-300 font-bold"></span>
        </div>
       </div>
+     </div>
+     <!-- Right: Notification Center & Push Status Trigger -->
+     <div class="flex items-center gap-2 flex-shrink-0">
+      <button id="push-notif-bell-btn" type="button" onclick="openNotificationCenterModal()" class="relative flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 text-amber-100 border border-white/15 transition cursor-pointer" title="Trung tâm Thông báo & Thông báo đẩy" aria-label="Trung tâm Thông báo">
+       <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+       </svg>
+       <span class="hidden sm:inline text-xs font-bold">Thông báo</span>
+       <span id="push-notif-dot" class="hidden w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-emerald-950" title="Đã bật thông báo đẩy"></span>
+       <span id="push-notif-badge" class="hidden absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center shadow-md ring-2 ring-emerald-950">0</span>
+      </button>
      </div>
     </header>
     <!-- Tenant-specific school identity banner. Non-sticky to preserve exam workspace. -->

@@ -96,7 +96,8 @@ function hasVisibleBlockingModal() {
     '#modal-container',
     '#account-modal',
     '#user-modal',
-    '#pwa-modal-root'
+    '#pwa-modal-root',
+    '#push-notification-modal-root'
   ];
 
   for (const selector of roots) {

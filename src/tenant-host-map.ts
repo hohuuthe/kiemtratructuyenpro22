@@ -81,7 +81,7 @@ export type TenantSelection = {
 
 const PUBLIC_ROOT_SEGMENTS = new Set([
   'api', 'assets', 'components', 'static', 'src', 'fonts', 'images', 'img', 'css', 'js',
-  'favicon.ico', 'favicon.png', 'robots.txt', 'manifest.json', 'sw.js',
+  'favicon.ico', 'favicon.png', 'apple-touch-icon.png', 'robots.txt', 'manifest.json', 'sw.js',
   'index.html', 'pwa-192x192.png', 'pwa-512x512.png', 'sitemap.xml',
   '_routes.json', '_headers', '_redirects'
 ]);

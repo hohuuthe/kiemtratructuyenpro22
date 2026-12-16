@@ -43,6 +43,10 @@ import { onRequestPost as hardenedExamResumeHandler } from './functions/api/exam
 import { onRequestPost as hardenedUploadImageHandler } from './functions/api/upload-image';
 import { onRequestPost as hardenedWordImportHandler } from './functions/api/questions/import-word';
 import { onRequestPost as uploadSystemBanner, onRequestPut as saveSystemBanner } from './functions/api/header-banner';
+import { onRequestGet as pushPublicKeyGet } from './functions/api/push-public-key';
+import { onRequestGet as pushSubsGet, onRequestPost as pushSubsPost, onRequestDelete as pushSubsDelete } from './functions/api/push-subscriptions';
+import { onRequestPost as sendPushNotificationPost } from './functions/api/send-push-notification';
+import { onRequestGet as notificationsGet, onRequestPost as notificationsPost } from './functions/api/notifications';
 import { normalizedHeaderBranding } from './src/header-branding-policy.js';
 import { signAuthSession as signCloudflareAuthSession } from './functions/api/exam/utils';
 import { normalizeDatabaseUrl } from './functions/api/neon-adapter';
@@ -210,7 +214,7 @@ async function startServer() {
       route.source === 'path' && req.path.startsWith(route.prefix + '/')
         ? req.path.slice(route.prefix.length)
         : req.path;
-    const isConfigEndpoint = apiPathWithoutPrefix === '/api/config';
+    const isConfigEndpoint = apiPathWithoutPrefix === '/api/config' || apiPathWithoutPrefix === '/api/push-public-key';
     if (!isConfigEndpoint && (!databaseUrl || !/^postgres(?:ql)?:\/\//i.test(databaseUrl))) {
       if (req.originalUrl.includes('/api/')) return res.status(503).json({
         error:'Không thể kết nối tới Cơ sở dữ liệu, xin vui lòng liên hệ với quản trị hệ thống.',
@@ -4479,6 +4483,83 @@ async function startServer() {
   };
   app.post('/api/header-banner', (req,res) => { void callSystemBannerHandler(req,res,uploadSystemBanner); });
   app.put('/api/header-banner', (req,res) => { void callSystemBannerHandler(req,res,saveSystemBanner); });
+
+  // Unified Web Push & Notification Center bridge (executes the exact Cloudflare Pages handlers)
+  const callPushPagesHandler = async (req: any, res: any, handler: any) => {
+    try {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers || {})) {
+        const lower = name.toLowerCase();
+        if (lower === 'content-length' || lower === 'transfer-encoding') continue;
+        if (Array.isArray(value)) for (const part of value) headers.append(name, String(part));
+        else if (value !== undefined) headers.set(name, String(value));
+      }
+      const raw = String(req.headers.authorization || '');
+      if (raw.startsWith('Bearer ')) {
+        const token = raw.slice(7);
+        const secret = await getServerSecret();
+        const decoded: any = verifyJWTSync(token, secret);
+        if (decoded?.auth_state && decoded?.id) {
+          const row = (await executeSqlQuery(`
+            SELECT a.id,a.user_id,a.username,a.password,a.role,a.is_active,a.expiry_date,
+                   u.full_name,u.target_audience,u.donvi,u.lop,u.is_vip AS profile_vip,
+                   u.is_active AS profile_active,u.expiry_date AS profile_expiry_date
+            FROM accounts a LEFT JOIN users u ON u.id=COALESCE(a.user_id,a.id)
+            WHERE a.id=? LIMIT 1
+          `, [decoded.id])).results?.[0];
+          if (!row || !getAccountAccessStatus(row).allowed) {
+            return res.status(401).json({ error: 'Phiên đăng nhập không còn hiệu lực.' });
+          }
+          const expected = crypto.createHash('sha256').update(accountSessionMaterial(row)).digest('hex');
+          if (expected !== decoded.auth_state) {
+            return res.status(401).json({ error: 'Phiên đăng nhập đã thay đổi.' });
+          }
+          const tenantKey = tenantStorage.getStore()?.databaseUrl || '';
+          const signed = await signCloudflareAuthSession(row, {
+            id: row.id,
+            user_id: row.user_id || row.id,
+            username: row.username,
+            role: row.role,
+            target_audience: row.target_audience || ''
+          }, secret, tenantKey);
+          headers.set('Authorization', 'Bearer ' + signed);
+        }
+      }
+      const method = String(req.method || 'GET').toUpperCase();
+      const host = req.get('host') || 'localhost:' + PORT;
+      const hasBody = method !== 'GET' && method !== 'HEAD';
+      if (hasBody) headers.set('Content-Type', 'application/json');
+      const webReq = new Request('https://' + host + (req.originalUrl || req.url), {
+        method,
+        headers,
+        body: hasBody ? JSON.stringify(req.body || {}) : undefined
+      });
+      const env = {
+        ...process.env,
+        NEON_DATABASE_URL: tenantStorage.getStore()?.databaseUrl || process.env.NEON_DATABASE_URL,
+        VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
+        VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
+        VAPID_SUBJECT: process.env.VAPID_SUBJECT
+      };
+      const result = await handler({ request: webReq, env } as any);
+      res.status(result.status);
+      result.headers.forEach((v: string, k: string) => {
+        if (k.toLowerCase() !== 'content-length') res.setHeader(k, v);
+      });
+      return res.send(await result.text());
+    } catch (e: any) {
+      console.error('[WebPush local adapter]', e?.message || e);
+      return res.status(500).json({ error: 'Không thể xử lý yêu cầu thông báo đẩy.' });
+    }
+  };
+
+  app.get('/api/push-public-key', (req, res) => { void callPushPagesHandler(req, res, pushPublicKeyGet); });
+  app.get('/api/push-subscriptions', (req, res) => { void callPushPagesHandler(req, res, pushSubsGet); });
+  app.post('/api/push-subscriptions', (req, res) => { void callPushPagesHandler(req, res, pushSubsPost); });
+  app.delete('/api/push-subscriptions', (req, res) => { void callPushPagesHandler(req, res, pushSubsDelete); });
+  app.post('/api/send-push-notification', (req, res) => { void callPushPagesHandler(req, res, sendPushNotificationPost); });
+  app.get('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsGet); });
+  app.post('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsPost); });
 
   // Helper to bridge Express requests (with Express JWT or Cloudflare JWT) to Cloudflare Pages handlers
   const invokeStaffCloudflarePostHandler = async (req: any, res: any, handler: any, defaultPath: string, errorLabel: string) => {
