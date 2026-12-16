@@ -1,3 +1,3 @@
-- Phát hành bản ứng dụng Android Native (APK) chính thức với giao diện tối ưu toàn màn hình.
+- Khắc phục hoàn toàn lỗi thanh tiêu đề bị đồng hồ/thanh trạng thái che trên Android 15 và các máy màn hình đục lỗ/tai thỏ.
+- Tối ưu giao diện Trung tâm thông báo đẩy toàn màn hình trên di động, có icon ký tự chuyên nghiệp trước mỗi tiêu đề.
 - Hỗ trợ tự động kiểm tra bản mới, tải và cài đặt cập nhật ngay trong ứng dụng có kiểm chứng SHA-256.
-- Tối ưu nhận thông báo đẩy, quét thẻ QR mượt mà và lưu tài liệu xuất trực tiếp vào thư mục Download.

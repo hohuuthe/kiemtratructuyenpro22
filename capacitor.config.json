@@ -14,15 +14,16 @@
   },
   "android": {
     "allowMixedContent": false,
-    "backgroundColor": "#15803d",
+    "backgroundColor": "#064e3b",
     "captureInput": false,
-    "webContentsDebuggingEnabled": false
+    "webContentsDebuggingEnabled": false,
+    "adjustMarginsForEdgeToEdge": "disable"
   },
   "plugins": {
     "StatusBar": {
       "overlaysWebView": false,
-      "style": "LIGHT",
-      "backgroundColor": "#15803d"
+      "style": "DARK",
+      "backgroundColor": "#064e3b"
     },
     "PushNotifications": {
       "presentationOptions": ["badge", "sound", "alert"]

@@ -236,6 +236,9 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     const mainJava = fs.readFileSync(path.join(pkgDir, 'MainActivity.java'), 'utf8');
     assert.match(mainJava, /registerPlugin\(CapNhatApkPlugin\.class\)/);
     assert.match(mainJava, /registerPlugin\(ThongBaoAmThanhPlugin\.class\)/);
+    assert.match(mainJava, /ViewCompat\.setOnApplyWindowInsetsListener/);
+    assert.match(mainJava, /WindowInsetsCompat\.Type\.systemBars\(\)/);
+    assert.match(mainJava, /WindowInsetsCompat\.Type\.displayCutout\(\)/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

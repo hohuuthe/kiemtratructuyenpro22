@@ -678,19 +678,32 @@ public class ThongBaoAmThanhPlugin extends Plugin {
 function buildMainActivityJava(packageName) {
   return `package ${packageName};
 
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
+
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
+    private static final int HEADER_STATUS_BAR_COLOR = Color.parseColor("#064E3B");
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(CapNhatApkPlugin.class);
         registerPlugin(ThongBaoAmThanhPlugin.class);
         super.onCreate(savedInstanceState);
+
+        applySafeSystemBarInsets();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
@@ -706,6 +719,39 @@ public class MainActivity extends BridgeActivity {
                     });
                 }
             });
+        }
+    }
+
+    private void applySafeSystemBarInsets() {
+        Window window = getWindow();
+        if (window == null) return;
+
+        // Tránh nội dung bị thanh trạng thái (đồng hồ, pin, tai thỏ) đè lên trên Android 8–15+
+        WindowCompat.setDecorFitsSystemWindows(window, true);
+        window.setStatusBarColor(HEADER_STATUS_BAR_COLOR);
+        window.setNavigationBarColor(HEADER_STATUS_BAR_COLOR);
+
+        View decorView = window.getDecorView();
+        WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(window, decorView);
+        if (insetsController != null) {
+            // false = chữ/icon trắng nổi bật trên nền xanh đậm #064E3B
+            insetsController.setAppearanceLightStatusBars(false);
+            insetsController.setAppearanceLightNavigationBars(false);
+        }
+
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(HEADER_STATUS_BAR_COLOR);
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottom = Math.max(bars.bottom, ime.bottom);
+                view.setPadding(bars.left, bars.top, bars.right, bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(contentView);
         }
     }
 }
