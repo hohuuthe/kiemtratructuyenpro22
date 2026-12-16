@@ -280,7 +280,7 @@ test('Capacitor config, workflow YAML, release notes, and .gitignore are properl
     path.resolve('.github/workflows/build_android_capacitor_apk.yml'),
     'utf8'
   );
-  assert.match(workflow, /npx cap add android/);
+  assert.match(workflow, /cap add android/);
   assert.match(workflow, /cau_hinh_android_capacitor\.mjs/);
   assert.match(workflow, /zipalign/);
   assert.match(workflow, /apksigner/);

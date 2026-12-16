@@ -106,10 +106,10 @@ jobs:
 
           echo "Phiên bản chuẩn bị đóng gói: v${VER_NAME} (code=${VER_CODE}) -> API=${API_ORIGIN}"
 
-      - name: 3. Cài đặt Node.js 22
+      - name: 3. Cài đặt Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: 3b. Cài đặt JDK 21 (Temurin)
         uses: actions/setup-java@v4
@@ -123,7 +123,7 @@ jobs:
           VITE_ANDROID_VER_CODE: ${{ steps.meta.outputs.ver_code }}
           VITE_ANDROID_VER_NAME: ${{ steps.meta.outputs.ver_name }}
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npm run build
 
       - name: 5. Khởi tạo Android Capacitor & Chạy Script cấu hình Native
@@ -133,13 +133,13 @@ jobs:
           FIREBASE_JSON_B64: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           rm -rf android
-          npx cap add android
+          ./node_modules/.bin/cap add android
           if [ -n "$FIREBASE_JSON_B64" ]; then
             echo "$FIREBASE_JSON_B64" | base64 -d > android/app/google-services.json
             echo "Đã giải mã google-services.json cho FCM Native."
           fi
           node scripts/cau_hinh_android_capacitor.mjs
-          npx cap sync android
+          ./node_modules/.bin/cap sync android
 
       - name: 6. Biên dịch Release APK bằng Gradle
         run: |
