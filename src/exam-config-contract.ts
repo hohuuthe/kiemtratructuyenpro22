@@ -1,3 +1,4 @@
+import { normalizeExamPushConfig } from './exam-push-config.js';
 /**
  * Canonical, side-effect-free contract for the two exam configuration tabs.
  * A partial update preserves unspecified persisted fields. Explicit 0/false
@@ -160,6 +161,14 @@ export function normalizeExamConfigInput(body: Row, old: Row | null = null) {
     throw new ExamConfigInputError('Tổng điểm tối đa của đề thi phải nằm trong khoảng 0 đến 1000 điểm.');
   }
 
+  let push_notification_config: string;
+  try {
+    const rawPushConfig = value('push_notification_config', 'pushNotificationConfig', null);
+    push_notification_config = JSON.stringify(normalizeExamPushConfig(rawPushConfig, { strict: true }));
+  } catch (pushErr: any) {
+    throw new ExamConfigInputError(pushErr?.message || 'Cấu hình thông báo đẩy đề thi không hợp lệ.');
+  }
+
   return {
     name, chedodethi:mode, contest_status:mode==='Cuộc thi trực tuyến' ? contest_status : 'draft', mabaomatdethi, time_limit,
     count_41,count_tf4,count_sq,count_tl,
@@ -169,6 +178,7 @@ export function normalizeExamConfigInput(body: Row, old: Row | null = null) {
     tf4_scoring_mode,
     tf4_points,
     access_control:access,
+    push_notification_config,
     immediate_feedback,show_score,show_details,
     sq_case_sensitive:examConfigFlag(value('sq_case_sensitive','sqCaseSensitive',0),'Phân biệt hoa thường'),
     sq_punctuation_sensitive:examConfigFlag(value('sq_punctuation_sensitive','sqPunctuationSensitive',0),'Phân biệt dấu câu'),

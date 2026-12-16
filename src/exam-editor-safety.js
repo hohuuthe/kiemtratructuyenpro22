@@ -1,3 +1,4 @@
+import { createDefaultExamPushConfig, normalizeExamPushConfig } from './exam-push-config.js';
 
 /**
  * Pure exam-editor state helpers.
@@ -23,6 +24,7 @@ export function createEmptyExamDraft(user = null) {
     autoGradeEssay: false, showScore: true, showDetails: false,
     isSharedResults: false, sharedTeachers: [],
     accessControl: {enabled: false, startTime: '', endTime: ''},
+    pushNotificationConfig: createDefaultExamPushConfig(),
     tgBd: null, tgKt: null, tieu_de_bai_thi: ''
   };
 }
@@ -128,6 +130,7 @@ export function mapStoredExamToDraft(row, {currentUser = null, accounts = [], ac
       enabled: examFlag(accessObj.enabled) || !!startTime || !!endTime,
       startTime, endTime
     },
+    pushNotificationConfig: normalizeExamPushConfig(row.push_notification_config ?? row.pushNotificationConfig),
     tgBd: startTime || null,
     tgKt: endTime || null,
     tieu_de_bai_thi: text(row.tieu_de_bai_thi ?? row.tieuDeBaiThi)

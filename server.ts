@@ -46,8 +46,10 @@ import { onRequestPost as uploadSystemBanner, onRequestPut as saveSystemBanner }
 import { onRequestGet as pushPublicKeyGet } from './functions/api/push-public-key';
 import { onRequestGet as pushSubsGet, onRequestPost as pushSubsPost, onRequestDelete as pushSubsDelete } from './functions/api/push-subscriptions';
 import { onRequestPost as sendPushNotificationPost } from './functions/api/send-push-notification';
-import { onRequestGet as notificationsGet, onRequestPost as notificationsPost } from './functions/api/notifications';
+import { onRequestGet as notificationsGet, onRequestPost as notificationsPost, onRequestDelete as notificationsDelete } from './functions/api/notifications';
 import { onRequestGet as androidApkVersionGet, onRequestPost as androidApkVersionPost, onRequestOptions as androidApkVersionOptions } from './functions/api/android-apk-version';
+import { onRequestGet as examPushRemindersGet, onRequestPost as examPushRemindersPost, onRequestOptions as examPushRemindersOptions } from './functions/api/exam-push-reminders';
+import { normalizeExamPushConfig } from './src/exam-push-config.js';
 import { normalizedHeaderBranding } from './src/header-branding-policy.js';
 import { signAuthSession as signCloudflareAuthSession, PERSISTENT_AUTH_SESSION_TTL_SECONDS, DEFAULT_AUTH_SESSION_TTL_SECONDS } from './functions/api/exam/utils';
 import { isAllowedApiOrigin } from './functions/_middleware';
@@ -524,6 +526,7 @@ async function startServer() {
             tf4_scoring_mode TEXT,
             tf4_points TEXT,
             access_control TEXT,
+            push_notification_config TEXT,
             immediate_feedback INTEGER DEFAULT 1,
             show_score INTEGER DEFAULT 1,
             show_details INTEGER DEFAULT 1,
@@ -2960,9 +2963,13 @@ async function startServer() {
       const aiPromptVal = body.ai_prompt ?? body.aiPrompt ?? '';
       const aiGradingKeyVal = body.ai_grading_key ?? body.aiGradingKey ?? null;
       const tieuDeBaiThiVal = (body.tieu_de_bai_thi ?? body.tieuDeBaiThi ?? '').trim();
+      const safePushNotificationConfig = JSON.stringify(
+        normalizeExamPushConfig(body.push_notification_config ?? body.pushNotificationConfig, { strict: false })
+      );
       const now = new Date().toISOString();
 
       await executeSqlQuery('ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1', []);
+      await executeSqlQuery('ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT', []);
       let existingRecord: any = null;
       if (id) {
         const { results } = await executeSqlQuery("SELECT id, creator_id, updated_at FROM exam_configs WHERE id = ?", [id]);
@@ -2988,7 +2995,7 @@ async function startServer() {
           UPDATE exam_configs SET
             name = ?, time_limit = ?, count_41 = ?, count_tf4 = ?, count_sq = ?, count_tl = ?,
             points_41 = ?, points_tf4 = ?, points_sq = ?, points_tl = ?,
-            selected_lessons = ?, tf4_scoring_mode = ?, tf4_points = ?, access_control = ?,
+            selected_lessons = ?, tf4_scoring_mode = ?, tf4_points = ?, access_control = ?, push_notification_config = ?,
             immediate_feedback = ?, show_score = ?, show_details = ?,
             sq_case_sensitive = ?, sq_punctuation_sensitive = ?, auto_grade_essay = ?,
             counts_detail = ?, chedodethi = ?, mabaomatdethi = ?, target_lop = ?, lop = ?, target_donvi = ?, donvi = ?, tg_bd = ?, tg_kt = ?,
@@ -2999,7 +3006,7 @@ async function startServer() {
         const updateResult = await executeSqlQuery(updateSql, [
           name.trim(), timeLimitVal, count41Val, countTF4Val, countSQVal, countTLVal,
           points41Val, pointsTF4Val, pointsSQVal, pointsTLVal,
-          safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl,
+          safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl, safePushNotificationConfig,
           safeImmediateFeedback, safeShowScore, safeShowDetails,
           safeSqCaseSensitive, safeSqPunctuationSensitive, safeAutoGradeEssay,
           safeCountsDetail, chedodethiVal, mabaomatdethiVal, targetLopVal, targetLopVal, targetDonviVal, targetDonviVal, tgBdVal, tgKtVal,
@@ -3014,18 +3021,18 @@ async function startServer() {
           INSERT INTO exam_configs (
             id, name, creator_id, time_limit, count_41, count_tf4, count_sq, count_tl,
             points_41, points_tf4, points_sq, points_tl,
-            selected_lessons, tf4_scoring_mode, tf4_points, access_control,
+            selected_lessons, tf4_scoring_mode, tf4_points, access_control, push_notification_config,
             immediate_feedback, show_score, show_details,
             sq_case_sensitive, sq_punctuation_sensitive, auto_grade_essay,
             counts_detail, chedodethi, mabaomatdethi, target_lop, lop, target_donvi, donvi, tg_bd, tg_kt,
             ai_prompt, is_shared_results, max_cheat_warnings, max_attempts, ai_grading_key, tieu_de_bai_thi, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
 
         await executeSqlQuery(insertSql, [
           newId, name.trim(), assignedCreatorId, timeLimitVal, count41Val, countTF4Val, countSQVal, countTLVal,
           points41Val, pointsTF4Val, pointsSQVal, pointsTLVal,
-          safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl,
+          safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl, safePushNotificationConfig,
           safeImmediateFeedback, safeShowScore, safeShowDetails,
           safeSqCaseSensitive, safeSqPunctuationSensitive, safeAutoGradeEssay,
           safeCountsDetail, chedodethiVal, mabaomatdethiVal, targetLopVal, targetLopVal, targetDonviVal, targetDonviVal, tgBdVal, tgKtVal,
@@ -4587,7 +4594,8 @@ async function startServer() {
         VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
         VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
         VAPID_SUBJECT: process.env.VAPID_SUBJECT,
-        APK_RELEASE_SECRET: process.env.APK_RELEASE_SECRET
+        APK_RELEASE_SECRET: process.env.APK_RELEASE_SECRET,
+        PUSH_CRON_SECRET: process.env.PUSH_CRON_SECRET
       };
       const result = await handler({ request: webReq, env } as any);
       res.status(result.status);
@@ -4608,9 +4616,13 @@ async function startServer() {
   app.post('/api/send-push-notification', (req, res) => { void callPushPagesHandler(req, res, sendPushNotificationPost); });
   app.get('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsGet); });
   app.post('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsPost); });
+  app.delete('/api/notifications', (req, res) => { void callPushPagesHandler(req, res, notificationsDelete); });
   app.get('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionGet); });
   app.post('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionPost); });
   app.options('/api/android-apk-version', (req, res) => { void callPushPagesHandler(req, res, androidApkVersionOptions); });
+  app.get('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersGet); });
+  app.post('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersPost); });
+  app.options('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersOptions); });
 
   // Helper to bridge Express requests (with Express JWT or Cloudflare JWT) to Cloudflare Pages handlers
   const invokeStaffCloudflarePostHandler = async (req: any, res: any, handler: any, defaultPath: string, errorLabel: string) => {

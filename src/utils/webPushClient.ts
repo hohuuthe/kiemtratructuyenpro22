@@ -547,6 +547,65 @@ export async function markNotificationRead(params: {
   }
 }
 
+export async function deleteNotificationsAdmin(ids: string[]): Promise<{
+  ok: boolean;
+  items: any[];
+  unreadCount: number;
+  deletedCount: number;
+  error?: string;
+}> {
+  const token = getAuthToken();
+  if (!token) {
+    return { ok: false, items: [], unreadCount: 0, deletedCount: 0, error: 'Chưa đăng nhập.' };
+  }
+  const cleanIds = Array.from(
+    new Set((Array.isArray(ids) ? ids : []).map((id) => String(id ?? '').trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) {
+    return {
+      ok: false,
+      items: [],
+      unreadCount: 0,
+      deletedCount: 0,
+      error: 'Vui lòng chọn ít nhất một tin nhắn để xóa.'
+    };
+  }
+  try {
+    const res = await fetch('/api/notifications', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({ ids: cleanIds })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        items: [],
+        unreadCount: 0,
+        deletedCount: 0,
+        error: json?.error || `HTTP ${res.status}`
+      };
+    }
+    return {
+      ok: true,
+      items: Array.isArray(json?.data?.items) ? json.data.items : [],
+      unreadCount: Number(json?.data?.unreadCount || 0),
+      deletedCount: Number(json?.data?.deletedCount ?? cleanIds.length)
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      items: [],
+      unreadCount: 0,
+      deletedCount: 0,
+      error: err?.message || 'Lỗi kết nối.'
+    };
+  }
+}
+
 /**
  * Dispatch Web Push notifications in Cloudflare-Free-safe batches of 25 devices.
  * Server resolves target subscriptions safely without exposing users' private p256dh/auth keys.

@@ -34,6 +34,15 @@ import {
 import 'katex/dist/katex.min.css';
 import { renderRoleHelp, attachRoleHelpInteractions, resetRoleHelpCache } from './help-center.js';
 import { createEmptyExamDraft, mapStoredExamToDraft, resolveExamSaveIdentity } from './exam-editor-safety.js';
+import {
+    EXAM_PUSH_PRESET_TIMES,
+    EXAM_PUSH_ALL_DAYS,
+    EXAM_PUSH_DAY_LABELS,
+    createDefaultExamPushConfig,
+    normalizeExamPushConfig,
+    normalizeDailyTimeSlot,
+    renderExamPushMessage
+} from './exam-push-config.js';
 import { verifyExamConfigQuestionPool, examQuestionPoolFailureMessage, normalizeExamPoolLesson, normalizeExamPoolType, normalizeExamPoolLevel } from './exam-question-pool-integrity.js';
 import './style.css';
 import { planRecentQuestionView, resolveWordImportedQuestionIds } from './question-bank-recent-view.js';
@@ -4685,6 +4694,7 @@ if (contentType && contentType.includes("application/json")) {
                     tg_kt: draft.tgKt || null,
                     ai_prompt: draft.aiPrompt || '',
                     ai_grading_key: draft.aiGradingKey || null,
+                    push_notification_config: normalizeExamPushConfig(draft.pushNotificationConfig),
                     shared_teachers: draft.sharedTeachers || []
                 };
 
@@ -4812,10 +4822,6 @@ if (contentTypeData && contentTypeData.includes("application/json")) {
                 ? `Phiên bản ${platformTag} ${versionNumber} (${buildTime})`
                 : `Phiên bản ${platformTag} ${versionNumber}`;
 
-            const headerVersionEl = document.getElementById('app-header-version');
-            if (headerVersionEl) {
-                headerVersionEl.textContent = formatted;
-            }
             const footerVersionEl = document.getElementById('app-version');
             if (footerVersionEl) {
                 footerVersionEl.textContent = formatted;
@@ -6507,6 +6513,12 @@ if (contentType && contentType.includes("application/json")) {
 
             toggleExamMode();
             toggleAccessControl();
+            syncExamPushConfigUI(examConfig.pushNotificationConfig);
+            const pushLogsContainer = document.getElementById('exam-push-logs-container');
+            if (pushLogsContainer) {
+                pushLogsContainer.classList.add('hidden');
+                pushLogsContainer.textContent = '';
+            }
             updateCurrentExamInfo();
             updateAvailableCounts();
             updateExamCounts();
@@ -8251,6 +8263,9 @@ if (contentType && contentType.includes("application/json")) {
             eqCheck('exam-access-enabled', draft.accessControl?.enabled, 'Kích hoạt lịch thi');
             eqText('exam-access-start', draft.accessControl?.startTime || '', 'Thời gian bắt đầu');
             eqText('exam-access-end', draft.accessControl?.endTime || '', 'Thời gian kết thúc');
+            if (document.getElementById('exam-push-enabled')) {
+                eqCheck('exam-push-enabled', draft.pushNotificationConfig?.enabled, 'Bật thông báo đẩy đề thi');
+            }
 
             const teacherFilter = document.getElementById('exam-teacher-filter');
             if (teacherFilter && draft.creatorId && String(teacherFilter.value) !== String(draft.creatorId)) {
@@ -8430,6 +8445,12 @@ if (contentType && contentType.includes("application/json")) {
             if (elShowDetails) elShowDetails.checked = examConfig.showDetails;
             
             toggleAccessControl();
+            syncExamPushConfigUI(examConfig.pushNotificationConfig);
+            const pushLogsEl = document.getElementById('exam-push-logs-container');
+            if (pushLogsEl) {
+                pushLogsEl.classList.add('hidden');
+                pushLogsEl.textContent = '';
+            }
             updateAvailableCounts();
             renderLessonCheckboxes();
             updateExamCounts();
@@ -17814,6 +17835,386 @@ D. Phát biểu SAI</pre>
             }
         }
 
+        // ==================== CẤU HÌNH THÔNG BÁO ĐẨY CHO ĐỀ THI ====================
+        function getActiveExamPushState() {
+            if (!examConfig) examConfig = createEmptyExamDraft(currentUser);
+            examConfig.pushNotificationConfig = normalizeExamPushConfig(examConfig.pushNotificationConfig);
+            return examConfig.pushNotificationConfig;
+        }
+
+        function formatPresetTimeChipLabel(slot) {
+            return slot === '14:40' ? '14:40 (2h40)' : slot;
+        }
+
+        function renderExamPushTimeSlotsUI(selectedTimes) {
+            const container = document.getElementById('exam-push-time-slots');
+            if (!container) return;
+            container.textContent = '';
+
+            const selectedSet = new Set(Array.isArray(selectedTimes) ? selectedTimes : []);
+            const allSlots = [...new Set([...EXAM_PUSH_PRESET_TIMES, ...selectedSet])].sort();
+
+            allSlots.forEach((slot) => {
+                const isSelected = selectedSet.has(slot);
+                const isCustom = !EXAM_PUSH_PRESET_TIMES.includes(slot);
+
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.dataset.slot = slot;
+                chip.className = isSelected
+                    ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-600 text-white border border-sky-700 shadow-sm hover:bg-sky-700 transition cursor-pointer'
+                    : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-300 hover:bg-sky-50 hover:border-sky-300 transition cursor-pointer';
+                chip.onclick = () => window.toggleExamPushTimeSlot(slot);
+
+                const iconSpan = document.createElement('span');
+                iconSpan.textContent = isSelected ? '✓' : '+';
+                chip.appendChild(iconSpan);
+
+                const labelSpan = document.createElement('span');
+                labelSpan.textContent = formatPresetTimeChipLabel(slot);
+                chip.appendChild(labelSpan);
+
+                if (isCustom) {
+                    const customBadge = document.createElement('span');
+                    customBadge.textContent = '×';
+                    customBadge.title = 'Xóa khung giờ tùy chỉnh';
+                    customBadge.className = 'ml-0.5 text-[11px] opacity-85';
+                    chip.appendChild(customBadge);
+                }
+                container.appendChild(chip);
+            });
+
+            const summaryEl = document.getElementById('exam-push-slots-summary');
+            if (summaryEl) {
+                summaryEl.textContent = `Đã chọn ${selectedSet.size} khung giờ/ngày`;
+            }
+        }
+
+        function renderExamPushDaysUI(selectedDays) {
+            const container = document.getElementById('exam-push-days-of-week');
+            if (!container) return;
+            container.textContent = '';
+
+            const selectedSet = new Set(Array.isArray(selectedDays) ? selectedDays : EXAM_PUSH_ALL_DAYS);
+            EXAM_PUSH_ALL_DAYS.forEach((dayNum) => {
+                const isSelected = selectedSet.has(dayNum);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.dataset.day = String(dayNum);
+                btn.textContent = EXAM_PUSH_DAY_LABELS[dayNum] || String(dayNum);
+                btn.className = isSelected
+                    ? 'px-3 py-1 rounded-lg text-xs font-bold bg-sky-600 text-white border border-sky-700 shadow-sm hover:bg-sky-700 transition cursor-pointer'
+                    : 'px-3 py-1 rounded-lg text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-300 hover:bg-sky-50 transition cursor-pointer';
+                btn.onclick = () => window.toggleExamPushDay(dayNum);
+                container.appendChild(btn);
+            });
+        }
+
+        function readExamPushConfigFromUI() {
+            const state = getActiveExamPushState();
+            const elEnabled = document.getElementById('exam-push-enabled');
+            if (!elEnabled) return state;
+
+            const cfg = normalizeExamPushConfig({
+                enabled: !!elEnabled.checked,
+                sendOnCreate: !!document.getElementById('exam-push-send-on-create')?.checked,
+                onlyUncompleted: !!document.getElementById('exam-push-only-uncompleted')?.checked,
+                repeatDailyUntilCompleted: !!document.getElementById('exam-push-repeat-daily')?.checked,
+                stopAfterExamEnd: !!document.getElementById('exam-push-stop-after-end')?.checked,
+                dailyTimes: state.dailyTimes,
+                daysOfWeek: state.daysOfWeek,
+                urgency: document.getElementById('exam-push-urgency')?.value || 'high',
+                maxReminderDays: Number(document.getElementById('exam-push-max-days')?.value || 0),
+                endDate: document.getElementById('exam-push-end-date')?.value || '',
+                customTitle: document.getElementById('exam-push-custom-title')?.value || '',
+                customBody: document.getElementById('exam-push-custom-body')?.value || ''
+            });
+            examConfig.pushNotificationConfig = cfg;
+            return cfg;
+        }
+
+        function syncExamPushConfigUI(rawCfg) {
+            const cfg = normalizeExamPushConfig(rawCfg);
+            if (examConfig) examConfig.pushNotificationConfig = cfg;
+
+            const setCheck = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+            const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val == null ? '' : String(val); };
+
+            setCheck('exam-push-enabled', cfg.enabled);
+            setCheck('exam-push-send-on-create', cfg.sendOnCreate);
+            setCheck('exam-push-only-uncompleted', cfg.onlyUncompleted);
+            setCheck('exam-push-repeat-daily', cfg.repeatDailyUntilCompleted);
+            setCheck('exam-push-stop-after-end', cfg.stopAfterExamEnd);
+            setVal('exam-push-urgency', cfg.urgency);
+            setVal('exam-push-max-days', cfg.maxReminderDays || 0);
+            setVal('exam-push-end-date', cfg.endDate || '');
+            setVal('exam-push-custom-title', cfg.customTitle || '');
+            setVal('exam-push-custom-body', cfg.customBody || '');
+
+            document.getElementById('exam-push-config-body')?.classList.toggle('hidden', !cfg.enabled);
+            const dailySection = document.getElementById('exam-push-daily-schedule-section');
+            if (dailySection) {
+                dailySection.classList.toggle('opacity-50', !cfg.repeatDailyUntilCompleted);
+                dailySection.classList.toggle('pointer-events-none', !cfg.repeatDailyUntilCompleted);
+            }
+
+            const savedActions = document.getElementById('exam-push-saved-actions');
+            if (savedActions) {
+                savedActions.classList.toggle('hidden', !(cfg.enabled && examConfig?.id));
+            }
+
+            renderExamPushTimeSlotsUI(cfg.dailyTimes);
+            renderExamPushDaysUI(cfg.daysOfWeek);
+            window.updateExamPushPreview();
+        }
+
+        window.toggleExamPushConfig = function toggleExamPushConfig() {
+            const isEnabled = !!document.getElementById('exam-push-enabled')?.checked;
+            const state = getActiveExamPushState();
+            state.enabled = isEnabled;
+            document.getElementById('exam-push-config-body')?.classList.toggle('hidden', !isEnabled);
+            const savedActions = document.getElementById('exam-push-saved-actions');
+            if (savedActions) {
+                savedActions.classList.toggle('hidden', !(isEnabled && examConfig?.id));
+            }
+            if (isEnabled) {
+                renderExamPushTimeSlotsUI(state.dailyTimes);
+                renderExamPushDaysUI(state.daysOfWeek);
+            }
+            window.updateExamPushPreview();
+        };
+
+        window.toggleExamPushDailySection = function toggleExamPushDailySection() {
+            const repeat = !!document.getElementById('exam-push-repeat-daily')?.checked;
+            const state = getActiveExamPushState();
+            state.repeatDailyUntilCompleted = repeat;
+            const dailySection = document.getElementById('exam-push-daily-schedule-section');
+            if (dailySection) {
+                dailySection.classList.toggle('opacity-50', !repeat);
+                dailySection.classList.toggle('pointer-events-none', !repeat);
+            }
+        };
+
+        window.toggleExamPushTimeSlot = function toggleExamPushTimeSlot(slot) {
+            const normalized = normalizeDailyTimeSlot(slot);
+            if (!normalized) return;
+            const state = getActiveExamPushState();
+            const exists = state.dailyTimes.includes(normalized);
+            if (exists) {
+                state.dailyTimes = state.dailyTimes.filter((t) => t !== normalized);
+            } else {
+                if (state.dailyTimes.length >= 16) {
+                    showToast('⚠️ Chỉ được chọn tối đa 16 khung giờ mỗi ngày.', 'warning');
+                    return;
+                }
+                state.dailyTimes = [...state.dailyTimes, normalized].sort();
+            }
+            renderExamPushTimeSlotsUI(state.dailyTimes);
+        };
+
+        window.applyExamPushTimePreset = function applyExamPushTimePreset(presetType) {
+            const state = getActiveExamPushState();
+            if (presetType === 'default') {
+                state.dailyTimes = [...EXAM_PUSH_PRESET_TIMES];
+            } else if (presetType === 'peak') {
+                state.dailyTimes = ['06:30', '12:30', '17:30', '20:00'];
+            } else {
+                state.dailyTimes = [];
+            }
+            renderExamPushTimeSlotsUI(state.dailyTimes);
+        };
+
+        window.addExamPushCustomTime = function addExamPushCustomTime() {
+            const input = document.getElementById('exam-push-custom-time');
+            const normalized = normalizeDailyTimeSlot(input?.value || '');
+            if (!normalized) {
+                showToast('⚠️ Vui lòng chọn khung giờ hợp lệ (HH:MM).', 'warning');
+                return;
+            }
+            const state = getActiveExamPushState();
+            if (state.dailyTimes.includes(normalized)) {
+                showToast(`ℹ️ Khung giờ ${normalized} đã có trong danh sách.`, 'info');
+                return;
+            }
+            if (state.dailyTimes.length >= 16) {
+                showToast('⚠️ Chỉ được thêm tối đa 16 khung giờ mỗi ngày.', 'warning');
+                return;
+            }
+            state.dailyTimes = [...state.dailyTimes, normalized].sort();
+            if (input) input.value = '';
+            renderExamPushTimeSlotsUI(state.dailyTimes);
+        };
+
+        window.toggleExamPushDay = function toggleExamPushDay(dayNum) {
+            const num = Number(dayNum);
+            if (!Number.isInteger(num) || num < 0 || num > 6) return;
+            const state = getActiveExamPushState();
+            const exists = state.daysOfWeek.includes(num);
+            const next = exists
+                ? state.daysOfWeek.filter((d) => d !== num)
+                : [...state.daysOfWeek, num];
+            state.daysOfWeek = EXAM_PUSH_ALL_DAYS.filter((d) => next.includes(d));
+            renderExamPushDaysUI(state.daysOfWeek);
+        };
+
+        window.applyExamPushDaysPreset = function applyExamPushDaysPreset(presetType) {
+            const state = getActiveExamPushState();
+            state.daysOfWeek = presetType === 'weekdays' ? [1, 2, 3, 4, 5] : [...EXAM_PUSH_ALL_DAYS];
+            renderExamPushDaysUI(state.daysOfWeek);
+        };
+
+        window.insertExamPushPlaceholder = function insertExamPushPlaceholder(token) {
+            const target = document.getElementById('exam-push-custom-body');
+            if (!target) return;
+            const start = target.selectionStart ?? target.value.length;
+            const end = target.selectionEnd ?? target.value.length;
+            const nextVal = target.value.slice(0, start) + token + target.value.slice(end);
+            target.value = nextVal.slice(0, 500);
+            target.focus();
+            window.updateExamPushPreview();
+        };
+
+        window.updateExamPushPreview = function updateExamPushPreview() {
+            const titleEl = document.getElementById('exam-push-preview-title');
+            const bodyEl = document.getElementById('exam-push-preview-body');
+            if (!titleEl || !bodyEl) return;
+
+            const cfg = readExamPushConfigFromUI();
+            const selectEl = document.getElementById('exam-config-name');
+            const selectedOptionName = selectEl?.selectedOptions?.[0]?.dataset?.name || '';
+            const previewExamName =
+                (document.getElementById('new-exam-name')?.value || '').trim() ||
+                examConfig?.name ||
+                selectedOptionName ||
+                'Đề kiểm tra mẫu';
+
+            const previewRow = {
+                name: previewExamName,
+                time_limit: parseInt(document.getElementById('exam-config-time')?.value, 10) || examConfig?.timeLimit || 45,
+                tg_kt: document.getElementById('exam-access-end')?.value || examConfig?.tgKt || '',
+                target_lop: (document.getElementById('exam-config-lop')?.value || examConfig?.target_lop || '').trim()
+            };
+            const rendered = renderExamPushMessage(cfg, previewRow, cfg.sendOnCreate && !examConfig?.id ? 'on_create' : 'reminder');
+            titleEl.textContent = rendered.title;
+            bodyEl.textContent = rendered.body;
+        };
+
+        async function dispatchExamPushRequest(mode, examId) {
+            const token = currentUser?.token || localStorage.getItem(window.tenantStorageKey('auth_token')) || sessionStorage.getItem('auth_token') || '';
+            if (!token || !examId) return { ok: false, error: 'Thiếu phiên đăng nhập hoặc mã đề thi.' };
+            const res = await fetch('/api/exam-push-reminders', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + token
+                },
+                body: JSON.stringify({ mode, examId })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.error) {
+                return { ok: false, error: data.error || `HTTP ${res.status}` };
+            }
+            return { ok: true, data: data.data || {} };
+        }
+
+        window.triggerExamPushReminderNow = async function triggerExamPushReminderNow() {
+            if (!examConfig?.id) {
+                showToast('⚠️ Hãy lưu đề thi trước khi gửi nhắc nhở.', 'warning');
+                return;
+            }
+            const btn = document.getElementById('btn-exam-push-send-now');
+            const prevText = btn ? btn.textContent : '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⏳ Đang gửi thông báo...';
+            }
+            try {
+                // Đảm bảo lưu thay đổi thông báo mới nhất trước khi gửi nếu đang bật
+                readExamPushConfigFromUI();
+                const result = await dispatchExamPushRequest('manual_now', examConfig.id);
+                if (!result.ok) {
+                    showToast('❌ ' + result.error, 'error');
+                    return;
+                }
+                const d = result.data || {};
+                if (d.duplicate) {
+                    showToast('ℹ️ Vừa gửi nhắc trong phút này, vui lòng đợi 1 phút để tránh gửi trùng.', 'info');
+                } else if (d.sent > 0) {
+                    showToast(`📣 Đã gửi thông báo tới ${d.sent}/${d.targetDevices} thiết bị (bỏ qua ${d.skippedCompletedCount || 0} HS đã hoàn thành).`, 'success');
+                } else {
+                    showToast(`ℹ️ Đã ghi vào hộp thư thông báo học sinh (${d.targetDevices || 0} thiết bị đăng ký push, bỏ qua ${d.skippedCompletedCount || 0} HS đã làm xong).`, 'info');
+                }
+                await window.loadExamPushReminderLogs();
+            } catch (err) {
+                showToast('❌ Lỗi khi gửi thông báo nhắc nhở: ' + (err?.message || err), 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = prevText || '📣 Gửi nhắc ngay cho HS chưa làm bài';
+                }
+            }
+        };
+
+        window.loadExamPushReminderLogs = async function loadExamPushReminderLogs() {
+            const container = document.getElementById('exam-push-logs-container');
+            if (!container || !examConfig?.id) return;
+            const token = currentUser?.token || localStorage.getItem(window.tenantStorageKey('auth_token')) || sessionStorage.getItem('auth_token') || '';
+            if (!token) return;
+
+            container.classList.remove('hidden');
+            container.textContent = '⏳ Đang tải lịch sử gửi thông báo...';
+            try {
+                const res = await fetch(`/api/exam-push-reminders?examId=${encodeURIComponent(examConfig.id)}`, {
+                    headers: { 'Authorization': 'Bearer ' + token }
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || json.error) {
+                    container.textContent = '❌ ' + (json.error || 'Không tải được lịch sử gửi.');
+                    return;
+                }
+                const logs = json.data?.logs || [];
+                const completedCount = Number(json.data?.completedStudentsCount || 0);
+                container.textContent = '';
+
+                const header = document.createElement('div');
+                header.className = 'font-bold text-sky-900 pb-1 border-b border-sky-100';
+                header.textContent = `📊 Học sinh đã hoàn thành đề này: ${completedCount} | Lịch sử gửi gần đây (${logs.length}):`;
+                container.appendChild(header);
+
+                if (logs.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'text-gray-500 italic py-1';
+                    empty.textContent = 'Chưa có lượt gửi thông báo đẩy nào cho đề thi này.';
+                    container.appendChild(empty);
+                    return;
+                }
+
+                logs.forEach((log) => {
+                    const row = document.createElement('div');
+                    row.className = 'flex flex-wrap items-center justify-between gap-2 py-1 border-b border-gray-100 last:border-b-0';
+                    const modeLabel =
+                        log.mode === 'on_create'
+                            ? '⚡ Khi tạo đề'
+                            : log.mode === 'manual_now'
+                                ? '📣 Gửi thủ công'
+                                : '⏰ Nhắc tự động';
+                    const left = document.createElement('span');
+                    left.className = 'font-semibold text-gray-800';
+                    left.textContent = `${modeLabel} (${log.slot_key || ''})`;
+
+                    const right = document.createElement('span');
+                    right.className = 'text-gray-600';
+                    right.textContent = `Đã gửi: ${log.sent_count || 0}/${log.target_devices || 0} thiết bị • Bỏ qua đã làm: ${log.skipped_completed_count || 0}`;
+
+                    row.appendChild(left);
+                    row.appendChild(right);
+                    container.appendChild(row);
+                });
+            } catch (err) {
+                container.textContent = '❌ Không thể tải lịch sử gửi thông báo.';
+            }
+        };
+
         function toggleExamMode() {
             const mode = document.getElementById('exam-config-mode')?.value || '';
             const contestBox = document.getElementById('contest-publish-container');
@@ -18175,6 +18576,7 @@ if (contentType && contentType.includes("application/json")) {
                 };
                 examConfig.tgBd = examConfig.accessControl.startTime || null;
                 examConfig.tgKt = examConfig.accessControl.endTime || null;
+                examConfig.pushNotificationConfig = readExamPushConfigFromUI();
 
                 examConfig.sqCaseSensitive = getChecked('exam-config-sq-case-sensitive');
                 examConfig.sqPunctuationSensitive = getChecked('exam-config-sq-punctuation-sensitive');
@@ -18213,9 +18615,27 @@ if (contentType && contentType.includes("application/json")) {
                     if (document.getElementById('new-exam-name')) {
                         document.getElementById('new-exam-name').value = '';
                     }
+                    syncExamPushConfigUI(examConfig.pushNotificationConfig);
                     if (!silent) {
                         const msg = status === 'updated' ? 'Cập nhật thành công cấu hình đề thi!' : 'Thêm mới đề thi thành công!';
                         showToast(`✅ ${msg}`, 'success');
+                    }
+                    if (status === 'inserted' && examConfig.id && examConfig.pushNotificationConfig?.enabled && examConfig.pushNotificationConfig?.sendOnCreate) {
+                        dispatchExamPushRequest('on_create', examConfig.id).then((pushRes) => {
+                            if (silent) return;
+                            if (!pushRes.ok) {
+                                showToast(`⚠️ Đã lưu đề nhưng chưa gửi được thông báo đẩy: ${pushRes.error}`, 'warning');
+                            } else if (!pushRes.data?.skipped) {
+                                const sent = Number(pushRes.data?.sent || 0);
+                                const total = Number(pushRes.data?.targetDevices || 0);
+                                showToast(
+                                    sent > 0
+                                        ? `📣 Đã gửi thông báo đề thi mới tới ${sent}/${total} thiết bị học sinh!`
+                                        : '📣 Đã đăng thông báo đề thi mới vào hộp thư của học sinh!',
+                                    'success'
+                                );
+                            }
+                        }).catch(() => {});
                     }
                 } else {
                     if (!silent) showToast('❌ Có lỗi xảy ra khi lưu cấu hình! Vui lòng kiểm tra kết nối mạng.', 'error');

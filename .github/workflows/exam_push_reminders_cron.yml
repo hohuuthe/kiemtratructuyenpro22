@@ -1,0 +1,38 @@
+name: Scheduled Exam Push Reminders
+
+on:
+  schedule:
+    # Runs every 10 minutes to deliver daily scheduled exam reminders in Vietnam time (UTC+7)
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      window_minutes:
+        description: 'Window in minutes for matching scheduled slots (default 14)'
+        required: false
+        default: '14'
+
+jobs:
+  trigger-exam-push-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger /api/exam-push-reminders cron
+        env:
+          APP_BASE_URL: ${{ secrets.APP_BASE_URL || 'https://testpro.id.vn' }}
+          PUSH_CRON_SECRET: ${{ secrets.PUSH_CRON_SECRET }}
+          WINDOW_MINUTES: ${{ github.event.inputs.window_minutes || '14' }}
+        run: |
+          if [ -z "$PUSH_CRON_SECRET" ]; then
+            echo "PUSH_CRON_SECRET secret is not configured in GitHub repository secrets. Skipping scheduled trigger."
+            exit 0
+          fi
+          BASE_URL="${APP_BASE_URL%/}"
+          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "${BASE_URL}/api/exam-push-reminders" \
+            -H "Content-Type: application/json" \
+            -H "X-Push-Cron-Secret: ${PUSH_CRON_SECRET}" \
+            -d "{\"mode\":\"cron\",\"windowMinutes\":${WINDOW_MINUTES}}")
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+          echo "HTTP ${HTTP_CODE}: ${BODY}"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi

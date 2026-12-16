@@ -252,6 +252,7 @@ export async function ensureD1SchemaAndIndexes(db: any) {
                 tf4_scoring_mode TEXT,
                 tf4_points TEXT,
                 access_control TEXT,
+                push_notification_config TEXT,
                 immediate_feedback INTEGER DEFAULT 1,
                 show_score INTEGER DEFAULT 1,
                 show_details INTEGER DEFAULT 1,

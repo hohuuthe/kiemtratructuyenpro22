@@ -112,6 +112,41 @@ export async function ensurePushNotificationTables(db: any): Promise<void> {
   }
 }
 
+const initializedExamPushLogKeys = new Set<string>();
+
+export async function ensureExamPushReminderTable(db: any): Promise<void> {
+  if (!db) throw new Error('Database not configured');
+  const dbKey = String(db.connectionUrl || 'default');
+  if (initializedExamPushLogKeys.has(dbKey)) return;
+
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS push_exam_reminder_logs (
+      id TEXT PRIMARY KEY,
+      exam_id TEXT NOT NULL,
+      slot_key TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      notification_id TEXT DEFAULT '',
+      target_devices INTEGER DEFAULT 0,
+      sent_count INTEGER DEFAULT 0,
+      failed_count INTEGER DEFAULT 0,
+      skipped_completed_count INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL,
+      UNIQUE (exam_id, slot_key)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_push_exam_reminder_exam_created ON push_exam_reminder_logs(exam_id, created_at DESC)`
+  ];
+
+  for (const sql of statements) {
+    try {
+      await db.prepare(sql).run();
+    } catch (err: any) {
+      if (isConcurrentPostgresDdlRace(err)) continue;
+      throw err;
+    }
+  }
+  initializedExamPushLogKeys.add(dbKey);
+}
+
 export function normalizeUserPushRole(user: any): 'admin' | 'teacher' | 'student' {
   const role = String(user?.role || '').trim().toLowerCase();
   const audience = String(user?.target_audience || '').trim().toLowerCase();

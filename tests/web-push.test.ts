@@ -14,6 +14,8 @@ import {
   sendWebPushBatch
 } from '../functions/_lib/webPushEdge';
 import { ensurePushNotificationTables, sanitizeNotificationUrl } from '../functions/_lib/pushSchema';
+import { onRequestDelete as deleteNotificationsHandler } from '../functions/api/notifications';
+import { signAuthSession } from '../functions/api/exam/utils';
 import { chunkSubscriptionsForCloudflare, CLOUDFLARE_FREE_SAFE_BATCH_SIZE } from '../src/utils/webPushClient';
 
 async function generateVapidKeyPair() {
@@ -380,3 +382,136 @@ test('ensurePushNotificationTables deduplicates concurrent callers and handles p
 
   assert.equal(ddlCalls, 9, '3 concurrent callers should share a single 9-statement DDL initialization');
 });
+
+test('DELETE /api/notifications enforces Admin RBAC, validates batch IDs, and deletes notifications + read receipts with parameterized SQL', async () => {
+  const secret = 'test-notif-delete-secret-2026-abcdef123456';
+  const adminAccount = {
+    id: 'adm-1',
+    user_id: 'adm-1',
+    username: 'admin',
+    password: 'pbkdf2:sha256:100000:aa:bb',
+    role: 'admin',
+    is_active: 1,
+    expiry_date: null,
+    full_name: 'Quản trị viên',
+    target_audience: 'Quản trị viên',
+    donvi: '',
+    lop: '',
+    profile_vip: 0,
+    profile_active: 1,
+    profile_expiry_date: null
+  };
+  const teacherAccount = {
+    ...adminAccount,
+    id: 'gv-1',
+    user_id: 'gv-1',
+    username: 'giaovien',
+    role: 'teacher',
+    target_audience: 'Giáo viên',
+    full_name: 'Giáo viên A'
+  };
+
+  let notificationsStore = [
+    { id: 'n-1', title: 'Tin 1', body: 'Nội dung 1', url: '/?open_notifications=1', tag: 't1', sender_id: 'adm-1', sender_name: 'Admin', sender_role: 'admin', target_type: 'all', target_value: '', sent_count: 1, failed_count: 0, expired_count: 0, created_at: '2026-12-16T10:00:00Z', is_read: 1 },
+    { id: 'n-2', title: 'Tin 2', body: 'Nội dung 2', url: '/?open_notifications=1', tag: 't2', sender_id: 'adm-1', sender_name: 'Admin', sender_role: 'admin', target_type: 'all', target_value: '', sent_count: 2, failed_count: 0, expired_count: 0, created_at: '2026-12-16T11:00:00Z', is_read: 0 },
+    { id: 'n-3', title: 'Tin 3', body: 'Nội dung 3', url: '/?open_notifications=1', tag: 't3', sender_id: 'adm-1', sender_name: 'Admin', sender_role: 'admin', target_type: 'all', target_value: '', sent_count: 3, failed_count: 0, expired_count: 0, created_at: '2026-12-16T12:00:00Z', is_read: 0 }
+  ];
+  let readsDeletedFor: string[] = [];
+
+  const mockDb = {
+    connectionUrl: 'postgres://test-notif-delete-' + Date.now(),
+    prepare(sql: string) {
+      const normalized = sql.trim();
+      return {
+        async first() {
+          if (normalized.includes('information_schema.columns')) return { ok: 1 };
+          if (normalized.includes('information_schema.tables')) return { cnt: 3 };
+          return null;
+        },
+        bind(...args: any[]) {
+          return {
+            async first() {
+              if (normalized.includes('FROM accounts')) {
+                return args[0] === 'adm-1' ? { ...adminAccount } : args[0] === 'gv-1' ? { ...teacherAccount } : null;
+              }
+              return null;
+            },
+            async all() {
+              if (normalized.includes('FROM push_notifications')) {
+                return { results: [...notificationsStore] };
+              }
+              return { results: [] };
+            },
+            async run() {
+              if (normalized.startsWith('DELETE FROM push_notification_reads')) {
+                readsDeletedFor = args.map(String);
+                return { meta: { changes: args.length } };
+              }
+              if (normalized.startsWith('DELETE FROM push_notifications')) {
+                const delSet = new Set(args.map(String));
+                const before = notificationsStore.length;
+                notificationsStore = notificationsStore.filter((n) => !delSet.has(n.id));
+                return { meta: { changes: before - notificationsStore.length } };
+              }
+              return { meta: { changes: 0 } };
+            }
+          };
+        }
+      };
+    }
+  };
+
+  const adminToken = await signAuthSession(adminAccount, { id: 'adm-1', role: 'admin', target_audience: 'Quản trị viên' }, secret, mockDb.connectionUrl);
+  const teacherToken = await signAuthSession(teacherAccount, { id: 'gv-1', role: 'teacher', target_audience: 'Giáo viên' }, secret, mockDb.connectionUrl);
+
+  // 1. Unauthenticated -> 401
+  const unauthRes = await deleteNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ['n-1'] })
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+  assert.equal(unauthRes.status, 401);
+
+  // 2. Non-admin (teacher) -> 403
+  const forbiddenRes = await deleteNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherToken}` },
+      body: JSON.stringify({ ids: ['n-1', 'n-2'] })
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+  assert.equal(forbiddenRes.status, 403);
+  assert.equal(notificationsStore.length, 3);
+
+  // 3. Admin with empty IDs -> 400
+  const emptyRes = await deleteNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ids: [] })
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+  assert.equal(emptyRes.status, 400);
+
+  // 4. Admin bulk deletes multiple messages (with duplicate ID deduplicated) -> 200
+  const okRes = await deleteNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ids: ['n-1', 'n-3', 'n-1'] })
+    }),
+    env: { DB: mockDb, JWT_SECRET: secret }
+  } as any);
+  assert.equal(okRes.status, 200);
+  const okJson: any = await okRes.json();
+  assert.equal(okJson.data?.deletedCount, 2);
+  assert.deepEqual(readsDeletedFor, ['n-1', 'n-3']);
+  assert.equal(okJson.data?.items?.length, 1);
+  assert.equal(okJson.data?.items?.[0]?.id, 'n-2');
+});
+

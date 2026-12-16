@@ -55,6 +55,7 @@ import * as pushSubscriptions from '../../api/push-subscriptions';
 import * as sendPushNotification from '../../api/send-push-notification';
 import * as notificationsApi from '../../api/notifications';
 import * as androidApkVersion from '../../api/android-apk-version';
+import * as examPushReminders from '../../api/exam-push-reminders';
 
 const handlers: Record<string, any> = {
   'contest/exams': contestExams,
@@ -109,6 +110,7 @@ const handlers: Record<string, any> = {
   'send-push-notification': sendPushNotification,
   'notifications': notificationsApi,
   'android-apk-version': androidApkVersion,
+  'exam-push-reminders': examPushReminders,
 };
 const ALLOWED_METHODS = new Set(['GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD']);
 

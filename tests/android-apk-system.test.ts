@@ -340,7 +340,8 @@ test('Capacitor config, workflow YAML, release notes, and .gitignore are properl
   assert.match(gitignore, /^\*\.keystore$/m);
 
   const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
-  assert.match(indexHtml, /id="app-header-version"/);
+  assert.doesNotMatch(indexHtml, /id="app-header-version"/);
+  assert.match(indexHtml, /id="app-version"/);
 
   const viteCfg = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
   assert.match(viteCfg, /__APP_WEB_VERSION__/);

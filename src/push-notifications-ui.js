@@ -21,6 +21,7 @@ import {
   fetchPushSubscriptionsOverview,
   fetchNotificationsInbox,
   markNotificationRead,
+  deleteNotificationsAdmin,
   dispatchChunkedWebPush,
   getAuthToken,
   saveAndroidFcmTokenToServer,
@@ -239,6 +240,9 @@ class PushNotificationController {
     this.overview = null;
     this.notifications = [];
     this.unreadCount = 0;
+    this.selectedNotificationIds = new Set();
+    this.isDeletingNotifications = false;
+    this.pendingDeleteConfirm = false;
 
     this.isNativeAndroid = isNativeAndroidApk();
     this.nativeNotifPermission = {
@@ -550,6 +554,8 @@ class PushNotificationController {
     if (!this.isLoggedIn()) {
       this.notifications = [];
       this.unreadCount = 0;
+      this.selectedNotificationIds.clear();
+      this.pendingDeleteConfirm = false;
       this.overview = null;
       this.deviceEndpoint = '';
       if (this.isNativeAndroid) {
@@ -633,6 +639,7 @@ class PushNotificationController {
     if (res.ok) {
       this.notifications = res.items;
       this.unreadCount = res.unreadCount;
+      this.pruneSelectedNotificationIds();
       this.updateHeaderIndicators();
       await syncAppBadgeToSw(this.unreadCount);
       this.notifyNewInboxItemsOnAndroid(res.items);
@@ -737,6 +744,8 @@ class PushNotificationController {
     this.isOpen = false;
     this.showDeviceStatusPanel = false;
     this.highlightNotifId = '';
+    this.selectedNotificationIds.clear();
+    this.pendingDeleteConfirm = false;
     const root = document.getElementById('push-notification-modal-root');
     if (root) root.innerHTML = '';
   }
@@ -951,6 +960,96 @@ class PushNotificationController {
       if (typeof window.showToast === 'function') {
         window.showToast('✅ Đã đánh dấu tất cả thông báo là đã đọc.', 'success');
       }
+      this.renderModal();
+    }
+  }
+
+  pruneSelectedNotificationIds() {
+    const validIds = new Set((this.notifications || []).map((n) => String(n.id)));
+    for (const id of Array.from(this.selectedNotificationIds)) {
+      if (!validIds.has(id)) {
+        this.selectedNotificationIds.delete(id);
+      }
+    }
+    if (this.selectedNotificationIds.size === 0) {
+      this.pendingDeleteConfirm = false;
+    }
+  }
+
+  toggleSelectNotification(notificationId) {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const id = String(notificationId || '').trim();
+    if (!id) return;
+    if (this.selectedNotificationIds.has(id)) {
+      this.selectedNotificationIds.delete(id);
+    } else {
+      this.selectedNotificationIds.add(id);
+    }
+    if (this.selectedNotificationIds.size === 0) {
+      this.pendingDeleteConfirm = false;
+    }
+    this.renderModal();
+  }
+
+  toggleSelectAllNotifications() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const allIds = (this.notifications || []).map((n) => String(n.id)).filter(Boolean);
+    const allSelected = allIds.length > 0 && allIds.every((id) => this.selectedNotificationIds.has(id));
+    if (allSelected) {
+      this.selectedNotificationIds.clear();
+      this.pendingDeleteConfirm = false;
+    } else {
+      allIds.forEach((id) => this.selectedNotificationIds.add(id));
+    }
+    this.renderModal();
+  }
+
+  clearNotificationSelection() {
+    if (this.isDeletingNotifications) return;
+    this.selectedNotificationIds.clear();
+    this.pendingDeleteConfirm = false;
+    this.renderModal();
+  }
+
+  requestDeleteSelectedNotifications() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    if (this.selectedNotificationIds.size === 0) return;
+    this.pendingDeleteConfirm = true;
+    this.renderModal();
+  }
+
+  cancelDeleteSelectedNotifications() {
+    if (this.isDeletingNotifications) return;
+    this.pendingDeleteConfirm = false;
+    this.renderModal();
+  }
+
+  async confirmDeleteSelectedNotifications() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const idsToDelete = Array.from(this.selectedNotificationIds);
+    if (idsToDelete.length === 0) return;
+
+    this.isDeletingNotifications = true;
+    this.renderModal();
+    try {
+      const res = await deleteNotificationsAdmin(idsToDelete);
+      if (res.ok) {
+        this.notifications = res.items;
+        this.unreadCount = res.unreadCount;
+        this.selectedNotificationIds.clear();
+        this.pendingDeleteConfirm = false;
+        this.updateHeaderIndicators();
+        await syncAppBadgeToSw(this.unreadCount);
+        if (typeof window.showToast === 'function') {
+          window.showToast(`🗑️ Đã xóa ${res.deletedCount || idsToDelete.length} tin nhắn thông báo.`, 'success');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(res.error || 'Không thể xóa tin nhắn thông báo.', 'error');
+        }
+      }
+    } finally {
+      this.isDeletingNotifications = false;
       this.renderModal();
     }
   }
@@ -1350,34 +1449,98 @@ class PushNotificationController {
       `;
     }
 
+    const isAdmin = this.isAdmin();
+    this.pruneSelectedNotificationIds();
+    const totalCount = this.notifications.length;
+    const selectedCount = isAdmin ? this.selectedNotificationIds.size : 0;
+    const allSelected = isAdmin && totalCount > 0 && selectedCount === totalCount;
+
     return `
       <div class="space-y-1.5">
-        <div class="flex items-center justify-between gap-2 px-0.5">
-          <span class="text-[11px] font-bold text-slate-600">
-            ${this.notifications.length} thông báo gần nhất ${this.unreadCount > 0 ? `(${this.unreadCount} chưa đọc)` : ''}
-          </span>
-          ${this.unreadCount > 0 ? `
-            <button type="button" onclick="window.pushNotificationController.handleMarkAllRead()" class="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer">
-              ✓ Đánh dấu tất cả đã đọc
-            </button>
-          ` : ''}
+        <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div class="flex items-center gap-2">
+            ${isAdmin ? `
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-slate-700 hover:text-emerald-800">
+                <input
+                  type="checkbox"
+                  ${allSelected ? 'checked' : ''}
+                  ${this.isDeletingNotifications ? 'disabled' : ''}
+                  onchange="window.pushNotificationController.toggleSelectAllNotifications()"
+                  class="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer accent-rose-600"
+                >
+                <span>Chọn tất cả</span>
+              </label>
+              <span class="text-slate-300">|</span>
+            ` : ''}
+            <span class="text-[11px] font-bold text-slate-600">
+              ${totalCount} thông báo gần nhất ${this.unreadCount > 0 ? `(${this.unreadCount} chưa đọc)` : ''}
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${isAdmin && selectedCount > 0 ? `
+              <button type="button" onclick="window.pushNotificationController.clearNotificationSelection()" ${this.isDeletingNotifications ? 'disabled' : ''} class="text-[11px] font-bold text-slate-500 hover:text-slate-700 hover:underline cursor-pointer disabled:opacity-50">
+                Bỏ chọn
+              </button>
+              <button type="button" onclick="window.pushNotificationController.requestDeleteSelectedNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-bold shadow-xs transition cursor-pointer">
+                🗑️ Xóa đã chọn (${selectedCount})
+              </button>
+            ` : ''}
+            ${this.unreadCount > 0 ? `
+              <button type="button" onclick="window.pushNotificationController.handleMarkAllRead()" class="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer">
+                ✓ Đánh dấu tất cả đã đọc
+              </button>
+            ` : ''}
+          </div>
         </div>
+
+        ${isAdmin && this.pendingDeleteConfirm && selectedCount > 0 ? `
+          <div class="p-2.5 sm:p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
+            <p class="text-xs font-bold text-rose-900">
+              ⚠️ Xác nhận xóa vĩnh viễn <span class="underline">${selectedCount} tin nhắn</span> đã chọn khỏi hộp thư hệ thống?
+            </p>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="window.pushNotificationController.cancelDeleteSelectedNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition cursor-pointer disabled:opacity-50">
+                Hủy
+              </button>
+              <button type="button" onclick="window.pushNotificationController.confirmDeleteSelectedNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition cursor-pointer">
+                ${this.isDeletingNotifications ? '⏳ Đang xóa...' : `✓ Xác nhận xóa (${selectedCount})`}
+              </button>
+            </div>
+          </div>
+        ` : ''}
+
         <div class="space-y-1.5">
           ${this.notifications.map((item) => {
+            const itemId = String(item.id);
+            const isSelected = isAdmin && this.selectedNotificationIds.has(itemId);
             const isHighlighted = this.highlightNotifId && item.id === this.highlightNotifId;
-            const unreadClass = !item.isRead
-              ? 'bg-emerald-50/85 border-emerald-300 shadow-xs'
-              : 'bg-white border-slate-200';
+            const unreadClass = isSelected
+              ? 'bg-rose-50/60 border-rose-300 ring-1 ring-rose-300'
+              : !item.isRead
+                ? 'bg-emerald-50/85 border-emerald-300 shadow-xs'
+                : 'bg-white border-slate-200';
             const highlightClass = isHighlighted ? 'ring-2 ring-amber-400' : '';
             return `
               <div class="px-2.5 py-2 sm:px-3 sm:py-2 rounded-xl border ${unreadClass} ${highlightClass} transition">
                 <div class="flex items-start justify-between gap-2">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-start gap-1.5">
-                      ${renderNotificationTitleIcon(item)}
-                      <h4 class="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-tight break-words min-w-0 flex-1">${escapeHtml(item.title)}</h4>
+                  <div class="flex items-start gap-2 min-w-0 flex-1">
+                    ${isAdmin ? `
+                      <input
+                        type="checkbox"
+                        ${isSelected ? 'checked' : ''}
+                        ${this.isDeletingNotifications ? 'disabled' : ''}
+                        onchange="window.pushNotificationController.toggleSelectNotification('${escapeHtml(itemId)}')"
+                        aria-label="Chọn tin nhắn để xóa"
+                        class="mt-0.5 w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer accent-rose-600 shrink-0"
+                      >
+                    ` : ''}
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-start gap-1.5">
+                        ${renderNotificationTitleIcon(item)}
+                        <h4 class="text-[13px] sm:text-sm font-extrabold text-slate-900 leading-tight break-words min-w-0 flex-1">${escapeHtml(item.title)}</h4>
+                      </div>
+                      <p class="mt-0.5 text-xs sm:text-[13px] text-slate-700 whitespace-pre-line break-words leading-snug">${escapeHtml(item.body)}</p>
                     </div>
-                    <p class="mt-0.5 text-xs sm:text-[13px] text-slate-700 whitespace-pre-line break-words leading-snug">${escapeHtml(item.body)}</p>
                   </div>
                   ${!item.isRead ? `
                     <button type="button" onclick="window.pushNotificationController.handleMarkRead('${escapeHtml(item.id)}')" class="shrink-0 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold cursor-pointer">

@@ -17,7 +17,7 @@ const JSON_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Tenant-Slug',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
 };
 
 function jsonResponse(payload: any, status = 200): Response {
@@ -25,7 +25,7 @@ function jsonResponse(payload: any, status = 200): Response {
 }
 
 async function authenticateRequest(context: any): Promise<{ user: any; db: any } | { error: Response }> {
-  const db = getEffectiveDb(context);
+  const db = context.env?.DB || getEffectiveDb(context);
   if (!db) return { error: jsonResponse({ error: 'Database not configured.' }, 503) };
   const authHeader = context.request.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -58,6 +58,7 @@ async function queryUserNotifications(db: any, user: any) {
 
   if (userLop) {
     whereParts.push(`(n.target_type = 'lop' AND n.target_value = ?)`);
+    whereParts.push(`n.target_type = 'lop_list'`);
     params.push(userLop);
   }
   if (userDonvi) {
@@ -65,7 +66,7 @@ async function queryUserNotifications(db: any, user: any) {
     params.push(userDonvi);
   }
   if (isAdmin) {
-    whereParts.push(`n.target_type IN ('role', 'lop', 'donvi')`);
+    whereParts.push(`n.target_type IN ('role', 'lop', 'lop_list', 'donvi')`);
   }
 
   const sql = `
@@ -82,27 +83,44 @@ async function queryUserNotifications(db: any, user: any) {
       ON r.notification_id = n.id AND r.user_id = ?
     WHERE (${whereParts.join(' OR ')})
     ORDER BY n.created_at DESC
-    LIMIT 50
+    LIMIT 60
   `;
 
+  const normalizeClassKey = (v: string) => String(v || '').trim().toLowerCase().replace(/\s+/g, '');
+  const normalizedUserLop = normalizeClassKey(userLop);
+
   const res = await db.prepare(sql).bind(...params).all();
-  const items = (res?.results || []).map((row: any) => ({
-    id: String(row.id),
-    title: String(row.title || ''),
-    body: String(row.body || ''),
-    url: String(row.url || '/?open_notifications=1'),
-    tag: String(row.tag || 'system-notif'),
-    senderId: String(row.sender_id || ''),
-    senderName: String(row.sender_name || 'Hệ thống'),
-    senderRole: String(row.sender_role || ''),
-    targetType: String(row.target_type || ''),
-    targetValue: String(row.target_value || ''),
-    sentCount: Number(row.sent_count || 0),
-    failedCount: Number(row.failed_count || 0),
-    expiredCount: Number(row.expired_count || 0),
-    createdAt: String(row.created_at || ''),
-    isRead: Number(row.is_read || 0) === 1 || String(row.sender_id || '') === userId
-  }));
+  const items = (res?.results || [])
+    .filter((row: any) => {
+      if (isAdmin || String(row.sender_id || '') === userId) return true;
+      if (String(row.target_type || '') === 'lop_list') {
+        if (!normalizedUserLop) return false;
+        const allowed = String(row.target_value || '')
+          .split(/[,;\n]+/)
+          .map(normalizeClassKey)
+          .filter(Boolean);
+        return allowed.includes(normalizedUserLop);
+      }
+      return true;
+    })
+    .slice(0, 50)
+    .map((row: any) => ({
+      id: String(row.id),
+      title: String(row.title || ''),
+      body: String(row.body || ''),
+      url: String(row.url || '/?open_notifications=1'),
+      tag: String(row.tag || 'system-notif'),
+      senderId: String(row.sender_id || ''),
+      senderName: String(row.sender_name || 'Hệ thống'),
+      senderRole: String(row.sender_role || ''),
+      targetType: String(row.target_type || ''),
+      targetValue: String(row.target_value || ''),
+      sentCount: Number(row.sent_count || 0),
+      failedCount: Number(row.failed_count || 0),
+      expiredCount: Number(row.expired_count || 0),
+      createdAt: String(row.created_at || ''),
+      isRead: Number(row.is_read || 0) === 1 || String(row.sender_id || '') === userId
+    }));
 
   const unreadCount = items.filter((item: any) => !item.isRead).length;
   return { items, unreadCount };
@@ -161,6 +179,67 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonResponse({ data: updated, error: null });
   } catch (err: any) {
     return jsonResponse({ error: err?.message || 'Không thể cập nhật trạng thái đã đọc.' }, 500);
+  }
+};
+
+export const onRequestDelete: PagesFunction<Env> = async (context) => {
+  try {
+    const auth = await authenticateRequest(context);
+    if ('error' in auth) return auth.error;
+    const { user, db } = auth;
+
+    if (!checkIsAdmin(user)) {
+      return jsonResponse({ error: 'Chỉ Quản trị viên mới có quyền xóa tin nhắn thông báo.' }, 403);
+    }
+
+    const body: any = await context.request.json().catch(() => ({}));
+    const rawList = Array.isArray(body?.ids)
+      ? body.ids
+      : Array.isArray(body?.notificationIds)
+        ? body.notificationIds
+        : [];
+
+    const cleanIds = Array.from(
+      new Set(
+        rawList
+          .map((item: any) => String(item ?? '').trim())
+          .filter((id: string) => id.length > 0 && id.length <= 80)
+      )
+    ) as string[];
+
+    if (cleanIds.length === 0) {
+      return jsonResponse({ error: 'Vui lòng chọn ít nhất một tin nhắn thông báo để xóa.' }, 400);
+    }
+    if (cleanIds.length > 100) {
+      return jsonResponse({ error: 'Chỉ có thể xóa tối đa 100 tin nhắn trong một lần.' }, 400);
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(', ');
+
+    await db
+      .prepare(`DELETE FROM push_notification_reads WHERE notification_id IN (${placeholders})`)
+      .bind(...cleanIds)
+      .run();
+
+    const deleteRes = await db
+      .prepare(`DELETE FROM push_notifications WHERE id IN (${placeholders})`)
+      .bind(...cleanIds)
+      .run();
+
+    const deletedCount = Number(
+      deleteRes?.meta?.changes ?? deleteRes?.changes ?? cleanIds.length
+    );
+
+    const updated = await queryUserNotifications(db, user);
+    return jsonResponse({
+      data: {
+        ...updated,
+        deletedCount
+      },
+      error: null
+    });
+  } catch (err: any) {
+    return jsonResponse({ error: err?.message || 'Không thể xóa tin nhắn thông báo.' }, 500);
   }
 };
 
