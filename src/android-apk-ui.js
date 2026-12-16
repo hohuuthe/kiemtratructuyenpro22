@@ -112,6 +112,14 @@ class AndroidApkController {
 
     if (this.isNative) {
       void initNativeAndroidChrome();
+      void getCurrentInstalledApkInfo().then((info) => {
+        if (info) {
+          this.currentAppInfo = info;
+          if (info.versionName && typeof window.updateDisplayedAppVersion === 'function') {
+            window.updateDisplayedAppVersion(info.versionName);
+          }
+        }
+      });
       void this.setupNativeAutoUpdateLifecycle();
     }
   }

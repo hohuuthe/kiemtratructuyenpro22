@@ -1,9 +1,12 @@
 import { inspectAndLoadVapidConfig } from '../_lib/webPushEdge';
+import { inspectAndLoadFcmConfig } from '../_lib/fcmEdge';
 
 interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
 }
 
 const BASE_HEADERS = {
@@ -17,11 +20,17 @@ const BASE_HEADERS = {
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   try {
-    const { status } = await inspectAndLoadVapidConfig({
-      VAPID_PUBLIC_KEY: context.env?.VAPID_PUBLIC_KEY,
-      VAPID_PRIVATE_KEY: context.env?.VAPID_PRIVATE_KEY,
-      VAPID_SUBJECT: context.env?.VAPID_SUBJECT
-    });
+    const [{ status }, { status: fcmStatus }] = await Promise.all([
+      inspectAndLoadVapidConfig({
+        VAPID_PUBLIC_KEY: context.env?.VAPID_PUBLIC_KEY,
+        VAPID_PRIVATE_KEY: context.env?.VAPID_PRIVATE_KEY,
+        VAPID_SUBJECT: context.env?.VAPID_SUBJECT
+      }),
+      inspectAndLoadFcmConfig({
+        FIREBASE_SERVICE_ACCOUNT_JSON: context.env?.FIREBASE_SERVICE_ACCOUNT_JSON,
+        FCM_SERVICE_ACCOUNT_JSON: context.env?.FCM_SERVICE_ACCOUNT_JSON
+      })
+    ]);
 
     return new Response(
       JSON.stringify({
@@ -29,7 +38,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         readyToSend: status.readyToSend,
         publicKey: status.configured ? status.publicKey : null,
         reasonCode: status.reasonCode,
-        message: status.message
+        message: status.message,
+        fcmConfigured: fcmStatus.configured,
+        fcmReadyToSend: fcmStatus.readyToSend,
+        fcmReasonCode: fcmStatus.reasonCode,
+        fcmMessage: fcmStatus.message,
+        anyChannelReady: Boolean(status.readyToSend || fcmStatus.readyToSend)
       }),
       { status: 200, headers: BASE_HEADERS }
     );
@@ -40,7 +54,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         readyToSend: false,
         publicKey: null,
         reasonCode: 'CRYPTO_UNAVAILABLE',
-        message: err?.message || 'Không thể kiểm tra cấu hình VAPID.'
+        message: err?.message || 'Không thể kiểm tra cấu hình VAPID.',
+        fcmConfigured: false,
+        fcmReadyToSend: false,
+        anyChannelReady: false
       }),
       { status: 500, headers: BASE_HEADERS }
     );

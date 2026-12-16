@@ -7,6 +7,7 @@ import {
 } from './exam/utils';
 import { ensurePushNotificationTables, normalizeUserPushRole } from '../_lib/pushSchema';
 import { validatePushSubscriptionObject } from '../_lib/webPushEdge';
+import { validateFcmRegistrationToken } from '../_lib/fcmEdge';
 
 interface Env {
   NEON_DATABASE_URL?: string;
@@ -209,9 +210,29 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const { user, db } = auth;
 
     const body: any = await context.request.json().catch(() => null);
-    const subCheck = validatePushSubscriptionObject(body?.subscription || body);
-    if (!subCheck.valid || !subCheck.normalized) {
-      return jsonResponse({ error: subCheck.reason || 'Dữ liệu PushSubscription không hợp lệ.' }, 400);
+    let normalizedEndpoint = '';
+    let subJson = '';
+
+    if (body?.fcmToken || body?.platform === 'android-fcm' || body?.subscription?.type === 'fcm') {
+      const rawToken = body?.fcmToken || body?.subscription?.token || '';
+      const fcmCheck = validateFcmRegistrationToken(rawToken);
+      if (!fcmCheck.valid || !fcmCheck.token || !fcmCheck.endpoint) {
+        return jsonResponse({ error: fcmCheck.reason || 'FCM token Android không hợp lệ.' }, 400);
+      }
+      normalizedEndpoint = fcmCheck.endpoint;
+      subJson = JSON.stringify({
+        type: 'fcm',
+        platform: 'android',
+        token: fcmCheck.token,
+        endpoint: fcmCheck.endpoint
+      });
+    } else {
+      const subCheck = validatePushSubscriptionObject(body?.subscription || body);
+      if (!subCheck.valid || !subCheck.normalized) {
+        return jsonResponse({ error: subCheck.reason || 'Dữ liệu PushSubscription không hợp lệ.' }, 400);
+      }
+      normalizedEndpoint = subCheck.normalized.endpoint;
+      subJson = JSON.stringify(subCheck.normalized);
     }
 
     const nowIso = new Date().toISOString();
@@ -223,7 +244,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const donvi = String(user.donvi || '').trim();
     const lop = String(user.lop || '').trim();
     const userAgent = String(body?.userAgent || context.request.headers.get('User-Agent') || '').slice(0, 300);
-    const subJson = JSON.stringify(subCheck.normalized);
     const id = 'ps_' + crypto.randomUUID();
 
     await db
@@ -253,7 +273,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         role,
         donvi,
         lop,
-        subCheck.normalized.endpoint,
+        normalizedEndpoint,
         subJson,
         userAgent,
         nowIso,
@@ -269,7 +289,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonResponse({
       data: {
         subscribed: true,
-        endpoint: subCheck.normalized.endpoint,
+        endpoint: normalizedEndpoint,
         myDevicesCount: Number(countRow?.cnt || 1),
         updatedAt: nowIso
       },

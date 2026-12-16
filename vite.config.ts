@@ -1,5 +1,23 @@
+import fs from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
+
+const pkgVersion = (() => {
+  try {
+    const raw = fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8');
+    const parsed = JSON.parse(raw);
+    return String(parsed?.version || '1.0.0').trim() || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+
+const appWebVersion = String(
+  process.env.VITE_WEB_VERSION ||
+  process.env.VITE_APP_VERSION ||
+  process.env.VITE_ANDROID_VER_NAME ||
+  pkgVersion
+).trim() || '1.0.0';
 
 const buildTimestamp = (() => {
   const now = new Date();
@@ -34,6 +52,7 @@ const appVersionPlugin: Plugin = {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       res.end(JSON.stringify({
         version: appBuildId,
+        webVersion: appWebVersion,
         buildTime: buildTimestamp,
         buildIso: appBuildIso
       }));
@@ -45,6 +64,7 @@ const appVersionPlugin: Plugin = {
       fileName: 'version.json',
       source: JSON.stringify({
         version: appBuildId,
+        webVersion: appWebVersion,
         buildTime: buildTimestamp,
         buildIso: appBuildIso
       }, null, 2)
@@ -75,8 +95,9 @@ export default defineConfig({
   define: {
     '__APP_BUILD_ID__': JSON.stringify(appBuildId),
     '__APP_BUILD_TIME__': JSON.stringify(buildTimestamp),
+    '__APP_WEB_VERSION__': JSON.stringify(appWebVersion),
     '__ANDROID_VER_CODE__': JSON.stringify(Number(process.env.VITE_ANDROID_VER_CODE || 1)),
-    '__ANDROID_VER_NAME__': JSON.stringify(String(process.env.VITE_ANDROID_VER_NAME || '1.0.0')),
+    '__ANDROID_VER_NAME__': JSON.stringify(String(process.env.VITE_ANDROID_VER_NAME || pkgVersion)),
     '__APK_API_ORIGIN__': JSON.stringify(String(process.env.VITE_API_ORIGIN || '')),
     'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY),
     'process.env.APP_URL': JSON.stringify(process.env.APP_URL),

@@ -87,6 +87,8 @@ function patchAndroidManifest(androidDir) {
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
     '<uses-permission android:name="android.permission.USE_BIOMETRIC" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-permission android:name="android.permission.CAMERA" />',
@@ -106,6 +108,26 @@ function patchAndroidManifest(androidDir) {
     );
   }
 
+  if (!manifest.includes('com.google.firebase.messaging.default_notification_channel_id')) {
+    const fcmMetaBlock = `
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="kttt_thong_bao_quan_trong" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/ic_launcher_background" />`;
+    manifest = manifest.replace('</application>', `${fcmMetaBlock}\n    </application>`);
+  }
+
+  if (!manifest.includes('.KiemTraThongBaoJobService')) {
+    const jobServiceBlock = `
+        <service
+            android:name=".KiemTraThongBaoJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />`;
+    manifest = manifest.replace('</application>', `${jobServiceBlock}\n    </application>`);
+  }
+
   if (!manifest.includes('androidx.core.content.FileProvider')) {
     const providerBlock = `
         <provider
@@ -121,7 +143,7 @@ function patchAndroidManifest(androidDir) {
   }
 
   fs.writeFileSync(manifestPath, manifest, 'utf8');
-  console.log('[Android Config] Đã cập nhật AndroidManifest.xml (quyền & FileProvider).');
+  console.log('[Android Config] Đã cập nhật AndroidManifest.xml (quyền, FCM channel, JobService & FileProvider).');
 }
 
 function writeFilePathsXml(androidDir) {
@@ -507,6 +529,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
@@ -520,6 +543,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -532,6 +556,8 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.HashSet;
+import java.util.Set;
 
 @CapacitorPlugin(
     name = "ThongBaoAmThanh",
@@ -753,7 +779,8 @@ public class ThongBaoAmThanhPlugin extends Plugin {
                 .setContentTitle(tieuDe)
                 .setContentText(noiDung)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(noiDung))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);
@@ -766,6 +793,113 @@ public class ThongBaoAmThanhPlugin extends Plugin {
             call.resolve(res);
         } catch (Exception e) {
             call.reject("Không thể hiển thị thông báo hệ thống: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void kiemTraHoTroPushNen(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            int googleAppIdRes = ctx.getResources().getIdentifier("google_app_id", "string", ctx.getPackageName());
+            boolean coFcmNative = googleAppIdRes != 0;
+            boolean khongHanChePin = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    khongHanChePin = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                }
+            }
+            JSObject res = new JSObject();
+            res.put("coFcmNative", coFcmNative);
+            res.put("khongHanChePin", khongHanChePin);
+            res.put("coDongBoNenJob", true);
+            res.put("sdkInt", Build.VERSION.SDK_INT);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể kiểm tra trạng thái push nền: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void dongBoPhienNhanThongBaoNen(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            String apiOrigin = call.getString("apiOrigin", "").trim();
+            String authToken = call.getString("authToken", "").trim();
+            String tenantPrefix = call.getString("tenantPrefix", "").trim();
+            JSArray seenArr = call.getArray("seenIds");
+
+            KiemTraThongBaoJobService.ensureNotificationChannel(ctx);
+
+            if (authToken.isEmpty() || !KiemTraThongBaoJobService.isTrustedOrigin(apiOrigin)) {
+                KiemTraThongBaoJobService.clearSession(ctx);
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("scheduled", false);
+                call.resolve(res);
+                return;
+            }
+
+            Set<String> seenSet = new HashSet<>();
+            if (seenArr != null) {
+                for (int i = 0; i < seenArr.length(); i++) {
+                    String id = seenArr.optString(i, "").trim();
+                    if (!id.isEmpty()) seenSet.add(id);
+                }
+            }
+
+            KiemTraThongBaoJobService.saveSessionAndSchedule(ctx, apiOrigin, authToken, tenantPrefix, seenSet);
+
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("scheduled", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể kích hoạt đồng bộ thông báo nền: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void xoaPhienNhanThongBaoNen(PluginCall call) {
+        try {
+            KiemTraThongBaoJobService.clearSession(getContext());
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Không thể dừng đồng bộ thông báo nền: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void moCaiDatPinKhongHanChe(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            try {
+                Context ctx = getContext();
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + ctx.getPackageName()));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(fallback);
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                call.resolve(res);
+            } catch (Exception inner) {
+                call.reject("Không thể mở cài đặt pin ứng dụng: " + inner.getMessage(), inner);
+            }
         }
     }
 
@@ -929,6 +1063,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         applySafeSystemBarInsets();
+        KiemTraThongBaoJobService.ensureNotificationChannel(this);
         requestNotificationPermissionOnFirstLaunch();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
@@ -1002,13 +1137,353 @@ public class MainActivity extends BridgeActivity {
 `;
 }
 
+function buildKiemTraThongBaoJobServiceJava(packageName) {
+  return `package ${packageName};
+
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Dịch vụ JobScheduler chạy nền cấp hệ điều hành Android (tồn tại cả khi đóng app, tắt màn hình & sau khởi động lại).
+ * Hoạt động song song cùng Firebase Cloud Messaging (FCM) để bảo đảm nhận thông báo không bị bỏ sót.
+ */
+public class KiemTraThongBaoJobService extends JobService {
+    public static final int JOB_ID = 9101;
+    private static final String PREFS_BG = "kttt_bg_notif_prefs";
+    private static final String KEY_ORIGIN = "api_origin";
+    private static final String KEY_TOKEN = "auth_token";
+    private static final String KEY_TENANT_PREFIX = "tenant_prefix";
+    private static final String KEY_SEEN_IDS = "seen_ids_json";
+    private static final String KEY_INITIALIZED = "seen_initialized";
+    private static final long PERIODIC_INTERVAL_MS = 15L * 60L * 1000L; // 15 phút (mức tối thiểu chuẩn Android)
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    public static boolean isTrustedOrigin(String rawOrigin) {
+        if (rawOrigin == null || rawOrigin.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawOrigin.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase(Locale.ROOT);
+            return lower.equals("testpro.id.vn")
+                || lower.endsWith(".testpro.id.vn")
+                || lower.endsWith(".pages.dev")
+                || lower.endsWith(".run.app");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void ensureNotificationChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager manager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            NotificationChannel channel = new NotificationChannel(
+                ThongBaoAmThanhPlugin.CHANNEL_ID,
+                "Thông báo Kiểm tra Trực tuyến",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("Nhận thông báo lịch thi, kết quả và tin nhắn khẩn cấp ngay cả khi tắt màn hình.");
+            channel.enableVibration(true);
+            channel.setVibrationPattern(new long[]{0, 250, 120, 250});
+            channel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            channel.setSound(soundUri, audioAttrs);
+            manager.createNotificationChannel(channel);
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void saveSessionAndSchedule(
+        Context ctx,
+        String apiOrigin,
+        String authToken,
+        String tenantPrefix,
+        Set<String> extraSeenIds
+    ) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_BG, Context.MODE_PRIVATE);
+        Set<String> merged = loadSeenIds(prefs);
+        if (extraSeenIds != null && !extraSeenIds.isEmpty()) {
+            merged.addAll(extraSeenIds);
+        }
+        String cleanOrigin = apiOrigin.replaceAll("/+$", "");
+        String cleanPrefix = tenantPrefix == null ? "" : tenantPrefix.trim();
+        if (!cleanPrefix.isEmpty() && !cleanPrefix.startsWith("/")) {
+            cleanPrefix = "/" + cleanPrefix;
+        }
+        cleanPrefix = cleanPrefix.replaceAll("/+$", "");
+
+        SharedPreferences.Editor editor = prefs.edit()
+            .putString(KEY_ORIGIN, cleanOrigin)
+            .putString(KEY_TOKEN, authToken)
+            .putString(KEY_TENANT_PREFIX, cleanPrefix);
+        if (!merged.isEmpty()) {
+            editor.putString(KEY_SEEN_IDS, serializeSeenIds(merged));
+            editor.putBoolean(KEY_INITIALIZED, true);
+        }
+        editor.apply();
+        schedulePeriodicSync(ctx);
+    }
+
+    public static void clearSession(Context ctx) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_BG, Context.MODE_PRIVATE);
+        prefs.edit()
+            .remove(KEY_TOKEN)
+            .remove(KEY_TENANT_PREFIX)
+            .apply();
+        cancelPeriodicSync(ctx);
+    }
+
+    public static void schedulePeriodicSync(Context ctx) {
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) return;
+            ComponentName component = new ComponentName(ctx, KiemTraThongBaoJobService.class);
+            JobInfo.Builder builder = new JobInfo.Builder(JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPersisted(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setPeriodic(PERIODIC_INTERVAL_MS, 5L * 60L * 1000L);
+            } else {
+                builder.setPeriodic(PERIODIC_INTERVAL_MS);
+            }
+            scheduler.schedule(builder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void cancelPeriodicSync(Context ctx) {
+        try {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null) {
+                scheduler.cancel(JOB_ID);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Set<String> loadSeenIds(SharedPreferences prefs) {
+        Set<String> out = new HashSet<>();
+        String raw = prefs.getString(KEY_SEEN_IDS, "");
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String v = arr.optString(i, "").trim();
+                if (!v.isEmpty()) out.add(v);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static String serializeSeenIds(Set<String> seen) {
+        List<String> list = new ArrayList<>(seen);
+        int start = Math.max(0, list.size() - 100);
+        JSONArray arr = new JSONArray();
+        for (int i = start; i < list.size(); i++) {
+            arr.put(list.get(i));
+        }
+        return arr.toString();
+    }
+
+    private boolean canPostNotifications() {
+        boolean enabled = NotificationManagerCompat.from(this).areNotificationsEnabled();
+        if (!enabled) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void showBackgroundNotification(String notifId, String title, String body) {
+        if (!canPostNotifications()) return;
+        ensureNotificationChannel(this);
+
+        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launchIntent == null) {
+            launchIntent = new Intent(this, MainActivity.class);
+        }
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.putExtra("open_notifications", true);
+        launchIntent.putExtra("notif_id", notifId);
+
+        int idHash = Math.abs(notifId.hashCode());
+        if (idHash == 0) idHash = (int) (System.currentTimeMillis() % 100000);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, idHash, launchIntent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, ThongBaoAmThanhPlugin.CHANNEL_ID)
+            .setSmallIcon(getApplicationInfo().icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent);
+
+        NotificationManagerCompat.from(this).notify(idHash, builder.build());
+    }
+
+    @Override
+    public boolean onStartJob(final JobParameters params) {
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                SharedPreferences prefs = getSharedPreferences(PREFS_BG, Context.MODE_PRIVATE);
+                String origin = prefs.getString(KEY_ORIGIN, "");
+                String token = prefs.getString(KEY_TOKEN, "");
+                String prefix = prefs.getString(KEY_TENANT_PREFIX, "");
+
+                if (token == null || token.isEmpty() || !isTrustedOrigin(origin) || !canPostNotifications()) {
+                    jobFinished(params, false);
+                    return;
+                }
+
+                URL url = new URL(origin + prefix + "/api/notifications");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Cache-Control", "no-cache");
+
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    clearSession(this);
+                    jobFinished(params, false);
+                    return;
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    jobFinished(params, false);
+                    return;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+                )) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                }
+
+                JSONObject root = new JSONObject(sb.toString());
+                JSONObject data = root.optJSONObject("data");
+                JSONArray items = data != null ? data.optJSONArray("items") : null;
+                if (items == null) {
+                    jobFinished(params, false);
+                    return;
+                }
+
+                boolean initialized = prefs.getBoolean(KEY_INITIALIZED, false);
+                Set<String> seen = loadSeenIds(prefs);
+                int notifiedCount = 0;
+
+                if (!initialized) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item != null) {
+                            String id = item.optString("id", "").trim();
+                            if (!id.isEmpty()) seen.add(id);
+                        }
+                    }
+                    prefs.edit()
+                        .putBoolean(KEY_INITIALIZED, true)
+                        .putString(KEY_SEEN_IDS, serializeSeenIds(seen))
+                        .apply();
+                } else {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject item = items.optJSONObject(i);
+                        if (item == null) continue;
+                        String id = item.optString("id", "").trim();
+                        if (id.isEmpty() || seen.contains(id)) continue;
+                        seen.add(id);
+                        boolean isRead = item.optBoolean("isRead", false);
+                        if (!isRead && notifiedCount < 3) {
+                            String title = item.optString("title", "Thông báo mới");
+                            String body = item.optString("body", "Bạn có thông báo mới trong hệ thống.");
+                            showBackgroundNotification(id, title, body);
+                            notifiedCount++;
+                        }
+                    }
+                    prefs.edit()
+                        .putString(KEY_SEEN_IDS, serializeSeenIds(seen))
+                        .apply();
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+                jobFinished(params, false);
+            }
+        });
+        return true;
+    }
+
+    @Override
+    public boolean onStopJob(JobParameters params) {
+        return false;
+    }
+}
+`;
+}
+
 function writeJavaPlugins(androidDir, appId) {
   const pkgPath = path.join(androidDir, 'app', 'src', 'main', 'java', ...appId.split('.'));
   ensureDir(pkgPath);
   fs.writeFileSync(path.join(pkgPath, 'CapNhatApkPlugin.java'), buildCapNhatApkPluginJava(appId), 'utf8');
   fs.writeFileSync(path.join(pkgPath, 'ThongBaoAmThanhPlugin.java'), buildThongBaoAmThanhPluginJava(appId), 'utf8');
+  fs.writeFileSync(path.join(pkgPath, 'KiemTraThongBaoJobService.java'), buildKiemTraThongBaoJobServiceJava(appId), 'utf8');
   fs.writeFileSync(path.join(pkgPath, 'MainActivity.java'), buildMainActivityJava(appId), 'utf8');
-  console.log(`[Android Config] Đã sinh CapNhatApkPlugin.java, ThongBaoAmThanhPlugin.java & MainActivity.java tại ${pkgPath}.`);
+  console.log(`[Android Config] Đã sinh CapNhatApkPlugin.java, ThongBaoAmThanhPlugin.java, KiemTraThongBaoJobService.java & MainActivity.java tại ${pkgPath}.`);
 }
 
 function syncLauncherIcons(rootDir, androidDir) {

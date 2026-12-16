@@ -13,6 +13,11 @@ export interface PushPublicKeyStatus {
   publicKey: string | null;
   reasonCode: string;
   message: string;
+  fcmConfigured?: boolean;
+  fcmReadyToSend?: boolean;
+  fcmReasonCode?: string;
+  fcmMessage?: string;
+  anyChannelReady?: boolean;
 }
 
 export interface PushDeviceRegistrationResult {
@@ -149,7 +154,12 @@ export async function fetchPushPublicKeyStatus(): Promise<PushPublicKeyStatus> {
       readyToSend: Boolean(json.readyToSend),
       publicKey: json.publicKey ? String(json.publicKey) : null,
       reasonCode: String(json.reasonCode || 'UNKNOWN'),
-      message: String(json.message || '')
+      message: String(json.message || ''),
+      fcmConfigured: Boolean(json.fcmConfigured),
+      fcmReadyToSend: Boolean(json.fcmReadyToSend),
+      fcmReasonCode: json.fcmReasonCode ? String(json.fcmReasonCode) : undefined,
+      fcmMessage: json.fcmMessage ? String(json.fcmMessage) : undefined,
+      anyChannelReady: Boolean(json.anyChannelReady ?? (json.readyToSend || json.fcmReadyToSend))
     };
   } catch (err: any) {
     return {
@@ -157,7 +167,10 @@ export async function fetchPushPublicKeyStatus(): Promise<PushPublicKeyStatus> {
       readyToSend: false,
       publicKey: null,
       reasonCode: 'NETWORK_ERROR',
-      message: err?.message || 'Lỗi kết nối khi kiểm tra cấu hình thông báo đẩy.'
+      message: err?.message || 'Lỗi kết nối khi kiểm tra cấu hình thông báo đẩy.',
+      fcmConfigured: false,
+      fcmReadyToSend: false,
+      anyChannelReady: false
     };
   }
 }
@@ -204,6 +217,66 @@ export async function saveSubscriptionToServer(subscriptionJson: PushSubscriptio
     };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Không thể lưu đăng ký thông báo lên máy chủ.' };
+  }
+}
+
+export async function saveAndroidFcmTokenToServer(fcmToken: string): Promise<{
+  ok: boolean;
+  endpoint?: string;
+  myDevicesCount?: number;
+  error?: string;
+}> {
+  const token = getAuthToken();
+  if (!token) {
+    return { ok: false, error: 'Chưa đăng nhập.' };
+  }
+  const cleanFcm = String(fcmToken || '').trim();
+  if (!cleanFcm) {
+    return { ok: false, error: 'Thiếu FCM token.' };
+  }
+  try {
+    const res = await fetch('/api/push-subscriptions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({
+        platform: 'android-fcm',
+        fcmToken: cleanFcm,
+        userAgent: typeof navigator !== 'undefined' ? `AndroidAPK ${navigator.userAgent}` : 'AndroidAPK'
+      })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: json?.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      endpoint: String(json?.data?.endpoint || `fcm://${cleanFcm}`),
+      myDevicesCount: Number(json?.data?.myDevicesCount || 1)
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Không thể đăng ký FCM token lên máy chủ.' };
+  }
+}
+
+export async function deleteAndroidFcmTokenFromServer(fcmToken: string): Promise<boolean> {
+  const token = getAuthToken();
+  const cleanFcm = String(fcmToken || '').trim();
+  if (!token || !cleanFcm) return false;
+  try {
+    await fetch('/api/push-subscriptions', {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({ endpoint: `fcm://${cleanFcm}` })
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 

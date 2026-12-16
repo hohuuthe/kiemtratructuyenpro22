@@ -4578,13 +4578,39 @@ if (contentTypeData && contentTypeData.includes("application/json")) {
             }
         }
 
-        // Set app version based on build date
-        const versionEl = document.getElementById('app-version');
-        if (versionEl) {
-            // Hiển thị chính xác 100% thời gian build/triển khai hệ thống (được inject khi build, không phải runtime)
-            const buildTime = typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '20/09/2026 16:31';
-            versionEl.innerText = `Phiên bản: 1.0 (Build: ${buildTime})`;
-        }
+        // Set app version in header (below title) & footer with exact platform label (APK vs WEB) and publish timestamp
+        window.updateDisplayedAppVersion = function updateDisplayedAppVersion(overrideVersionName, overrideBuildTime) {
+            const isNativeAndroid = Boolean(
+                typeof window !== 'undefined' &&
+                typeof window.Capacitor?.isNativePlatform === 'function' &&
+                window.Capacitor.isNativePlatform() &&
+                window.Capacitor?.getPlatform?.() === 'android'
+            );
+            const buildTime = String(
+                overrideBuildTime ||
+                (typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '') ||
+                ''
+            ).trim();
+            const rawVersion = isNativeAndroid
+                ? (overrideVersionName || (typeof __ANDROID_VER_NAME__ !== 'undefined' ? __ANDROID_VER_NAME__ : '1.0.0'))
+                : (overrideVersionName || (typeof __APP_WEB_VERSION__ !== 'undefined' ? __APP_WEB_VERSION__ : '1.0.0'));
+            const versionNumber = String(rawVersion || '1.0.0').trim();
+            const platformTag = isNativeAndroid ? 'APK' : 'WEB';
+            const formatted = buildTime
+                ? `Phiên bản ${platformTag} ${versionNumber} (${buildTime})`
+                : `Phiên bản ${platformTag} ${versionNumber}`;
+
+            const headerVersionEl = document.getElementById('app-header-version');
+            if (headerVersionEl) {
+                headerVersionEl.textContent = formatted;
+            }
+            const footerVersionEl = document.getElementById('app-version');
+            if (footerVersionEl) {
+                footerVersionEl.textContent = formatted;
+            }
+            return formatted;
+        };
+        window.updateDisplayedAppVersion();
 
         function canUseQrScannerVip() {
             if (isAdminLoggedIn) return true;

@@ -16,6 +16,12 @@ import {
 } from '../functions/api/android-apk-version';
 import { configureAndroidCapacitorProject } from '../scripts/cau_hinh_android_capacitor.mjs';
 import { publishApkReleaseToNeon, computeApkFileMetrics } from '../scripts/phat_hanh_apk_neon.mjs';
+import {
+  validateFcmRegistrationToken,
+  inspectAndLoadFcmConfig,
+  sendFcmBatch,
+  ANDROID_HIGH_PRIORITY_CHANNEL_ID
+} from '../functions/_lib/fcmEdge';
 
 function createMockApkDb() {
   let storedRow: any = null;
@@ -217,7 +223,11 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     const manifest = fs.readFileSync(path.join(mainDir, 'AndroidManifest.xml'), 'utf8');
     assert.match(manifest, /android\.permission\.REQUEST_INSTALL_PACKAGES/);
     assert.match(manifest, /android\.permission\.POST_NOTIFICATIONS/);
+    assert.match(manifest, /android\.permission\.WAKE_LOCK/);
+    assert.match(manifest, /android\.permission\.RECEIVE_BOOT_COMPLETED/);
     assert.match(manifest, /android\.permission\.USE_BIOMETRIC/);
+    assert.match(manifest, /com\.google\.firebase\.messaging\.default_notification_channel_id/);
+    assert.match(manifest, /android:name="\.KiemTraThongBaoJobService"/);
     assert.match(manifest, /androidx\.core\.content\.FileProvider/);
 
     const filePaths = fs.readFileSync(path.join(mainDir, 'res', 'xml', 'file_paths.xml'), 'utf8');
@@ -236,12 +246,23 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     assert.match(soundJava, /public void yeuCauQuyenThongBao/);
     assert.match(soundJava, /public void moCaiDatThongBaoHeThong/);
     assert.match(soundJava, /public void hienThiThongBaoLocal/);
+    assert.match(soundJava, /public void kiemTraHoTroPushNen/);
+    assert.match(soundJava, /public void dongBoPhienNhanThongBaoNen/);
+    assert.match(soundJava, /public void xoaPhienNhanThongBaoNen/);
+    assert.match(soundJava, /public void moCaiDatPinKhongHanChe/);
     assert.match(soundJava, /ACTION_APP_NOTIFICATION_SETTINGS/);
     assert.match(soundJava, /MediaStore\.Downloads/);
+
+    const jobJava = fs.readFileSync(path.join(pkgDir, 'KiemTraThongBaoJobService.java'), 'utf8');
+    assert.match(jobJava, /extends JobService/);
+    assert.match(jobJava, /setPersisted\(true\)/);
+    assert.match(jobJava, /VISIBILITY_PUBLIC/);
+    assert.match(jobJava, /isTrustedOrigin/);
 
     const mainJava = fs.readFileSync(path.join(pkgDir, 'MainActivity.java'), 'utf8');
     assert.match(mainJava, /registerPlugin\(CapNhatApkPlugin\.class\)/);
     assert.match(mainJava, /registerPlugin\(ThongBaoAmThanhPlugin\.class\)/);
+    assert.match(mainJava, /KiemTraThongBaoJobService\.ensureNotificationChannel/);
     assert.match(mainJava, /requestNotificationPermissionOnFirstLaunch/);
     assert.match(mainJava, /Manifest\.permission\.POST_NOTIFICATIONS/);
     assert.match(mainJava, /ViewCompat\.setOnApplyWindowInsetsListener/);
@@ -301,5 +322,78 @@ test('Capacitor config, workflow YAML, release notes, and .gitignore are properl
   assert.match(gitignore, /^android\/$/m);
   assert.match(gitignore, /^\*\.keystore$/m);
 
+  const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.match(indexHtml, /id="app-header-version"/);
+
+  const viteCfg = fs.readFileSync(path.resolve('vite.config.ts'), 'utf8');
+  assert.match(viteCfg, /__APP_WEB_VERSION__/);
+
   assert.equal(serializeApkReleaseRow(null).hasRelease, false);
+});
+
+test('FCM HTTP v1 engine validates tokens, signs RS256 OAuth JWT, dispatches HIGH priority Android push, and detects UNREGISTERED tokens', async () => {
+  const validTokenA = 'eK9x8QpLmN2vR7tY4wZ1aB3cD5eF6gH8iJ0kL2mN4oP6qR8sT0uV2wX4yZ6:APA91bF_valid_token_1234567890';
+  const validTokenB = 'zX8cV6bN4mK2jH0gF8dS6aP4oI2uY0tR8eW6qA4sD2fG0hJ8kL6mN4pQ2rS:APA91bF_expired_token_0987654321';
+  assert.equal(validateFcmRegistrationToken(validTokenA).valid, true);
+  assert.equal(validateFcmRegistrationToken('short').valid, false);
+  assert.equal(validateFcmRegistrationToken('https://evil.example.com/inject').valid, false);
+
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const serviceAccountJson = JSON.stringify({
+    project_id: 'kttt-android-test',
+    client_email: 'fcm-sender@kttt-android-test.iam.gserviceaccount.com',
+    private_key: pem
+  });
+  const base64ServiceAccount = Buffer.from(serviceAccountJson, 'utf8').toString('base64');
+
+  const cfgRes = await inspectAndLoadFcmConfig({ FIREBASE_SERVICE_ACCOUNT_JSON: base64ServiceAccount });
+  assert.equal(cfgRes.status.readyToSend, true);
+  assert.equal(cfgRes.status.projectId, 'kttt-android-test');
+
+  const capturedBodies: any[] = [];
+  const mockFetch: typeof fetch = async (input: any, init?: any) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(JSON.stringify({ access_token: 'mock-google-oauth-token', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (url === 'https://fcm.googleapis.com/v1/projects/kttt-android-test/messages:send') {
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      capturedBodies.push(parsed);
+      if (parsed.message?.token === validTokenB) {
+        return new Response(JSON.stringify({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ name: 'projects/kttt-android-test/messages/1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const batch = await sendFcmBatch(
+    [validTokenA, validTokenB, validTokenA],
+    {
+      id: 'notif-fcm-1',
+      title: 'Lịch kiểm tra mới',
+      body: 'Đề kiểm tra đã mở, vui lòng vào làm bài.',
+      url: '/?open_notifications=1&notif_id=notif-fcm-1'
+    },
+    { FIREBASE_SERVICE_ACCOUNT_JSON: base64ServiceAccount },
+    { urgency: 'high', ttl: 86400, fetchImpl: mockFetch }
+  );
+
+  assert.equal(batch.sent, 1);
+  assert.equal(batch.failed, 1);
+  assert.deepEqual(batch.expiredEndpoints, [`fcm://${validTokenB}`]);
+  assert.equal(capturedBodies.length, 2);
+  assert.equal(capturedBodies[0].message.android.priority, 'HIGH');
+  assert.equal(capturedBodies[0].message.android.notification.channel_id, ANDROID_HIGH_PRIORITY_CHANNEL_ID);
+  assert.equal(capturedBodies[0].message.android.notification.visibility, 'PUBLIC');
 });

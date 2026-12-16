@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
+import { PushNotifications, type Token, type PushNotificationSchema, type ActionPerformed } from '@capacitor/push-notifications';
 
 declare const __ANDROID_VER_CODE__: number | undefined;
 declare const __ANDROID_VER_NAME__: string | undefined;
@@ -45,6 +46,13 @@ export interface AndroidNotificationPermissionStatus {
   daMoCaiDat?: boolean;
 }
 
+export interface AndroidBackgroundPushCapabilities {
+  coFcmNative: boolean;
+  khongHanChePin: boolean;
+  coDongBoNenJob: boolean;
+  sdkInt: number;
+}
+
 export interface ThongBaoAmThanhPluginInterface {
   kiemTraQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
   yeuCauQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
@@ -54,6 +62,15 @@ export interface ThongBaoAmThanhPluginInterface {
     tieuDe: string;
     noiDung: string;
   }): Promise<{ ok: boolean; id?: number }>;
+  kiemTraHoTroPushNen(): Promise<AndroidBackgroundPushCapabilities>;
+  dongBoPhienNhanThongBaoNen(options: {
+    apiOrigin: string;
+    authToken: string;
+    tenantPrefix?: string;
+    seenIds?: string[];
+  }): Promise<{ ok: boolean; scheduled: boolean }>;
+  xoaPhienNhanThongBaoNen(): Promise<{ ok: boolean }>;
+  moCaiDatPinKhongHanChe(): Promise<{ ok: boolean }>;
   phatChuongThongBao(): Promise<{ ok: boolean }>;
   luuTepVaoThuMucTaiXuong(options: {
     tenTep: string;
@@ -166,6 +183,124 @@ export async function showAndroidLocalNotification(options: {
     return { ok: Boolean(res?.ok) };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Không thể hiển thị thông báo trên Android.' };
+  }
+}
+
+export async function checkAndroidBackgroundPushCapabilities(): Promise<AndroidBackgroundPushCapabilities> {
+  if (!isNativeAndroidApk()) {
+    return { coFcmNative: false, khongHanChePin: true, coDongBoNenJob: false, sdkInt: 0 };
+  }
+  try {
+    const res = await ThongBaoAmThanh.kiemTraHoTroPushNen();
+    return {
+      coFcmNative: Boolean(res?.coFcmNative),
+      khongHanChePin: res?.khongHanChePin !== false,
+      coDongBoNenJob: res?.coDongBoNenJob !== false,
+      sdkInt: Number(res?.sdkInt || 0)
+    };
+  } catch {
+    return { coFcmNative: false, khongHanChePin: true, coDongBoNenJob: false, sdkInt: 0 };
+  }
+}
+
+export async function syncAndroidBackgroundNotificationSession(options: {
+  authToken: string;
+  tenantPrefix?: string;
+  seenIds?: string[];
+}): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const apiOrigin = getConfiguredApkApiOrigin();
+    const res = await ThongBaoAmThanh.dongBoPhienNhanThongBaoNen({
+      apiOrigin,
+      authToken: String(options.authToken || ''),
+      tenantPrefix: String(options.tenantPrefix || ''),
+      seenIds: Array.isArray(options.seenIds) ? options.seenIds.slice(-100) : []
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function clearAndroidBackgroundNotificationSession(): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const res = await ThongBaoAmThanh.xoaPhienNhanThongBaoNen();
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function openAndroidBatteryOptimizationSettings(): Promise<boolean> {
+  if (!isNativeAndroidApk()) return false;
+  try {
+    const res = await ThongBaoAmThanh.moCaiDatPinKhongHanChe();
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+let fcmListenersInitialized = false;
+let fcmCallbacks: {
+  onToken?: (token: string) => void;
+  onError?: (err: any) => void;
+  onForegroundNotification?: (notification: PushNotificationSchema) => void;
+  onNotificationAction?: (action: ActionPerformed) => void;
+} = {};
+
+export async function initAndRegisterAndroidFcm(callbacks: {
+  onToken?: (token: string) => void;
+  onError?: (err: any) => void;
+  onForegroundNotification?: (notification: PushNotificationSchema) => void;
+  onNotificationAction?: (action: ActionPerformed) => void;
+}): Promise<{ supported: boolean; registered: boolean; error?: string }> {
+  if (!isNativeAndroidApk()) {
+    return { supported: false, registered: false };
+  }
+
+  fcmCallbacks = { ...fcmCallbacks, ...callbacks };
+
+  const caps = await checkAndroidBackgroundPushCapabilities();
+  if (!caps.coFcmNative) {
+    return { supported: false, registered: false };
+  }
+
+  try {
+    if (!fcmListenersInitialized) {
+      fcmListenersInitialized = true;
+      await PushNotifications.addListener('registration', (token: Token) => {
+        if (token?.value && typeof fcmCallbacks.onToken === 'function') {
+          fcmCallbacks.onToken(String(token.value));
+        }
+      });
+      await PushNotifications.addListener('registrationError', (err: any) => {
+        if (typeof fcmCallbacks.onError === 'function') {
+          fcmCallbacks.onError(err);
+        }
+      });
+      await PushNotifications.addListener('pushNotificationReceived', (notification: PushNotificationSchema) => {
+        if (typeof fcmCallbacks.onForegroundNotification === 'function') {
+          fcmCallbacks.onForegroundNotification(notification);
+        }
+      });
+      await PushNotifications.addListener('pushNotificationActionPerformed', (action: ActionPerformed) => {
+        if (typeof fcmCallbacks.onNotificationAction === 'function') {
+          fcmCallbacks.onNotificationAction(action);
+        }
+      });
+    }
+
+    await PushNotifications.register();
+    return { supported: true, registered: true };
+  } catch (err: any) {
+    return {
+      supported: true,
+      registered: false,
+      error: err?.message || 'Không thể đăng ký Firebase Cloud Messaging.'
+    };
   }
 }
 

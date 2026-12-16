@@ -22,17 +22,25 @@ import {
   fetchNotificationsInbox,
   markNotificationRead,
   dispatchChunkedWebPush,
-  getAuthToken
+  getAuthToken,
+  saveAndroidFcmTokenToServer,
+  deleteAndroidFcmTokenFromServer
 } from './utils/webPushClient';
 import {
   isNativeAndroidApk,
   checkAndroidNotificationPermission,
   requestAndroidNotificationPermission,
   openAndroidNotificationSettings,
-  showAndroidLocalNotification
+  showAndroidLocalNotification,
+  checkAndroidBackgroundPushCapabilities,
+  syncAndroidBackgroundNotificationSession,
+  clearAndroidBackgroundNotificationSession,
+  openAndroidBatteryOptimizationSettings,
+  initAndRegisterAndroidFcm
 } from './utils/androidNativeBridge';
 
 const ANDROID_NOTIFIED_IDS_KEY = 'kttt_android_notified_ids_v1';
+const ANDROID_FCM_TOKEN_STORAGE_KEY = 'kttt_android_fcm_token_v1';
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -238,6 +246,16 @@ class PushNotificationController {
       trangThai: 'prompt',
       sdkInt: 0
     };
+    this.androidBgCaps = {
+      coFcmNative: false,
+      khongHanChePin: true,
+      coDongBoNenJob: true,
+      sdkInt: 0
+    };
+    this.androidFcmToken = '';
+    try {
+      this.androidFcmToken = localStorage.getItem(ANDROID_FCM_TOKEN_STORAGE_KEY) || '';
+    } catch {}
     this.isRequestingNativeNotif = false;
     this.isTestingNativeNotif = false;
     this.nativePollTimer = null;
@@ -303,14 +321,104 @@ class PushNotificationController {
 
   async syncNativeAndroidNotifPermission() {
     if (!this.isNativeAndroid) return this.nativeNotifPermission;
-    const status = await checkAndroidNotificationPermission();
+    const [status, caps] = await Promise.all([
+      checkAndroidNotificationPermission(),
+      checkAndroidBackgroundPushCapabilities()
+    ]);
     this.nativeNotifPermission = status;
+    this.androidBgCaps = caps;
     this.deviceSubscribed = Boolean(status.daCapQuyen);
     this.updateHeaderIndicators();
+    if (status.daCapQuyen && this.isLoggedIn()) {
+      void this.ensureAndroidBackgroundDeliveryActive();
+    }
     if (this.isOpen) {
       this.renderModal();
     }
     return status;
+  }
+
+  getCurrentTenantPrefixForNative() {
+    try {
+      const slug = typeof window.getCurrentTenantSlug === 'function' ? window.getCurrentTenantSlug() : '';
+      return slug ? `/${String(slug).replace(/^\/+|\/+$/g, '')}` : '';
+    } catch {
+      return '';
+    }
+  }
+
+  getLocalSeenNotificationIds() {
+    try {
+      const raw = localStorage.getItem(ANDROID_NOTIFIED_IDS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String).filter(Boolean).slice(-100) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async ensureAndroidBackgroundDeliveryActive(extraSeenIds = []) {
+    if (!this.isNativeAndroid || !this.isLoggedIn()) return;
+    const authToken = getAuthToken();
+    if (!authToken) return;
+
+    const mergedSeen = Array.from(
+      new Set([...this.getLocalSeenNotificationIds(), ...(extraSeenIds || []).map(String)])
+    ).filter(Boolean).slice(-100);
+
+    // 1. Luôn kích hoạt Android Native JobScheduler chạy nền cấp OS (hoạt động cả khi đóng app, tắt màn hình & sau khởi động lại)
+    await syncAndroidBackgroundNotificationSession({
+      authToken,
+      tenantPrefix: this.getCurrentTenantPrefixForNative(),
+      seenIds: mergedSeen
+    });
+
+    // 2. Nếu APK có tích hợp Firebase (google-services.json), đăng ký FCM token cấp OS để nhận push tức thì 0–2s khi app tắt hoàn toàn
+    if (this.nativeNotifPermission?.daCapQuyen) {
+      const fcmRes = await initAndRegisterAndroidFcm({
+        onToken: async (token) => {
+          this.androidFcmToken = token;
+          try {
+            localStorage.setItem(ANDROID_FCM_TOKEN_STORAGE_KEY, token);
+          } catch {}
+          if (this.isLoggedIn()) {
+            await saveAndroidFcmTokenToServer(token);
+            await this.refreshDeviceState();
+          }
+        },
+        onForegroundNotification: (notification) => {
+          const inExam =
+            typeof window.appVersionManager?.isStudentExamInProgress === 'function' &&
+            window.appVersionManager.isStudentExamInProgress();
+          const notifId = String(notification?.data?.notifId || notification?.data?.id || '');
+          if (notifId) {
+            try {
+              const seen = new Set(this.getLocalSeenNotificationIds());
+              seen.add(notifId);
+              localStorage.setItem(ANDROID_NOTIFIED_IDS_KEY, JSON.stringify(Array.from(seen).slice(-100)));
+            } catch {}
+          }
+          if (!inExam) {
+            void showAndroidLocalNotification({
+              tieuDe: notification?.title || notification?.data?.title || 'Thông báo mới',
+              noiDung: notification?.body || notification?.data?.body || 'Bạn có thông báo mới trong hệ thống.'
+            });
+          }
+          if (this.isLoggedIn()) {
+            void this.refreshInbox();
+          }
+        },
+        onNotificationAction: (action) => {
+          const notifId = String(action?.notification?.data?.notifId || action?.notification?.data?.id || '');
+          this.openModal({ tab: 'inbox', highlightNotifId: notifId });
+        }
+      });
+
+      if (fcmRes.supported && this.androidFcmToken) {
+        await saveAndroidFcmTokenToServer(this.androidFcmToken);
+      }
+    }
   }
 
   notifyNewInboxItemsOnAndroid(items) {
@@ -445,6 +553,10 @@ class PushNotificationController {
       this.overview = null;
       this.deviceEndpoint = '';
       if (this.isNativeAndroid) {
+        await clearAndroidBackgroundNotificationSession();
+        if (this.androidFcmToken) {
+          void deleteAndroidFcmTokenFromServer(this.androidFcmToken);
+        }
         await this.syncNativeAndroidNotifPermission();
       } else {
         this.deviceSubscribed = false;
@@ -471,15 +583,21 @@ class PushNotificationController {
       this.refreshInbox()
     ]);
 
+    if (this.isNativeAndroid) {
+      const seenIds = (this.notifications || []).map((n) => String(n?.id || '')).filter(Boolean);
+      await this.ensureAndroidBackgroundDeliveryActive(seenIds);
+    }
+
     if (this.isOpen) this.renderModal();
   }
 
   async refreshDeviceState() {
-    const [vapidStatus, currentSub, overviewRes, nativePerm] = await Promise.all([
+    const [vapidStatus, currentSub, overviewRes, nativePerm, bgCaps] = await Promise.all([
       fetchPushPublicKeyStatus(),
       this.isNativeAndroid ? Promise.resolve(null) : getCurrentDeviceSubscription(),
       this.isLoggedIn() ? fetchPushSubscriptionsOverview() : Promise.resolve({ ok: false }),
-      this.isNativeAndroid ? checkAndroidNotificationPermission() : Promise.resolve(null)
+      this.isNativeAndroid ? checkAndroidNotificationPermission() : Promise.resolve(null),
+      this.isNativeAndroid ? checkAndroidBackgroundPushCapabilities() : Promise.resolve(null)
     ]);
 
     this.vapidStatus = vapidStatus;
@@ -487,7 +605,8 @@ class PushNotificationController {
 
     if (this.isNativeAndroid && nativePerm) {
       this.nativeNotifPermission = nativePerm;
-      this.deviceEndpoint = '';
+      if (bgCaps) this.androidBgCaps = bgCaps;
+      this.deviceEndpoint = this.androidFcmToken ? `fcm://${this.androidFcmToken}` : '';
       this.deviceSubscribed = Boolean(nativePerm.daCapQuyen);
     } else if (currentSub) {
       const myEndpoints = Array.isArray(this.overview?.myEndpoints) ? this.overview.myEndpoints : [];
@@ -517,6 +636,14 @@ class PushNotificationController {
       this.updateHeaderIndicators();
       await syncAppBadgeToSw(this.unreadCount);
       this.notifyNewInboxItemsOnAndroid(res.items);
+      if (this.isNativeAndroid) {
+        const ids = (res.items || []).map((n) => String(n?.id || '')).filter(Boolean);
+        void syncAndroidBackgroundNotificationSession({
+          authToken: getAuthToken(),
+          tenantPrefix: this.getCurrentTenantPrefixForNative(),
+          seenIds: ids
+        });
+      }
     }
   }
 
@@ -750,6 +877,14 @@ class PushNotificationController {
     }
   }
 
+  async handleOpenAndroidBatterySettings() {
+    if (!this.isNativeAndroid) return;
+    const opened = await openAndroidBatteryOptimizationSettings();
+    if (opened && typeof window.showToast === 'function') {
+      window.showToast('🔋 Hãy chọn "Kiểm Tra TT" → "Không hạn chế / Không tối ưu hóa" để nhận thông báo 100% khi tắt màn hình.', 'info');
+    }
+  }
+
   async handleSendAndroidNativeTest() {
     if (!this.isNativeAndroid || this.isTestingNativeNotif) return;
     this.isTestingNativeNotif = true;
@@ -759,6 +894,23 @@ class PushNotificationController {
       if (!perm.daCapQuyen) {
         await this.handleRequestAndroidNotifPermission();
         return;
+      }
+      // Nếu đã đăng ký FCM thực trên máy chủ, gửi thử end-to-end qua FCM HTTP v1 để kiểm chứng luồng đẩy khi tắt màn hình
+      if (this.isLoggedIn() && this.androidFcmToken && this.vapidStatus?.fcmReadyToSend) {
+        const summary = await dispatchChunkedWebPush({
+          title: 'Kiểm tra thông báo đẩy Android (FCM)',
+          body: 'Thiết bị Android APK đã sẵn sàng nhận thông báo ngay cả khi đóng ứng dụng và tắt màn hình!',
+          targetType: 'self',
+          tag: 'android-fcm-test-' + Date.now(),
+          urgency: 'high'
+        });
+        if (summary.ok && summary.sent > 0) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('✅ Đã gửi thử qua máy chủ đẩy (FCM) thành công!', 'success');
+          }
+          await this.refreshInbox();
+          return;
+        }
       }
       const res = await showAndroidLocalNotification({
         id: Math.floor(Date.now() % 100000),
@@ -944,8 +1096,13 @@ class PushNotificationController {
     if (this.isNativeAndroid) {
       const granted = Boolean(this.nativeNotifPermission?.daCapQuyen);
       const isDenied = this.nativeNotifPermission?.trangThai === 'denied';
+      const hasRealtimeFcm = Boolean(this.androidBgCaps?.coFcmNative && this.androidFcmToken && this.vapidStatus?.fcmReadyToSend);
+      const batteryRestricted = this.androidBgCaps?.khongHanChePin === false;
+
       const statusPill = granted
-        ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">✅ Đã bật thông báo trên Android APK</span>`
+        ? hasRealtimeFcm
+          ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">✅ Đã bật Push FCM tức thì (kể cả tắt app &amp; khóa màn hình)</span>`
+          : `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">✅ Đã bật thông báo + chạy nền Android</span>`
         : isDenied
           ? `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">🚫 Đang tắt quyền thông báo trên Android</span>`
           : `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">🔕 Chưa bật quyền thông báo trên Android</span>`;
@@ -960,7 +1117,9 @@ class PushNotificationController {
               </div>
               <p class="text-xs text-slate-600">
                 ${granted
-                  ? 'Ứng dụng đã được cấp quyền hiển thị thông báo kèm âm thanh và rung trên thiết bị Android này.'
+                  ? hasRealtimeFcm
+                    ? 'Thiết bị đã kết nối Firebase Cloud Messaging (FCM) và dịch vụ chạy nền Android, nhận thông báo tức thì ngay cả khi thoát app hoặc tắt màn hình.'
+                    : 'Ứng dụng đã bật quyền thông báo và dịch vụ đồng bộ nền Android cấp hệ điều hành để nhận tin ngay cả khi đóng ứng dụng hoặc khóa màn hình.'
                   : 'Hệ thống Android đang chưa cho phép ứng dụng gửi thông báo. Hãy nhấn kích hoạt để yêu cầu quyền ngay.'}
               </p>
             </div>
@@ -977,16 +1136,27 @@ class PushNotificationController {
               <button type="button" onclick="window.pushNotificationController.handleOpenAndroidNotifSettings()" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs transition cursor-pointer">
                 ⚙️ Cài đặt thông báo máy
               </button>
+              ${batteryRestricted ? `
+                <button type="button" onclick="window.pushNotificationController.handleOpenAndroidBatterySettings()" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs transition cursor-pointer">
+                  🔋 Tắt hạn chế pin
+                </button>
+              ` : ''}
             </div>
           </div>
 
+          ${granted && batteryRestricted ? `
+            <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+              <strong>🔋 Khuyến nghị nhận tin 100% khi khóa màn hình:</strong> Máy đang áp dụng chế độ tiết kiệm pin cho ứng dụng. Hãy bấm <strong>🔋 Tắt hạn chế pin</strong> và chọn <strong>Không hạn chế (Unrestricted)</strong> cho Kiểm Tra TT.
+            </div>
+          ` : ''}
+
           <details class="text-xs text-slate-600">
             <summary class="cursor-pointer font-semibold text-emerald-700 hover:text-emerald-800 select-none">
-              🤖 Mẹo nhận thông báo ổn định trên Android (Samsung, Xiaomi, Oppo, Vivo)
+              🤖 Mẹo nhận thông báo 100% khi đóng app &amp; khóa màn hình (Samsung, Xiaomi, Oppo, Vivo)
             </summary>
             <ul class="mt-1.5 pl-4 list-disc space-y-1 text-[11px] text-slate-600 leading-relaxed">
-              <li>Nhấn <strong>⚙️ Cài đặt thông báo máy</strong> và đảm bảo mục <strong>Hiển thị thông báo</strong> + kênh <strong>Thông báo Kiểm Tra Trực Tuyến</strong> đều đang bật.</li>
-              <li>Vào <strong>Cài đặt điện thoại → Ứng dụng → Kiểm Tra Trực Tuyến → Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để hệ thống không ngủ đông ứng dụng.</li>
+              <li>Nhấn <strong>⚙️ Cài đặt thông báo máy</strong> và đảm bảo mục <strong>Hiển thị thông báo</strong> + kênh <strong>Thông báo Kiểm tra Trực tuyến</strong> đều đang bật.</li>
+              <li>Vào <strong>Cài đặt điện thoại → Ứng dụng → Kiểm Tra TT → Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để hệ thống không ngủ đông dịch vụ thông báo nền.</li>
             </ul>
           </details>
         </div>
@@ -1239,7 +1409,11 @@ class PushNotificationController {
     const classes = Array.isArray(summary.classes) ? summary.classes : [];
     const donvis = Array.isArray(summary.donvis) ? summary.donvis : [];
     const estimatedDevices = this.getEstimatedTargetDevices();
-    const vapidReady = Boolean(this.vapidStatus?.readyToSend);
+    const pushReady = Boolean(
+      this.vapidStatus?.anyChannelReady ||
+      this.vapidStatus?.readyToSend ||
+      this.vapidStatus?.fcmReadyToSend
+    );
 
     return `
       <form onsubmit="window.pushNotificationController.handleSubmitBroadcast(event)" class="space-y-4">
@@ -1345,7 +1519,7 @@ class PushNotificationController {
         ` : ''}
 
         <div class="flex items-center justify-end gap-2 pt-1">
-          <button type="submit" ${this.isSendingPush || !vapidReady ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white font-black text-sm shadow-md transition cursor-pointer flex items-center gap-2">
+          <button type="submit" ${this.isSendingPush || !pushReady ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white font-black text-sm shadow-md transition cursor-pointer flex items-center gap-2">
             <span>${this.isSendingPush ? '⏳ Đang gửi thông báo...' : '📢 Gửi thông báo đẩy ngay'}</span>
           </button>
         </div>

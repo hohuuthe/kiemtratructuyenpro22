@@ -17,6 +17,13 @@ import {
   validatePushSubscriptionObject,
   PushSubscriptionPayload
 } from '../_lib/webPushEdge';
+import {
+  inspectAndLoadFcmConfig,
+  sendFcmBatch,
+  isFcmEndpoint,
+  extractFcmTokenFromEndpoint,
+  validateFcmRegistrationToken
+} from '../_lib/fcmEdge';
 
 interface Env {
   NEON_DATABASE_URL?: string;
@@ -25,6 +32,8 @@ interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
 }
 
 const JSON_HEADERS = {
@@ -97,13 +106,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       VAPID_PRIVATE_KEY: context.env?.VAPID_PRIVATE_KEY,
       VAPID_SUBJECT: context.env?.VAPID_SUBJECT
     };
-    const { status: vapidStatus } = await inspectAndLoadVapidConfig(vapidEnv);
-    if (!vapidStatus.readyToSend) {
+    const fcmEnv = {
+      FIREBASE_SERVICE_ACCOUNT_JSON: context.env?.FIREBASE_SERVICE_ACCOUNT_JSON,
+      FCM_SERVICE_ACCOUNT_JSON: context.env?.FCM_SERVICE_ACCOUNT_JSON
+    };
+    const [{ status: vapidStatus }, { status: fcmStatus }] = await Promise.all([
+      inspectAndLoadVapidConfig(vapidEnv),
+      inspectAndLoadFcmConfig(fcmEnv)
+    ]);
+    if (!vapidStatus.readyToSend && !fcmStatus.readyToSend) {
       return jsonResponse(
         {
           error: vapidStatus.message,
           reasonCode: vapidStatus.reasonCode,
-          vapidConfigured: false
+          vapidConfigured: false,
+          fcmConfigured: false
         },
         503
       );
@@ -156,6 +173,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     }
 
     let subscriptionsToSend: PushSubscriptionPayload[] = [];
+    let fcmTokensToSend: string[] = [];
     let totalDevices = 0;
     let storedTargetType = rawTargetType;
     let storedTargetValue = targetValue;
@@ -169,12 +187,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
       for (const item of body.subscriptions) {
         const subObj = item?.subscription || item;
-        const checked = validatePushSubscriptionObject(subObj);
-        if (checked.valid && checked.normalized) {
-          subscriptionsToSend.push(checked.normalized);
+        if (subObj?.type === 'fcm' || subObj?.fcmToken || isFcmEndpoint(String(subObj?.endpoint || ''))) {
+          const rawToken = subObj?.token || subObj?.fcmToken || extractFcmTokenFromEndpoint(String(subObj?.endpoint || ''));
+          const fcmCheck = validateFcmRegistrationToken(rawToken);
+          if (fcmCheck.valid && fcmCheck.token) {
+            fcmTokensToSend.push(fcmCheck.token);
+          }
+        } else {
+          const checked = validatePushSubscriptionObject(subObj);
+          if (checked.valid && checked.normalized) {
+            subscriptionsToSend.push(checked.normalized);
+          }
         }
       }
-      totalDevices = subscriptionsToSend.length;
+      totalDevices = subscriptionsToSend.length + fcmTokensToSend.length;
       storedTargetType = 'explicit';
     } else {
       // Build parameterized WHERE clause on push_subscriptions
@@ -263,10 +289,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
       for (const row of subRowsRes?.results || []) {
         try {
+          const endpointStr = String(row.endpoint || '').trim();
           const parsed = JSON.parse(String(row.subscription_json || '{}'));
-          const checked = validatePushSubscriptionObject(parsed);
-          if (checked.valid && checked.normalized) {
-            subscriptionsToSend.push(checked.normalized);
+          if (isFcmEndpoint(endpointStr) || parsed?.type === 'fcm') {
+            const rawToken = parsed?.token || extractFcmTokenFromEndpoint(endpointStr);
+            const fcmCheck = validateFcmRegistrationToken(rawToken);
+            if (fcmCheck.valid && fcmCheck.token) {
+              fcmTokensToSend.push(fcmCheck.token);
+            }
+          } else {
+            const checked = validatePushSubscriptionObject(parsed);
+            if (checked.valid && checked.normalized) {
+              subscriptionsToSend.push(checked.normalized);
+            }
           }
         } catch {
           // Ignore corrupted record
@@ -318,12 +353,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       createdAt: nowIso
     };
 
-    const batchResult = await sendWebPushBatch(subscriptionsToSend, pushPayload, vapidEnv, {
-      ttl,
-      urgency
-    });
+    const [webBatchResult, fcmBatchResult] = await Promise.all([
+      subscriptionsToSend.length > 0
+        ? sendWebPushBatch(subscriptionsToSend, pushPayload, vapidEnv, { ttl, urgency })
+        : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] }),
+      fcmTokensToSend.length > 0
+        ? sendFcmBatch(fcmTokensToSend, pushPayload, fcmEnv, { ttl, urgency })
+        : Promise.resolve({ sent: 0, failed: 0, expiredEndpoints: [] as string[], results: [] })
+    ]);
 
-    // Automatically remove expired (404/410) subscriptions from DB
+    const batchResult = {
+      sent: webBatchResult.sent + fcmBatchResult.sent,
+      failed: webBatchResult.failed + fcmBatchResult.failed,
+      expiredEndpoints: [...webBatchResult.expiredEndpoints, ...fcmBatchResult.expiredEndpoints]
+    };
+
+    // Automatically remove expired (404/410/UNREGISTERED) subscriptions from DB
     if (batchResult.expiredEndpoints.length > 0) {
       await deleteExpiredEndpoints(db, batchResult.expiredEndpoints);
     }
@@ -346,7 +391,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }
     }
 
-    const processedInBatch = subscriptionsToSend.length;
+    const processedInBatch = subscriptionsToSend.length + fcmTokensToSend.length;
     const nextOffset = offset + processedInBatch;
     const hasMore = rawTargetType !== 'explicit' && nextOffset < totalDevices && processedInBatch > 0;
 
@@ -360,6 +405,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         hasMore,
         sent: batchResult.sent,
         failed: batchResult.failed,
+        webSent: webBatchResult.sent,
+        androidFcmSent: fcmBatchResult.sent,
         expiredCount: batchResult.expiredEndpoints.length,
         expiredEndpoints: batchResult.expiredEndpoints
       },
