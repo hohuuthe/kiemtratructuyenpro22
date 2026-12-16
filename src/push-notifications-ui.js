@@ -1099,12 +1099,12 @@ class PushNotificationController {
           </div>
 
           <!-- Footer -->
-          <div class="px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-            <button type="button" onclick="window.pushNotificationController.openModal({ tab: window.pushNotificationController.activeTab })" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer">
-              🔄 Làm mới
-            </button>
-            <button type="button" onclick="closeNotificationCenterModal()" class="px-4 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition cursor-pointer">
+          <div class="px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border-t border-slate-200 grid grid-cols-4 gap-2 shrink-0">
+            <button type="button" onclick="closeNotificationCenterModal()" class="col-span-3 w-full py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs sm:text-sm font-bold transition cursor-pointer text-center">
               Đóng
+            </button>
+            <button type="button" onclick="window.pushNotificationController.openModal({ tab: window.pushNotificationController.activeTab })" class="col-span-1 w-full py-2 px-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs sm:text-sm font-bold text-slate-700 transition cursor-pointer text-center whitespace-nowrap truncate" title="Làm mới">
+              🔄 Làm mới
             </button>
           </div>
         </div>

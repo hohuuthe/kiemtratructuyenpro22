@@ -1,4 +1,4 @@
-name: Build & Phát hành Android Native APK (Capacitor)
+name: 'Build & Phát hành Android Native APK (Capacitor)'
 
 on:
   push:
@@ -48,6 +48,7 @@ jobs:
   build_and_release_apk:
     name: Biên dịch, Ký số & Phát hành Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: 1. Tải mã nguồn (Checkout)
@@ -105,11 +106,10 @@ jobs:
 
           echo "Phiên bản chuẩn bị đóng gói: v${VER_NAME} (code=${VER_CODE}) -> API=${API_ORIGIN}"
 
-      - name: 3. Cài đặt Node.js 22 & JDK 21 (Temurin)
+      - name: 3. Cài đặt Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: 3b. Cài đặt JDK 21 (Temurin)
         uses: actions/setup-java@v4
@@ -123,7 +123,7 @@ jobs:
           VITE_ANDROID_VER_CODE: ${{ steps.meta.outputs.ver_code }}
           VITE_ANDROID_VER_NAME: ${{ steps.meta.outputs.ver_name }}
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build
 
       - name: 5. Khởi tạo Android Capacitor & Chạy Script cấu hình Native
@@ -255,7 +255,6 @@ jobs:
           echo "Link tải APK chính thức: ${FINAL_APK_URL}"
 
       - name: 10. Cập nhật Metadata phiên bản mới nhất lên Neon PostgreSQL
-        if: ${{ secrets.NEON_DATABASE_URL != '' }}
         env:
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
           APK_PATH: ${{ steps.sign.outputs.signed_apk }}
@@ -266,4 +265,8 @@ jobs:
           GHI_CHU: ${{ steps.meta.outputs.notes }}
           BAT_BUOC: ${{ steps.meta.outputs.bat_buoc }}
         run: |
+          if [ -z "$NEON_DATABASE_URL" ]; then
+            echo "Bỏ qua bước đồng bộ Neon vì chưa cấu hình secret NEON_DATABASE_URL."
+            exit 0
+          fi
           node scripts/phat_hanh_apk_neon.mjs
