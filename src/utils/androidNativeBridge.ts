@@ -53,6 +53,12 @@ export interface AndroidBackgroundPushCapabilities {
   sdkInt: number;
 }
 
+export interface AndroidBatteryOptimizationResult {
+  ok: boolean;
+  mode?: 'request_dialog' | 'system_settings' | 'app_details';
+  khongHanChePin?: boolean;
+}
+
 export interface ThongBaoAmThanhPluginInterface {
   kiemTraQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
   yeuCauQuyenThongBao(): Promise<AndroidNotificationPermissionStatus>;
@@ -70,7 +76,9 @@ export interface ThongBaoAmThanhPluginInterface {
     seenIds?: string[];
   }): Promise<{ ok: boolean; scheduled: boolean }>;
   xoaPhienNhanThongBaoNen(): Promise<{ ok: boolean }>;
-  moCaiDatPinKhongHanChe(): Promise<{ ok: boolean }>;
+  moCaiDatPinKhongHanChe(options?: {
+    uuTienHopThoai?: boolean;
+  }): Promise<AndroidBatteryOptimizationResult>;
   luuPhienDangNhap(options: {
     tenantKey?: string;
     authToken: string;
@@ -251,14 +259,29 @@ export async function clearAndroidBackgroundNotificationSession(): Promise<boole
   }
 }
 
-export async function openAndroidBatteryOptimizationSettings(): Promise<boolean> {
-  if (!isNativeAndroidApk()) return false;
-  try {
-    const res = await ThongBaoAmThanh.moCaiDatPinKhongHanChe();
-    return Boolean(res?.ok);
-  } catch {
-    return false;
+export async function requestAndroidBatteryOptimizationToggle(options?: {
+  preferDialog?: boolean;
+}): Promise<AndroidBatteryOptimizationResult> {
+  if (!isNativeAndroidApk()) {
+    return { ok: false };
   }
+  try {
+    const res = await ThongBaoAmThanh.moCaiDatPinKhongHanChe({
+      uuTienHopThoai: options?.preferDialog !== false
+    });
+    return {
+      ok: Boolean(res?.ok),
+      mode: res?.mode,
+      khongHanChePin: typeof res?.khongHanChePin === 'boolean' ? res.khongHanChePin : undefined
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function openAndroidBatteryOptimizationSettings(): Promise<boolean> {
+  const res = await requestAndroidBatteryOptimizationToggle({ preferDialog: true });
+  return Boolean(res.ok);
 }
 
 export interface AndroidNativeSessionData {

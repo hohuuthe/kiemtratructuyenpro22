@@ -91,6 +91,7 @@ function patchAndroidManifest(androidDir) {
     '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
     '<uses-permission android:name="android.permission.USE_BIOMETRIC" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+    '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
     '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />',
     '<uses-feature android:name="android.hardware.camera" android:required="false" />'
@@ -538,6 +539,7 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.WebView;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -549,6 +551,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -796,19 +799,26 @@ public class ThongBaoAmThanhPlugin extends Plugin {
         }
     }
 
+    private boolean isIgnoringBatteryOptimizationsInternal() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            Context ctx = getContext();
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                return pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
+    }
+
     @PluginMethod
     public void kiemTraHoTroPushNen(PluginCall call) {
         try {
             Context ctx = getContext();
             int googleAppIdRes = ctx.getResources().getIdentifier("google_app_id", "string", ctx.getPackageName());
             boolean coFcmNative = googleAppIdRes != 0;
-            boolean khongHanChePin = true;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    khongHanChePin = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
-                }
-            }
+            boolean khongHanChePin = isIgnoringBatteryOptimizationsInternal();
             JSObject res = new JSObject();
             res.put("coFcmNative", coFcmNative);
             res.put("khongHanChePin", khongHanChePin);
@@ -873,34 +883,91 @@ public class ThongBaoAmThanhPlugin extends Plugin {
 
     @PluginMethod
     public void moCaiDatPinKhongHanChe(PluginCall call) {
-        try {
-            Context ctx = getContext();
-            Intent intent;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            } else {
-                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+        Context ctx = getContext();
+        boolean uuTienHopThoai = Boolean.TRUE.equals(call.getBoolean("uuTienHopThoai", true));
+        boolean currentlyIgnoring = isIgnoringBatteryOptimizationsInternal();
+
+        // Android 6.0+ và chưa tắt tiết kiệm pin -> mở hộp thoại xác nhận trực tiếp của hệ thống
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && uuTienHopThoai && !currentlyIgnoring) {
+            try {
+                Intent dialogIntent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                dialogIntent.setData(Uri.parse("package:" + ctx.getPackageName()));
+                if (getActivity() != null && dialogIntent.resolveActivity(ctx.getPackageManager()) != null) {
+                    startActivityForResult(call, dialogIntent, "xuLyKetQuaTatTietKiemPin");
+                    return;
+                }
+            } catch (Exception ignored) {
+                // Fallback sang Cài đặt pin / Chi tiết ứng dụng bên dưới nếu OEM chặn hộp thoại trực tiếp
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(intent);
+        }
+
+        openBatterySystemSettingsWithFallback(call);
+    }
+
+    private void openBatterySystemSettingsWithFallback(PluginCall call) {
+        Context ctx = getContext();
+        boolean currentlyIgnoring = isIgnoringBatteryOptimizationsInternal();
+        Intent primaryIntent = null;
+        String mode = "system_settings";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !currentlyIgnoring) {
+            Intent optListIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            if (optListIntent.resolveActivity(ctx.getPackageManager()) != null) {
+                primaryIntent = optListIntent;
+            }
+        }
+
+        if (primaryIntent == null) {
+            primaryIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            primaryIntent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            mode = "app_details";
+        }
+
+        try {
+            if (getActivity() != null) {
+                startActivityForResult(call, primaryIntent, "xuLyKetQuaCaiDatPin");
+                return;
+            }
+            primaryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(primaryIntent);
             JSObject res = new JSObject();
             res.put("ok", true);
+            res.put("mode", mode);
+            res.put("khongHanChePin", isIgnoringBatteryOptimizationsInternal());
             call.resolve(res);
         } catch (Exception e) {
             try {
-                Context ctx = getContext();
                 Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
                 fallback.setData(Uri.parse("package:" + ctx.getPackageName()));
                 fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(fallback);
                 JSObject res = new JSObject();
                 res.put("ok", true);
+                res.put("mode", "app_details");
+                res.put("khongHanChePin", isIgnoringBatteryOptimizationsInternal());
                 call.resolve(res);
             } catch (Exception inner) {
                 call.reject("Không thể mở cài đặt pin ứng dụng: " + inner.getMessage(), inner);
             }
         }
+    }
+
+    @ActivityCallback
+    private void xuLyKetQuaTatTietKiemPin(PluginCall call, ActivityResult result) {
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("mode", "request_dialog");
+        res.put("khongHanChePin", isIgnoringBatteryOptimizationsInternal());
+        call.resolve(res);
+    }
+
+    @ActivityCallback
+    private void xuLyKetQuaCaiDatPin(PluginCall call, ActivityResult result) {
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("mode", "system_settings");
+        res.put("khongHanChePin", isIgnoringBatteryOptimizationsInternal());
+        call.resolve(res);
     }
 
     private static final String AUTH_VAULT_PREFS = "kttt_auth_session_vault";

@@ -234,6 +234,7 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
 
     const manifest = fs.readFileSync(path.join(mainDir, 'AndroidManifest.xml'), 'utf8');
     assert.match(manifest, /android\.permission\.REQUEST_INSTALL_PACKAGES/);
+    assert.match(manifest, /android\.permission\.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
     assert.match(manifest, /android\.permission\.POST_NOTIFICATIONS/);
     assert.match(manifest, /android\.permission\.WAKE_LOCK/);
     assert.match(manifest, /android\.permission\.RECEIVE_BOOT_COMPLETED/);
@@ -262,6 +263,12 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     assert.match(soundJava, /public void dongBoPhienNhanThongBaoNen/);
     assert.match(soundJava, /public void xoaPhienNhanThongBaoNen/);
     assert.match(soundJava, /public void moCaiDatPinKhongHanChe/);
+    assert.match(soundJava, /ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
+    assert.match(soundJava, /ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS/);
+    assert.match(soundJava, /ACTION_APPLICATION_DETAILS_SETTINGS/);
+    assert.match(soundJava, /@ActivityCallback/);
+    assert.match(soundJava, /xuLyKetQuaTatTietKiemPin/);
+    assert.match(soundJava, /xuLyKetQuaCaiDatPin/);
     assert.match(soundJava, /public void luuPhienDangNhap/);
     assert.match(soundJava, /public void docPhienDangNhap/);
     assert.match(soundJava, /public void xoaPhienDangNhap/);
@@ -269,6 +276,14 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
     assert.match(soundJava, /editor\.commit\(\)/);
     assert.match(soundJava, /ACTION_APP_NOTIFICATION_SETTINGS/);
     assert.match(soundJava, /MediaStore\.Downloads/);
+
+    const bridgeTs = fs.readFileSync(path.resolve('src/utils/androidNativeBridge.ts'), 'utf8');
+    assert.match(bridgeTs, /export async function requestAndroidBatteryOptimizationToggle/);
+
+    const notifUiJs = fs.readFileSync(path.resolve('src/push-notifications-ui.js'), 'utf8');
+    assert.match(notifUiJs, /id="push-android-battery-toggle-btn"/);
+    assert.match(notifUiJs, /handleToggleAndroidBatteryOptimization/);
+    assert.match(notifUiJs, /renderAndroidBatteryOptimizationCard/);
 
     const jobJava = fs.readFileSync(path.join(pkgDir, 'KiemTraThongBaoJobService.java'), 'utf8');
     assert.match(jobJava, /extends JobService/);
