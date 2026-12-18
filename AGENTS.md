@@ -917,6 +917,7 @@ Một task chỉ được đánh dấu **DONE** nếu tất cả mục liên qua
 - [ ] Có rollback plan nếu P0/P1.
 - [ ] Deploy đúng environment.
 - [ ] Smoke test sau deploy đạt.
+- [ ] Đã cập nhật các tập hồ sơ tương ứng trong `/docs/ho-so-du-an/` và ghi nhật ký thay đổi tại `/docs/ho-so-du-an/CHANGELOG_HO_SO.md` đối với mọi thay đổi sửa chữa, cập nhật hoặc bổ sung dự án.
 - [ ] Báo cáo cuối cùng dựa trên bằng chứng.
 
 Nếu một mục bắt buộc chưa đạt thì trạng thái là **CHƯA HOÀN TẤT**.
@@ -970,6 +971,10 @@ Nếu không còn rủi ro đã biết, ghi: **“Không phát hiện rủi ro c
 
 Không được ghi “100% không lỗi” nếu chưa thể chứng minh toàn bộ trạng thái hệ thống.
 
+## I. Cập nhật Hồ sơ Dự án (`/docs/ho-so-du-an/`)
+
+- Liệt kê các tập hồ sơ (`00_`–`05_`) và mục mới trong `CHANGELOG_HO_SO.md` đã được cập nhật đồng bộ với thay đổi vừa thực hiện (hoặc nêu rõ lý do nếu task hoàn toàn không làm thay đổi kiến trúc, CSDL, API, bảo mật, kiểm thử hay vận hành).
+
 ---
 
 # 27. MỆNH LỆNH ƯU TIÊN KHI CÁC QUY TẮC XUNG ĐỘT
@@ -1009,6 +1014,7 @@ AI làm việc với repository này phải:
 10. Trước khi deploy P0/P1, phải review diff và có rollback.
 11. Sau deploy, phải xác minh chức năng thực tế.
 12. Nếu phát hiện rủi ro nghiêm trọng ngoài yêu cầu, phải báo rõ trước khi tiếp tục deploy.
+13. **Tự động cập nhật hồ sơ dự án**: Ngay trong cùng phiên làm việc có sửa chữa lỗi, cập nhật hoặc bổ sung chức năng/CSDL/API/hạ tầng, phải tự động đối chiếu và cập nhật đồng bộ các tập tài liệu bị ảnh hưởng trong `/docs/ho-so-du-an/` kèm ghi nhận vào `/docs/ho-so-du-an/CHANGELOG_HO_SO.md` trước khi báo hoàn tất.
 
 ### Câu tự kiểm bắt buộc trước khi kết thúc
 
@@ -1024,6 +1030,7 @@ AI phải tự trả lời:
 - Có trường hợp học sinh bị mất quyền lợi không?
 - Có dữ liệu nào có thể mất không?
 - Có thể rollback không?
+- Tôi có cập nhật đầy đủ các thay đổi vừa làm vào `/docs/ho-so-du-an/` và `CHANGELOG_HO_SO.md` chưa?
 - Tôi có bằng chứng để nói “đã xong” không?
 
 Nếu bất kỳ câu trả lời nào chưa rõ, task chưa đủ điều kiện đóng.
@@ -1059,9 +1066,36 @@ Khi bắt đầu một phiên làm việc mới với dự án, thứ tự mặc
 9. Review diff.
 10. Commit/PR/deploy theo yêu cầu.
 11. Smoke test.
-12. Báo cáo chính xác, không phóng đại.
+12. Tự động cập nhật hồ sơ dự án (`/docs/ho-so-du-an/`) và nhật ký thay đổi (`CHANGELOG_HO_SO.md`).
+13. Báo cáo chính xác, không phóng đại.
 
 **Không bỏ qua bước 1.**
+
+---
+
+# 31. QUY TẮC BẮT BUỘC CẬP NHẬT VÀ LƯU TRỮ THAY ĐỔI VÀO HỒ SƠ DỰ ÁN (`/docs/ho-so-du-an/`)
+
+Bộ hồ sơ kỹ thuật trong `/docs/ho-so-du-an/` là **nguồn chân lý kiến trúc, cơ sở dữ liệu, API, bảo mật và vận hành** dùng để lưu trữ dài hạn, khắc phục sự cố và bàn giao cho các đội ngũ phát triển kế nhiệm. **Mọi hoạt động sửa chữa lỗi, cập nhật hoặc bổ sung mới cho dự án đều BẮT BUỘC phải tự động lưu trữ và cập nhật vào bộ hồ sơ ngay trong cùng phiên làm việc (không để hồ sơ bị lỗi thời so với mã nguồn).**
+
+## 31.1. Ma trận tự động ánh xạ thay đổi vào tập hồ sơ
+
+| Nếu trong phiên làm việc có sửa đổi / bổ sung | Bắt buộc cập nhật đồng bộ tài liệu |
+|---|---|
+| Tên miền, vai trò người dùng, bất biến nghiệp vụ P0, thư viện/stack trong `package.json`, cấu trúc thư mục tổng thể | `/docs/ho-so-du-an/00_TONG_QUAN_VA_MUC_LUC_HO_SO.md` |
+| Kiến trúc Edge/Node (`server.ts` vs `functions/`), Multi-tenant (`tenant-host-map.ts`), Durable Object `BoardRoom`, R2, Service Worker (`public/sw.js`), Android Capacitor Java/Manifest | `/docs/ho-so-du-an/01_KIEN_TRUC_HE_THONG_VA_DA_TENANT.md` |
+| Tạo/sửa/xóa bảng, cột, constraint, index, RLS, Stored Function, script `migrations/`, script backup/restore Neon hoặc Durable Object Storage | `/docs/ho-so-du-an/02_THIET_KE_CO_SO_DU_LIEU_CHI_TIET.md` |
+| Thêm/sửa/khóa API endpoint, schema request/response, luồng thi/chấm điểm/cuộc thi/AI Gemini/Push/Cron/Word OMML-MathType/Quét QR | `/docs/ho-so-du-an/03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md` |
+| Cơ chế Auth/JWT/PBKDF2, ma trận phân quyền RBAC/VIP, Rate Limit, chống SSRF/XSS/Prompt Injection, thêm/đổi bộ test trong `/tests/` hoặc GitHub Actions workflows | `/docs/ho-so-du-an/04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md` |
+| Biến môi trường `.env` / Cloudflare Secrets / GitHub Secrets, quy trình deploy, script APK OTA, quy trình Backup/Restore, Playbook xử lý sự cố P0–P2 | `/docs/ho-so-du-an/05_VAN_HANH_TRIEN_KHAI_VA_XU_LY_SU_CO.md` |
+| **Mọi đợt sửa chữa, cập nhật hoặc bổ sung dự án** (bao gồm bug fix ảnh hưởng hành vi hệ thống, cấu hình, CSDL, API, UI nghiệp vụ) | **Luôn ghi thêm 1 mục mới vào `/docs/ho-so-du-an/CHANGELOG_HO_SO.md`** |
+
+## 31.2. Nguyên tắc ghi nhận vào hồ sơ
+
+1. **Tự động cập nhật trước khi kết thúc task**: Không chờ người dùng nhắc lại; AI hoặc lập trình viên phải tự coi việc cập nhật `/docs/ho-so-du-an/` là một phần không thể tách rời của bước hoàn tất code.
+2. **Chỉ ghi sự thật đã kiểm chứng trong mã nguồn**: Mọi tên bảng, tên cột, tên endpoint, tên biến môi trường, số lượng test/migration/index đưa vào hồ sơ phải đối chiếu trực tiếp với code/SQL thực tế sau khi sửa, tuyệt đối không suy đoán.
+3. **Ngôn ngữ thống nhất**: Viết hoàn toàn bằng **tiếng Việt chuyên ngành chuẩn quốc tế**, giữ nguyên định danh kỹ thuật gốc (tên bảng, cột, endpoint, file, mã lỗi) trong dấu backtick để dễ tra cứu.
+4. **Bảo mật tuyệt đối khi lưu trữ**: Tuyệt đối **không** ghi giá trị secret, API key, database URL thật, mật khẩu hoặc token vào hồ sơ hay `CHANGELOG_HO_SO.md` (chỉ ghi tên biến môi trường và cơ chế xử lý).
+5. **Nâng cấp phiên bản kiểm soát tài liệu**: Khi có bổ sung tính năng lớn hoặc thay đổi cấu trúc CSDL/API, cập nhật dòng `Phiên bản hồ sơ` tại Tập 00 và ghi mốc phiên bản tương ứng trong `CHANGELOG_HO_SO.md`.
 
 ---
 
@@ -1069,6 +1103,6 @@ Khi bắt đầu một phiên làm việc mới với dự án, thứ tự mặc
 
 File này là **quy chế vận hành sống (living engineering policy)** của dự án.
 
-Khi phát hiện một loại lỗi mới, một bài học Production mới hoặc một quy tắc nghiệp vụ mới có tính lâu dài, cần cập nhật lại `AGENTS.md` để những lần làm việc sau không lặp lại sai sót.
+Khi phát hiện một loại lỗi mới, một bài học Production mới hoặc một quy tắc nghiệp vụ mới có tính lâu dài, cần cập nhật lại `AGENTS.md` và bộ hồ sơ `/docs/ho-so-du-an/` để những lần làm việc sau không lặp lại sai sót.
 
 **An toàn dữ liệu, độ chính xác chấm thi, quyền lợi học sinh, phân quyền và cách ly tenant luôn có mức ưu tiên cao nhất.**

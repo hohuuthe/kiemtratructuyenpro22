@@ -1,0 +1,72 @@
+# NHẬT KÝ THAY ĐỔI VÀ TỰ ĐỘNG CẬP NHẬT HỒ SƠ DỰ ÁN (CHANGELOG)
+
+> **Quy chế bắt buộc (liên kết `AGENTS.md` — Mục 25, 28, 30 & 31):**  
+> Tài liệu này dùng để tự động ghi nhận và lưu trữ lịch sử mọi đợt **sửa chữa, cập nhật, tối ưu hoặc bổ sung tính năng/CSDL/API/hạ tầng** của dự án Hệ thống Kiểm tra Trực tuyến Pro (KTTT).  
+> Mọi lập trình viên và AI Coding Agent khi thay đổi mã nguồn dự án **bắt buộc** phải đồng bộ các tập hồ sơ tương ứng (`00_`–`05_`) và bổ sung một mục mới lên đầu nhật ký dưới đây ngay trong cùng phiên làm việc.
+
+---
+
+## 1. QUY TRÌNH TỰ ĐỘNG LƯU TRỮ THAY ĐỔI VÀO HỒ SƠ
+
+1. **Bước 1 — Xác định tập hồ sơ bị ảnh hưởng theo bảng ánh xạ:**
+   - Thay đổi tổng quan, stack công nghệ, cấu trúc thư mục, bất biến P0 → Cập nhật [`00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`](./00_TONG_QUAN_VA_MUC_LUC_HO_SO.md).
+   - Thay đổi kiến trúc Edge/Node, Multi-Tenant, Durable Object `BoardRoom`, Cloudflare R2, Service Worker PWA, Android Native Capacitor → Cập nhật [`01_KIEN_TRUC_HE_THONG_VA_DA_TENANT.md`](./01_KIEN_TRUC_HE_THONG_VA_DA_TENANT.md).
+   - Thay đổi bảng, cột, constraint, index, RLS, Stored Function, migration SQL, script backup/restore → Cập nhật [`02_THIET_KE_CO_SO_DU_LIEU_CHI_TIET.md`](./02_THIET_KE_CO_SO_DU_LIEU_CHI_TIET.md).
+   - Thay đổi API endpoint, contract JSON, mã lỗi HTTP, luồng nghiệp vụ thi/chấm/cuộc thi/AI/Push/QR/Word/Bảng tương tác → Cập nhật [`03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md`](./03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md).
+   - Thay đổi cơ chế xác thực/mã hóa, RBAC, chống tấn công, bộ test `/tests/`, CI/CD workflows → Cập nhật [`04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md`](./04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md).
+   - Thay đổi biến môi trường/secrets (chỉ ghi tên biến, tuyệt đối không ghi giá trị), quy trình deploy, backup/DR, playbook xử lý sự cố → Cập nhật [`05_VAN_HANH_TRIEN_KHAI_VA_XU_LY_SU_CO.md`](./05_VAN_HANH_TRIEN_KHAI_VA_XU_LY_SU_CO.md).
+2. **Bước 2 — Ghi nhận vào Mục 3 (Nhật ký Thay đổi) bên dưới** theo đúng mẫu chuẩn ở Mục 2.
+3. **Bước 3 — Kiểm tra chéo** trước khi đóng task: đảm bảo không còn độ lệch giữa code/schema thực tế với mô tả trong hồ sơ và không làm lộ bất kỳ secret/token nào.
+
+---
+
+## 2. MẪU GHI NHẬN CHUẨN (DÀNH CHO MỌI LẦN SỬA CHỮA / CẬP NHẬT / BỔ SUNG)
+
+```markdown
+### [YYYY-MM-DD] — Phiên bản / Mốc: <vX.Y.Z hoặc mã commit/tên đầu việc>
+- **Phân loại:** `<Sửa lỗi (Fix) | Cập nhật (Update) | Bổ sung (Feat) | CSDL (DB/Migration) | Bảo mật (Security) | Hạ tầng (Ops)>`
+- **Mức độ rủi ro:** `<P0 | P1 | P2 | P3>`
+- **Tóm tắt thay đổi kỹ thuật:** Mô tả ngắn gọn nguyên nhân gốc, hành vi cũ -> hành vi mới.
+- **Tệp / Module mã nguồn chính liên quan:** `đường/dẫn/file1`, `đường/dẫn/file2`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `0X_...md`: Nêu rõ mục đã sửa/bổ sung.
+- **Bằng chứng kiểm chứng:** Lệnh build/lint/test/smoke test đã chạy đạt.
+- **Tác nhân thực hiện:** `<Tên kỹ sư / AI Coding Agent>`
+```
+
+---
+
+## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
+
+### [2026-12-18] — Phiên bản / Mốc: `v1.0.1-GOVERNANCE` (Thiết lập Quy chế Tự động Cập nhật Hồ sơ)
+- **Phân loại:** `Cập nhật (Update) / Quy trình Kỹ thuật (Governance)`
+- **Mức độ rủi ro:** `P3` (Tài liệu & quy chế phát triển, không thay đổi runtime ứng dụng)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung quy tắc bắt buộc mọi hoạt động sửa chữa, cập nhật hoặc bổ sung dự án sau này phải tự động đồng bộ vào bộ hồ sơ `/docs/ho-so-du-an/` ngay trong cùng phiên làm việc.
+  - Chuẩn hóa thành quy định chính thức trong `AGENTS.md` (Mục 25 Definition of Done, Mục 26 Mẫu báo cáo, Mục 28 Quy tắc AI Agent, Mục 30 Quy trình phiên làm việc và Mục 31 Quy tắc cập nhật hồ sơ dự án).
+- **Tệp / Module mã nguồn chính liên quan:** `/AGENTS.md`, `/docs/ho-so-du-an/00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `/docs/ho-so-du-an/CHANGELOG_HO_SO.md`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `AGENTS.md`: Thêm Mục 31 và cập nhật checklist nghiệm thu/báo cáo/AI agent.
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Bổ sung hộp quy định bảo trì hồ sơ, liên kết `CHANGELOG_HO_SO.md` và đồng bộ số lượng `78 Indexes`.
+  - `CHANGELOG_HO_SO.md`: Khởi tạo nhật ký thay đổi chuẩn hóa kèm mẫu ghi nhận và bảng ánh xạ tự động.
+- **Bằng chứng kiểm chứng:** Kiểm tra chéo nội dung `AGENTS.md` và toàn bộ 7 tệp trong `/docs/ho-so-du-an/`.
+- **Tác nhân thực hiện:** AI Coding Agent (theo chỉ đạo của chủ dự án).
+
+---
+
+### [2026-12-18] — Phiên bản / Mốc: `v1.0.0-HANDOVER` (Khởi tạo & Rà soát Kiểm chứng Toàn bộ Hồ sơ Dự án)
+- **Phân loại:** `Bổ sung (Feat) — Hồ sơ Kiến trúc, CSDL, API, Bảo mật & Vận hành`
+- **Mức độ rủi ro:** `P3` (Tài liệu kỹ thuật chuẩn quốc tế)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Phân tích chuyên sâu toàn bộ repository KTTT và lập bộ hồ sơ 6 tập hoàn chỉnh bằng tiếng Việt chuẩn quốc tế (`00_` đến `05_`).
+  - Rà soát kiểm chứng tuyệt đối với mã nguồn thực tế: xác nhận đủ **30 bảng PostgreSQL chính thức** (bao gồm `_security_rate_limits`, trạng thái khóa `_submitted_exam_tokens`, `accounts_clean` tạm thời), **78 tên chỉ mục**, **11 file SQL migration** (bao gồm `20261028_document_links_owner_only.sql`), **126 file test**, **37 GitHub Actions workflows**, cơ chế lưu trữ Key-Value trên nền SQLite của Durable Object `BoardRoom`, phân biệt route Dual-Runtime vs Edge-only vs `server.ts`, trạng thái khóa `403` của `/api/auth/register`, tách bạch `/api/ai/generate` (4 model fallback) với AI chấm tự luận trong `/api/exam/grade`, và đầy đủ biến môi trường/secrets vận hành.
+- **Tệp / Module mã nguồn chính liên quan:** Toàn bộ repository (`database-schema.sql`, `create_all_indexes.sql`, `migrations/*`, `functions/*`, `server.ts`, `workers/*`, `src/*`, `scripts/*`, `tests/*`, `.github/workflows/*`).
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`
+  - `01_KIEN_TRUC_HE_THONG_VA_DA_TENANT.md`
+  - `02_THIET_KE_CO_SO_DU_LIEU_CHI_TIET.md`
+  - `03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md`
+  - `04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md`
+  - `05_VAN_HANH_TRIEN_KHAI_VA_XU_LY_SU_CO.md`
+- **Bằng chứng kiểm chứng:** Đối chiếu trực tiếp bằng kiểm tra cấu trúc tệp, DDL SQL, định tuyến API Edge/Node và cấu hình CI/CD trong kho mã nguồn.
+- **Tác nhân thực hiện:** AI Coding Agent.
