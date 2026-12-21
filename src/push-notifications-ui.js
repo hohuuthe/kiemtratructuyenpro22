@@ -50,6 +50,75 @@ function isAndroidDeviceBrowser() {
   }
 }
 
+const ANDROID_BATTERY_GUIDE_BRANDS = [
+  {
+    key: 'general',
+    label: 'Chung',
+    subtitle: 'Android gốc / Pixel / Motorola',
+    steps: [
+      'Mở <strong>Cài đặt</strong> trên điện thoại → chọn <strong>Ứng dụng</strong> → <strong>Xem tất cả ứng dụng</strong>.',
+      'Tìm và chạm vào <strong>Kiểm Tra TT</strong> (nếu dùng web, chọn <strong>Chrome</strong> hoặc trình duyệt đang dùng).',
+      'Chọn mục <strong>Pin</strong> (Battery) → chuyển sang <strong>Không hạn chế</strong> (Unrestricted).',
+      'Quay lại <strong>Cài đặt → Pin</strong> và đảm bảo <strong>Trình tiết kiệm pin</strong> đang tắt.'
+    ]
+  },
+  {
+    key: 'samsung',
+    label: 'Samsung',
+    subtitle: 'Giao diện One UI',
+    steps: [
+      'Mở <strong>Cài đặt</strong> → <strong>Ứng dụng</strong> → chọn <strong>Kiểm Tra TT</strong> (hoặc <strong>Chrome</strong>).',
+      'Chạm mục <strong>Pin</strong> → chọn <strong>Không hạn chế</strong>.',
+      'Quay lại <strong>Cài đặt → Chăm sóc thiết bị → Pin → Giới hạn sử dụng nền</strong>.',
+      'Chọn <strong>Ứng dụng không bao giờ ngủ</strong> → bấm dấu <strong>+</strong> để thêm <strong>Kiểm Tra TT</strong> (hoặc <strong>Chrome</strong>).'
+    ]
+  },
+  {
+    key: 'xiaomi',
+    label: 'Xiaomi',
+    subtitle: 'Redmi / POCO (MIUI / HyperOS)',
+    steps: [
+      'Mở <strong>Cài đặt</strong> → <strong>Ứng dụng</strong> → <strong>Quản lý ứng dụng</strong> → chọn <strong>Kiểm Tra TT</strong> (hoặc <strong>Chrome</strong>).',
+      'Chọn <strong>Tiết kiệm pin</strong> (Battery saver) → chọn <strong>Không hạn chế</strong> (No restrictions).',
+      'Bật thêm công tắc <strong>Tự khởi chạy nền</strong> (Autostart) nếu máy có hiển thị mục này.',
+      'Vào <strong>Cài đặt → Pin</strong> → tắt <strong>Tiết kiệm pin</strong> toàn máy để không bị giữ thông báo.'
+    ]
+  },
+  {
+    key: 'oppo',
+    label: 'Oppo / Realme',
+    subtitle: 'Giao diện ColorOS / Realme UI',
+    steps: [
+      'Mở <strong>Cài đặt</strong> → <strong>Ứng dụng</strong> → <strong>Quản lý ứng dụng</strong> → chọn <strong>Kiểm Tra TT</strong> (hoặc <strong>Chrome</strong>).',
+      'Chọn <strong>Mức sử dụng pin</strong> → bật <strong>Cho phép hoạt động nền</strong> (Allow background activity).',
+      'Bật thêm <strong>Cho phép tự khởi chạy</strong> (Auto-launch) để hệ thống không tự tắt dịch vụ thông báo.',
+      'Vào <strong>Cài đặt → Pin</strong> → tắt <strong>Chế độ tiết kiệm pin</strong>.'
+    ]
+  },
+  {
+    key: 'vivo',
+    label: 'Vivo / iQOO',
+    subtitle: 'Giao diện Funtouch OS',
+    steps: [
+      'Mở <strong>Cài đặt</strong> → <strong>Ứng dụng</strong> → <strong>Xem tất cả ứng dụng</strong> → chọn <strong>Kiểm Tra TT</strong> (hoặc <strong>Chrome</strong>).',
+      'Chọn <strong>Pin</strong> → chọn <strong>Không hạn chế</strong> (hoặc bật <strong>Mức tiêu thụ pin nền cao</strong>).',
+      'Trong mục <strong>Quyền</strong> hoặc <strong>Quản lý quyền</strong>, bật <strong>Tự khởi động</strong> cho ứng dụng.',
+      'Vào <strong>Cài đặt → Pin</strong> → tắt <strong>Chế độ tiết kiệm pin</strong> toàn máy.'
+    ]
+  }
+];
+
+function detectAndroidGuideBrand() {
+  try {
+    const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '').toLowerCase();
+    if (/samsung|sm-|gt-|sch-|shv-/.test(ua)) return 'samsung';
+    if (/xiaomi|redmi|poco|miui|hyperos|\bmi\s/.test(ua)) return 'xiaomi';
+    if (/oppo|realme|rmx|cph|oneplus/.test(ua)) return 'oppo';
+    if (/vivo|iqoo/.test(ua)) return 'vivo';
+  } catch {}
+  return 'general';
+}
+
 const ANDROID_NOTIFIED_IDS_KEY = 'kttt_android_notified_ids_v1';
 const ANDROID_FCM_TOKEN_STORAGE_KEY = 'kttt_android_fcm_token_v1';
 
@@ -292,6 +361,8 @@ class PushNotificationController {
     } catch {}
     this.isRequestingNativeNotif = false;
     this.isRequestingBatteryOptimization = false;
+    this.showBatteryGuide = false;
+    this.batteryGuideBrand = detectAndroidGuideBrand();
     this.isTestingNativeNotif = false;
     this.nativePollTimer = null;
     this.foregroundPollTimer = null;
@@ -852,6 +923,7 @@ class PushNotificationController {
   closeModal() {
     this.isOpen = false;
     this.showDeviceStatusPanel = false;
+    this.showBatteryGuide = false;
     this.highlightNotifId = '';
     this.selectedNotificationIds.clear();
     this.pendingDeleteConfirm = false;
@@ -863,6 +935,33 @@ class PushNotificationController {
 
   toggleDeviceStatusPanel() {
     this.showDeviceStatusPanel = !this.showDeviceStatusPanel;
+    this.renderModal();
+  }
+
+  toggleBatteryGuide() {
+    this.showBatteryGuide = !this.showBatteryGuide;
+    this.renderModal();
+  }
+
+  openBatteryGuide() {
+    this.showDeviceStatusPanel = true;
+    this.showBatteryGuide = true;
+    this.renderModal();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const el = document.getElementById('push-android-battery-guide-panel');
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    }
+  }
+
+  selectBatteryGuideBrand(brandKey) {
+    const valid = ANDROID_BATTERY_GUIDE_BRANDS.some((b) => b.key === brandKey);
+    if (!valid) return;
+    this.batteryGuideBrand = brandKey;
+    this.showBatteryGuide = true;
     this.renderModal();
   }
 
@@ -1005,9 +1104,12 @@ class PushNotificationController {
     if (this.isRequestingBatteryOptimization) return;
 
     if (!this.isNativeAndroid) {
+      this.showDeviceStatusPanel = true;
+      this.showBatteryGuide = true;
+      this.renderModal();
       if (typeof window.showToast === 'function') {
         window.showToast(
-          '🔋 Hộp thoại tắt tiết kiệm pin hệ thống Android chỉ mở trực tiếp trong ứng dụng Android APK. Trên trình duyệt, hãy vào Cài đặt máy → Ứng dụng → Chrome / Kiểm Tra TT → Pin → Không hạn chế.',
+          '🔋 Đã mở hướng dẫn tắt tiết kiệm pin Android ngay bên dưới. Hộp thoại tự động chỉ mở trong ứng dụng Android APK.',
           'info'
         );
       }
@@ -1498,6 +1600,9 @@ class PushNotificationController {
             <button type="button" onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()" ${this.isRequestingBatteryOptimization ? 'disabled' : ''} class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition cursor-pointer">
               ${this.isRequestingBatteryOptimization ? '⏳ Đang mở...' : '🔋 Tắt tiết kiệm pin'}
             </button>
+            <button type="button" onclick="window.pushNotificationController.openBatteryGuide()" class="px-2.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs transition cursor-pointer">
+              📖 Hướng dẫn
+            </button>
             <button type="button" onclick="window.pushNotificationController.toggleDeviceStatusPanel()" class="px-2.5 py-2 rounded-xl bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs transition cursor-pointer">
               📲 Trạng thái
             </button>
@@ -1530,7 +1635,102 @@ class PushNotificationController {
     `;
   }
 
+  renderAndroidBatteryGuide() {
+    const activeBrand = ANDROID_BATTERY_GUIDE_BRANDS.find((b) => b.key === this.batteryGuideBrand) || ANDROID_BATTERY_GUIDE_BRANDS[0];
+    const tabsHtml = ANDROID_BATTERY_GUIDE_BRANDS.map((brand) => {
+      const isActive = brand.key === activeBrand.key;
+      return `
+        <button
+          type="button"
+          onclick="window.pushNotificationController.selectBatteryGuideBrand('${brand.key}')"
+          aria-pressed="${isActive ? 'true' : 'false'}"
+          class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer border whitespace-nowrap ${isActive ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/70'}"
+        >
+          ${escapeHtml(brand.label)}
+        </button>
+      `;
+    }).join('');
+
+    const stepsHtml = activeBrand.steps.map((step, idx) => `
+      <li class="flex items-start gap-2">
+        <span class="w-4.5 h-4.5 rounded-full bg-amber-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>
+        <span class="text-[11px] text-slate-700 leading-relaxed">${step}</span>
+      </li>
+    `).join('');
+
+    return `
+      <div id="push-android-battery-guide-panel" class="mt-2.5 p-3 rounded-xl bg-white border border-amber-200/90 space-y-2.5 shadow-2xs">
+        <div class="flex items-start justify-between gap-2">
+          <div class="space-y-0.5 min-w-0">
+            <p class="text-[11.5px] sm:text-xs font-black text-slate-900">
+              📖 Hướng dẫn bỏ hạn chế pin trên điện thoại Android
+            </p>
+            <p class="text-[10.5px] text-slate-600 leading-snug">
+              Chọn hãng điện thoại để làm theo từng bước, giúp máy không tự ngắt thông báo khi tắt màn hình hoặc đóng ứng dụng.
+            </p>
+          </div>
+          <button
+            type="button"
+            onclick="window.pushNotificationController.toggleBatteryGuide()"
+            class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10.5px] font-bold transition cursor-pointer shrink-0"
+            title="Thu gọn hướng dẫn"
+          >
+            Thu gọn
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chọn hãng điện thoại Android">
+          ${tabsHtml}
+        </div>
+
+        <div class="p-2.5 rounded-lg bg-amber-50/70 border border-amber-100 space-y-1.5">
+          <p class="text-[11px] font-extrabold text-amber-950">
+            ${escapeHtml(activeBrand.label)} <span class="font-semibold text-amber-800">— ${escapeHtml(activeBrand.subtitle)}</span>
+          </p>
+          <ol class="space-y-1.5">
+            ${stepsHtml}
+          </ol>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
+          <p class="text-[10.5px] text-slate-600 leading-snug">
+            <strong>💡 Lưu ý:</strong> Khi điện thoại bật <em>Chế độ tiết kiệm pin toàn máy</em> (biểu tượng pin vàng), Android vẫn có thể trì hoãn thông báo nền. Hãy tắt chế độ này để luôn nhận tin tức thì.
+          </p>
+          ${this.isNativeAndroid ? `
+            <button
+              type="button"
+              onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()"
+              ${this.isRequestingBatteryOptimization ? 'disabled' : ''}
+              class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              ${this.isRequestingBatteryOptimization ? '⏳ Đang mở...' : '⚙️ Mở cài đặt pin'}
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
   renderAndroidBatteryOptimizationCard() {
+    const isUnrestrictedNative = this.isNativeAndroid && this.androidBgCaps?.khongHanChePin !== false;
+    const guideBtnHtml = `
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t ${isUnrestrictedNative ? 'border-emerald-200/80' : 'border-amber-200/70'}">
+        <span class="text-[10.5px] font-semibold text-slate-600">
+          Áp dụng cho Samsung, Xiaomi, Oppo, Realme, Vivo &amp; Android gốc
+        </span>
+        <button
+          id="push-android-battery-guide-btn"
+          type="button"
+          onclick="window.pushNotificationController.toggleBatteryGuide()"
+          aria-expanded="${this.showBatteryGuide ? 'true' : 'false'}"
+          aria-controls="push-android-battery-guide-panel"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/70 text-amber-900 border border-amber-300 text-[11px] font-bold transition cursor-pointer shrink-0 whitespace-nowrap"
+        >
+          ${this.showBatteryGuide ? '▲ Thu gọn hướng dẫn' : '📖 Hướng dẫn tắt tiết kiệm pin'}
+        </button>
+      </div>
+    `;
+
     if (this.isNativeAndroid) {
       const batteryUnrestricted = this.androidBgCaps?.khongHanChePin !== false;
       const busy = this.isRequestingBatteryOptimization;
@@ -1542,69 +1742,77 @@ class PushNotificationController {
         : `<span class="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-100 text-amber-900 border border-amber-200">⚠️ Đang bật tiết kiệm pin</span>`;
 
       return `
-        <div class="p-3 rounded-xl border ${cardTone} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div class="space-y-1 min-w-0">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-xs sm:text-[13px] font-black text-slate-900">🔋 Tắt tiết kiệm pin cho ứng dụng</span>
-              ${badgeHtml}
+        <div class="p-3 rounded-xl border ${cardTone} space-y-2.5">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="space-y-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-xs sm:text-[13px] font-black text-slate-900">🔋 Tắt tiết kiệm pin cho ứng dụng</span>
+                ${badgeHtml}
+              </div>
+              <p class="text-[11px] text-slate-700 leading-relaxed">
+                ${batteryUnrestricted
+                  ? 'Ứng dụng đã được phép chạy không hạn chế pin. Bấm công tắc bên cạnh nếu muốn mở lại cài đặt pin hệ thống Android để điều chỉnh.'
+                  : 'Bật công tắc bên cạnh để mở hộp thoại hệ thống Android cho phép tắt tiết kiệm pin, giúp nhận thông báo đẩy nhanh và ổn định nhất.'}
+              </p>
             </div>
-            <p class="text-[11px] text-slate-700 leading-relaxed">
-              ${batteryUnrestricted
-                ? 'Ứng dụng đã được phép chạy không hạn chế pin. Bấm công tắc bên cạnh nếu muốn mở lại cài đặt pin hệ thống Android để điều chỉnh.'
-                : 'Bật công tắc bên cạnh để mở hộp thoại hệ thống Android cho phép tắt tiết kiệm pin, giúp nhận thông báo đẩy nhanh và ổn định nhất.'}
-            </p>
+            <div class="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+              <button
+                id="push-android-battery-toggle-btn"
+                type="button"
+                role="switch"
+                aria-checked="${batteryUnrestricted ? 'true' : 'false'}"
+                aria-label="Tắt tiết kiệm pin cho ứng dụng trên Android"
+                ${busy ? 'disabled' : ''}
+                onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()"
+                class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition cursor-pointer disabled:opacity-60 ${batteryUnrestricted ? 'bg-white border-emerald-300 hover:bg-emerald-50 text-emerald-800' : 'bg-white border-amber-400 hover:bg-amber-50 text-amber-950 shadow-xs'}"
+              >
+                <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${batteryUnrestricted ? 'bg-emerald-600' : 'bg-slate-300'}">
+                  <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${batteryUnrestricted ? 'translate-x-4.5' : 'translate-x-0.5'}"></span>
+                </span>
+                <span class="text-[11px] font-extrabold whitespace-nowrap">
+                  ${busy ? '⏳ Đang mở...' : (batteryUnrestricted ? 'Đã tắt • Cài đặt' : 'Bật để tắt')}
+                </span>
+              </button>
+            </div>
           </div>
-          <div class="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-            <button
-              id="push-android-battery-toggle-btn"
-              type="button"
-              role="switch"
-              aria-checked="${batteryUnrestricted ? 'true' : 'false'}"
-              aria-label="Tắt tiết kiệm pin cho ứng dụng trên Android"
-              ${busy ? 'disabled' : ''}
-              onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()"
-              class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition cursor-pointer disabled:opacity-60 ${batteryUnrestricted ? 'bg-white border-emerald-300 hover:bg-emerald-50 text-emerald-800' : 'bg-white border-amber-400 hover:bg-amber-50 text-amber-950 shadow-xs'}"
-            >
-              <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${batteryUnrestricted ? 'bg-emerald-600' : 'bg-slate-300'}">
-                <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${batteryUnrestricted ? 'translate-x-4.5' : 'translate-x-0.5'}"></span>
-              </span>
-              <span class="text-[11px] font-extrabold whitespace-nowrap">
-                ${busy ? '⏳ Đang mở...' : (batteryUnrestricted ? 'Đã tắt • Cài đặt' : 'Bật để tắt')}
-              </span>
-            </button>
-          </div>
+          ${guideBtnHtml}
+          ${this.showBatteryGuide ? this.renderAndroidBatteryGuide() : ''}
         </div>
       `;
     }
 
     const onAndroidBrowser = isAndroidDeviceBrowser();
     return `
-      <div class="p-3 rounded-xl border bg-amber-50/75 border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div class="space-y-1 min-w-0">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-xs sm:text-[13px] font-black text-slate-900">🔋 Tắt tiết kiệm pin ứng dụng (Android)</span>
-            <span class="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-100 text-amber-900 border border-amber-200">${onAndroidBrowser ? '🌐 Trình duyệt Android' : '📱 Áp dụng trên Android APK'}</span>
+      <div class="p-3 rounded-xl border bg-amber-50/75 border-amber-200 space-y-2.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs sm:text-[13px] font-black text-slate-900">🔋 Tắt tiết kiệm pin ứng dụng (Android)</span>
+              <span class="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-100 text-amber-900 border border-amber-200">${onAndroidBrowser ? '🌐 Trình duyệt Android' : '📱 Áp dụng trên Android APK'}</span>
+            </div>
+            <p class="text-[11px] text-slate-700 leading-relaxed">
+              ${onAndroidBrowser
+                ? 'Nút bật này kích hoạt trực tiếp hộp thoại tắt tiết kiệm pin hệ thống khi mở bằng ứng dụng Android APK. Trên trình duyệt, hãy xem hướng dẫn từng bước bên dưới để đặt Không hạn chế pin.'
+                : 'Trên điện thoại Android (ứng dụng APK), nút bật này sẽ mở trực tiếp hộp thoại hệ thống cho phép tắt tiết kiệm pin. Bạn cũng có thể xem hướng dẫn từng bước cho các hãng máy Android ngay bên dưới.'}
+            </p>
           </div>
-          <p class="text-[11px] text-slate-700 leading-relaxed">
-            ${onAndroidBrowser
-              ? 'Nút bật này kích hoạt trực tiếp hộp thoại tắt tiết kiệm pin hệ thống khi mở bằng ứng dụng Android APK. Trên trình duyệt, hãy vào Cài đặt → Ứng dụng → Pin → Không hạn chế.'
-              : 'Trên điện thoại Android (ứng dụng APK), nút bật này sẽ mở trực tiếp hộp thoại hệ thống cho phép tắt chức năng tiết kiệm pin để nhận thông báo ổn định nhất.'}
-          </p>
+          <button
+            id="push-android-battery-toggle-btn"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Yêu cầu tắt tiết kiệm pin trên điện thoại Android"
+            onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()"
+            class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 transition cursor-pointer shrink-0"
+          >
+            <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300">
+              <span class="inline-block h-4 w-4 transform translate-x-0.5 rounded-full bg-white shadow"></span>
+            </span>
+            <span class="text-[11px] font-extrabold whitespace-nowrap">${onAndroidBrowser ? 'Xem cách tắt' : 'Android APK'}</span>
+          </button>
         </div>
-        <button
-          id="push-android-battery-toggle-btn"
-          type="button"
-          role="switch"
-          aria-checked="false"
-          aria-label="Yêu cầu tắt tiết kiệm pin trên điện thoại Android"
-          onclick="window.pushNotificationController.handleToggleAndroidBatteryOptimization()"
-          class="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 transition cursor-pointer shrink-0"
-        >
-          <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-slate-300">
-            <span class="inline-block h-4 w-4 transform translate-x-0.5 rounded-full bg-white shadow"></span>
-          </span>
-          <span class="text-[11px] font-extrabold whitespace-nowrap">${onAndroidBrowser ? 'Cách tắt pin' : 'Android APK'}</span>
-        </button>
+        ${guideBtnHtml}
+        ${this.showBatteryGuide ? this.renderAndroidBatteryGuide() : ''}
       </div>
     `;
   }
@@ -1657,15 +1865,9 @@ class PushNotificationController {
 
           ${this.renderAndroidBatteryOptimizationCard()}
 
-          <details class="text-xs text-slate-600">
-            <summary class="cursor-pointer font-semibold text-emerald-700 hover:text-emerald-800 select-none">
-              🤖 Mẹo nhận thông báo 100% khi đóng app &amp; khóa màn hình (Samsung, Xiaomi, Oppo, Vivo)
-            </summary>
-            <ul class="mt-1.5 pl-4 list-disc space-y-1 text-[11px] text-slate-600 leading-relaxed">
-              <li>Nhấn <strong>⚙️ Cài đặt thông báo máy</strong> và đảm bảo mục <strong>Hiển thị thông báo</strong> + kênh <strong>Thông báo Kiểm tra Trực tuyến</strong> đều đang bật.</li>
-              <li>Bật công tắc <strong>🔋 Tắt tiết kiệm pin cho ứng dụng</strong> ở trên (hoặc vào <strong>Cài đặt → Ứng dụng → Kiểm Tra TT → Pin → Không hạn chế</strong>) để máy không ngủ đông dịch vụ thông báo nền.</li>
-            </ul>
-          </details>
+          <p class="text-[11px] text-slate-600 leading-relaxed">
+            ⚙️ Nhấn <strong>Cài đặt thông báo máy</strong> và đảm bảo mục <strong>Hiển thị thông báo</strong> + kênh <strong>Thông báo Kiểm tra Trực tuyến</strong> đều đang bật để kết hợp cùng cài đặt không hạn chế pin ở trên.
+          </p>
         </div>
       `;
     }
@@ -1755,15 +1957,9 @@ class PushNotificationController {
 
         ${this.renderAndroidBatteryOptimizationCard()}
 
-        <details class="text-xs text-slate-600">
-          <summary class="cursor-pointer font-semibold text-emerald-700 hover:text-emerald-800 select-none">
-            🤖 Mẹo nhận thông báo đẩy 100% khi khóa màn hình trên Android (Xiaomi, Oppo, Samsung, Vivo)
-          </summary>
-          <ul class="mt-1.5 pl-4 list-disc space-y-1 text-[11px] text-slate-600 leading-relaxed">
-            <li>Cài ứng dụng ra màn hình chính bằng nút <strong>Cài App</strong> trên Chrome để Android tạo WebAPK chuẩn.</li>
-            <li>Vào <strong>Cài đặt điện thoại → Ứng dụng → Chrome / Kiểm Tra TT → Pin</strong> → chọn <strong>Không hạn chế (Unrestricted)</strong> để máy không chặn thông báo chạy nền khi tắt màn hình.</li>
-          </ul>
-        </details>
+        <p class="text-[11px] text-slate-600 leading-relaxed">
+          💡 Nên cài ứng dụng ra màn hình chính bằng nút <strong>Cài App</strong> trên Chrome để Android tạo WebAPK chuẩn, kết hợp tắt tiết kiệm pin ở mục trên để luôn nhận thông báo khi khóa màn hình.
+        </p>
       </div>
     `;
   }
@@ -2351,7 +2547,25 @@ class PushNotificationController {
 
           <!-- Scrollable Content -->
           <div class="px-2.5 py-2 sm:px-4 sm:py-3 overflow-y-auto flex-1 space-y-2.5 custom-scrollbar">
-            ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : this.renderNativeAndroidPromptBanner()}
+            ${this.showDeviceStatusPanel
+              ? this.renderDeviceStatusSection()
+              : `
+                ${this.renderNativeAndroidPromptBanner()}
+                ${!this.isNativeAndroid || !this.nativeNotifPermission?.daCapQuyen || this.androidBgCaps?.khongHanChePin !== false ? `
+                  <button
+                    type="button"
+                    onclick="window.pushNotificationController.openBatteryGuide()"
+                    class="w-full px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100/80 border border-amber-200 flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                  >
+                    <span class="text-[11.5px] font-bold text-amber-950 leading-snug">
+                      🔋 Hướng dẫn tắt tiết kiệm pin Android để luôn nhận thông báo
+                    </span>
+                    <span class="text-[11px] font-extrabold text-amber-800 whitespace-nowrap shrink-0">
+                      Xem →
+                    </span>
+                  </button>
+                ` : ''}
+              `}
             <div>
               ${this.activeTab === 'db_admin' && isAdmin
                 ? this.renderDbAdminTab()

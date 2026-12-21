@@ -38,6 +38,22 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-20] — Phiên bản / Mốc: `v1.0.6-ANDROID-BATTERY-GUIDE` (Hướng dẫn tắt chế độ tiết kiệm pin Android trong Trung tâm thông báo đẩy)
+- **Phân loại:** `Bổ sung (Feat) / UX`
+- **Mức độ rủi ro:** `P3` (Bổ sung bảng hướng dẫn tương tác phía client trong modal Trung tâm thông báo đẩy, giữ nguyên logic cầu nối Android APK và Web Push)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung bảng hướng dẫn chi tiết từng bước để bỏ hạn chế pin / tắt tiết kiệm pin trên điện thoại Android (`ANDROID_BATTERY_GUIDE_BRANDS` + `renderAndroidBatteryGuide`) ngay trong **Trung tâm thông báo đẩy** (`src/push-notifications-ui.js`), hỗ trợ chuyển tab theo từng hãng: **Chung (Android gốc/Pixel)**, **Samsung (One UI)**, **Xiaomi/Redmi/POCO (MIUI/HyperOS)**, **Oppo/Realme (ColorOS)** và **Vivo/iQOO (Funtouch OS)**, tự động nhận diện hãng máy từ `navigator.userAgent`.
+  - Bổ sung nút truy cập nhanh **`Hướng dẫn tắt tiết kiệm pin Android để luôn nhận thông báo`** khi thu gọn bảng trạng thái thiết bị, nút **`📖 Hướng dẫn`** trên banner cảnh báo pin Android APK, nút **`📖 Hướng dẫn tắt tiết kiệm pin`** ngay trong thẻ cài đặt pin, và tự động bung hướng dẫn khi nhấn công tắc pin trên trình duyệt web.
+  - Thay thế hai khối `<details>` rút gọn trùng lặp bằng chỉ dẫn kết hợp cài đặt thông báo máy / cài WebAPK ra màn hình chính.
+- **Tệp / Module mã nguồn chính liên quan:** `src/push-notifications-ui.js`, `tests/android-apk-system.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.6-ANDROID-BATTERY-GUIDE`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/android-apk-system.test.ts`, `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-20] — Phiên bản / Mốc: `v1.0.5-TOAST-ICON-ONLY` (Đồng bộ nút sao chép chỉ hiển thị icon trên thông báo toast)
 - **Phân loại:** `Cập nhật (Update) / UI`
 - **Mức độ rủi ro:** `P3` (Tinh chỉnh giao diện nút sao chép trên hàm dùng chung `showToast`, giữ nguyên logic clipboard và accessibility)

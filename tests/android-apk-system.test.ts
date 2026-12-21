@@ -282,8 +282,14 @@ test('cau_hinh_android_capacitor.mjs generates valid Android Manifest, FileProvi
 
     const notifUiJs = fs.readFileSync(path.resolve('src/push-notifications-ui.js'), 'utf8');
     assert.match(notifUiJs, /id="push-android-battery-toggle-btn"/);
+    assert.match(notifUiJs, /id="push-android-battery-guide-btn"/);
+    assert.match(notifUiJs, /id="push-android-battery-guide-panel"/);
+    assert.match(notifUiJs, /ANDROID_BATTERY_GUIDE_BRANDS/);
     assert.match(notifUiJs, /handleToggleAndroidBatteryOptimization/);
     assert.match(notifUiJs, /renderAndroidBatteryOptimizationCard/);
+    assert.match(notifUiJs, /renderAndroidBatteryGuide/);
+    assert.match(notifUiJs, /openBatteryGuide/);
+    assert.match(notifUiJs, /selectBatteryGuideBrand/);
 
     const jobJava = fs.readFileSync(path.join(pkgDir, 'KiemTraThongBaoJobService.java'), 'utf8');
     assert.match(jobJava, /extends JobService/);
