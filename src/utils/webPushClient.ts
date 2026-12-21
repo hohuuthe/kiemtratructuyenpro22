@@ -33,7 +33,7 @@ export interface PushDeviceRegistrationResult {
 export interface DispatchPushParams {
   title: string;
   body: string;
-  targetType: 'all' | 'role' | 'lop' | 'donvi' | 'self';
+  targetType: 'all' | 'role' | 'lop' | 'donvi' | 'user' | 'self';
   targetValue?: string;
   url?: string;
   tag?: string;

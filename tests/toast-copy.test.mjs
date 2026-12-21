@@ -27,6 +27,10 @@ test('Toast button is non-submitting and calls the shared clipboard helper',()=>
   assert.match(source,/event\?\.preventDefault\?\.\(\)/);
   assert.match(source,/await copyToastMessage\(trimmedMsg\)/);
   assert.match(source,/showToast\('Đã sao chép thông báo\.', 'success'\)/);
+  assert.match(source,/copyBtn\.innerHTML = copyIconHtml;/);
+  assert.match(source,/copyBtn\.innerHTML = copiedIconHtml;/);
+  assert.doesNotMatch(source,/copyBtn\.innerHTML = .*<span>Sao chép<\/span>/);
+  assert.doesNotMatch(source,/copyBtn\.innerHTML = .*<span>Đã chép<\/span>/);
 });
 
 test('Synchronous fallback succeeds on clipboard-restricted Electron/browser',async()=>{

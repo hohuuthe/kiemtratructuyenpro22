@@ -94,6 +94,8 @@ function formatTargetBadge(targetType, targetValue) {
       return `🏫 Nhiều lớp: ${targetValue || ''}`;
     case 'donvi':
       return `🏢 Đơn vị ${targetValue || ''}`;
+    case 'user':
+      return `👤 Cá nhân (${targetValue || ''})`;
     case 'self':
       return '🧪 Thử nghiệm cá nhân';
     case 'explicit':
@@ -2169,6 +2171,7 @@ class PushNotificationController {
               <option value="lop" ${this.dbTargetTypeFilter === 'lop' ? 'selected' : ''}>🏫 Theo lớp (lop)</option>
               <option value="lop_list" ${this.dbTargetTypeFilter === 'lop_list' ? 'selected' : ''}>🏫 Nhắc đề nhiều lớp (lop_list)</option>
               <option value="donvi" ${this.dbTargetTypeFilter === 'donvi' ? 'selected' : ''}>🏢 Theo đơn vị (donvi)</option>
+              <option value="user" ${this.dbTargetTypeFilter === 'user' ? 'selected' : ''}>👤 Cá nhân học sinh (user)</option>
               <option value="self" ${this.dbTargetTypeFilter === 'self' ? 'selected' : ''}>🧪 Thử nghiệm (self)</option>
               <option value="explicit" ${this.dbTargetTypeFilter === 'explicit' ? 'selected' : ''}>🎯 Chỉ định (explicit)</option>
             </select>

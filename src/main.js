@@ -5771,12 +5771,12 @@ if (contentType && contentType.includes("application/json")) {
                 textSpan.className = 'flex-1 break-words max-w-[300px] leading-snug select-text cursor-text';
                 toast.appendChild(textSpan);
 
-                const copyIconHtml = `<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>`;
-                const copiedIconHtml = `<svg class="w-3.5 h-3.5 text-emerald-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>`;
+                const copyIconHtml = `<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>`;
+                const copiedIconHtml = `<svg class="w-4 h-4 text-emerald-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>`;
 
                 const copyBtn = document.createElement('button');
-                copyBtn.innerHTML = `${copyIconHtml}<span>Sao chép</span>`;
-                copyBtn.className = "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white text-xs font-bold flex-shrink-0 cursor-pointer transition select-none focus:outline-none focus:ring-2 focus:ring-white/60";
+                copyBtn.innerHTML = copyIconHtml;
+                copyBtn.className = "inline-flex items-center justify-center w-7 h-7 p-1.5 rounded-lg bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white flex-shrink-0 cursor-pointer transition select-none focus:outline-none focus:ring-2 focus:ring-white/60";
                 copyBtn.title = "Sao chép thông báo";
                 copyBtn.type = 'button';
                 copyBtn.setAttribute('aria-label', 'Sao chép thông báo');
@@ -5787,15 +5787,20 @@ if (contentType && contentType.includes("application/json")) {
                     event?.preventDefault?.();
                     event?.stopPropagation?.();
                     clearTimer();
-                    const originalHtml = `${copyIconHtml}<span>Sao chép</span>`;
                     copyBtn.disabled = true;
                     try {
                         const copied = await copyToastMessage(trimmedMsg);
                         if (copied) {
-                            copyBtn.innerHTML = `${copiedIconHtml}<span>Đã chép</span>`;
+                            copyBtn.innerHTML = copiedIconHtml;
+                            copyBtn.title = "Đã sao chép";
+                            copyBtn.setAttribute('aria-label', 'Đã sao chép');
                             showToast('Đã sao chép thông báo.', 'success');
                             setTimeout(() => {
-                                if (copyBtn.isConnected) copyBtn.innerHTML = originalHtml;
+                                if (copyBtn.isConnected) {
+                                    copyBtn.innerHTML = copyIconHtml;
+                                    copyBtn.title = "Sao chép thông báo";
+                                    copyBtn.setAttribute('aria-label', 'Sao chép thông báo');
+                                }
                             }, 1500);
                         } else {
                             showToast('Không thể sao chép thông báo. Vui lòng chọn và sao chép thủ công.', 'warning');
@@ -29263,9 +29268,33 @@ CẤU TRÚC JSON:
                         return;
                     }
 
+                    window.__reportPushCandidates = studentDataList.map((dataItem) => ({
+                        studentId: String(dataItem.student.id || dataItem.student.user_id || '').trim(),
+                        studentName: String(dataItem.student.full_name || dataItem.student.username || 'Học sinh').trim(),
+                        lop: String(dataItem.student.lop || '').trim(),
+                        donvi: String(dataItem.student.donvi || dataItem.student.address || '').trim(),
+                        pushEnabled: Boolean(dataItem.student.push_enabled === true || dataItem.student.push_enabled === 1 || Number(dataItem.student.push_device_count || 0) > 0),
+                        pushDeviceCount: Number(dataItem.student.push_device_count || 0),
+                        pushWebCount: Number(dataItem.student.push_web_count || 0),
+                        pushFcmCount: Number(dataItem.student.push_fcm_count || 0),
+                        isDone: Boolean(dataItem.isDone),
+                        attemptsCount: Number(dataItem.attemptsCount || 0),
+                        maxScore: Number(dataItem.maxScore || 0),
+                        examId: String(selectedExam?.id || '').trim(),
+                        examTitle: String(selectedExamTitle || outsideSelectedExamName || 'Đề thi').trim()
+                    }));
+
                     studentDataList.forEach((dataItem, index) => {
                         const { student, attemptsCount, isDone, maxScore, timeTaken, doneAt } = dataItem;
                         const formattedDoneAt = doneAt ? window.formatVNTime(doneAt) : '-';
+                        const safeFullName = escapeHTML(student.full_name || '-');
+                        const safeLop = escapeHTML(student.lop || '-');
+                        const safeDonvi = escapeHTML(student.donvi || '-');
+                        const hasPush = Boolean(student.push_enabled === true || student.push_enabled === 1 || Number(student.push_device_count || 0) > 0);
+                        const pushCount = Number(student.push_device_count || 0);
+                        const pushTitleHint = hasPush
+                            ? `Đã bật thông báo đẩy (${pushCount} thiết bị) — Nhấp tên để gửi thông báo`
+                            : 'Chưa bật thông báo đẩy trên thiết bị — Nhấp tên để gửi vào hộp thư ứng dụng';
 
                         if (isDone) doneCount++;
                         else undoneCount++;
@@ -29275,16 +29304,26 @@ CẤU TRÚC JSON:
                         tr.innerHTML = `
                             <td class="px-2 py-1 text-center text-slate-400 font-medium hidden sm:table-cell">${index + 1}</td>
                             <td class="px-2.5 py-1 font-semibold text-slate-800">
-                                <div class="truncate max-w-[120px] sm:max-w-none" title="${student.full_name}">${student.full_name}</div>
+                                <button type="button"
+                                    onclick="window.openStudentPushModalFromReport(${index})"
+                                    class="group inline-flex items-center gap-1.5 text-left max-w-full text-slate-800 hover:text-indigo-700 transition-colors cursor-pointer"
+                                    title="${escapeHTML(pushTitleHint)}">
+                                    <span class="truncate max-w-[125px] sm:max-w-none font-semibold group-hover:underline">${safeFullName}</span>
+                                    <span class="inline-flex items-center justify-center shrink-0 ${hasPush ? 'text-emerald-600' : 'text-slate-300 group-hover:text-indigo-500'}" aria-hidden="true">
+                                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path>
+                                        </svg>
+                                    </span>
+                                </button>
                                 <div class="text-[10px] text-slate-400 font-normal sm:hidden mt-0.5">
-                                    ${student.lop ? `Lớp ${student.lop}` : ''} ${student.donvi ? `• ${student.donvi}` : ''}
+                                    ${student.lop ? `Lớp ${safeLop}` : ''} ${student.donvi ? `• ${safeDonvi}` : ''}
                                 </div>
                                 <div class="text-[10px] text-indigo-500 font-normal sm:hidden mt-0.5">
                                     ${isDone ? `⏱️ ${formatReportTime(timeTaken)}` : ''} ${isDone ? `• 📅 ${formattedDoneAt}` : ''}
                                 </div>
                             </td>
-                            <td class="px-2 py-1 text-center text-slate-500 hidden sm:table-cell">${student.lop || '-'}</td>
-                            <td class="px-2 py-1 text-slate-500 text-left truncate max-w-[120px] hidden md:table-cell" title="${student.donvi || '-'}" >${student.donvi || '-'}</td>
+                            <td class="px-2 py-1 text-center text-slate-500 hidden sm:table-cell">${safeLop}</td>
+                            <td class="px-2 py-1 text-slate-500 text-left truncate max-w-[120px] hidden md:table-cell" title="${safeDonvi}" >${safeDonvi}</td>
                             <td class="px-2 py-1 text-center">
                                 ${isDone 
                                     ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded bg-green-50 text-green-700 border border-green-150 text-[10px] font-bold">✅ Đã làm</span>` 
@@ -29297,13 +29336,309 @@ CẤU TRÚC JSON:
                             <td class="px-2 py-1 text-center text-slate-500 font-medium hidden md:table-cell whitespace-nowrap">${isDone ? formattedDoneAt : '-'}</td>
                             <td class="px-2 py-1 text-center">
                                 ${isDone 
-                                    ? `<button onclick="deleteStudentReportResults('${dataItem.matchedResultIds.join(',')}', '${student.full_name.replace(/'/g, "\\'")}', '${selectedExamTitle.replace(/'/g, "\\'")}')" class="px-2 py-1 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded text-[10px] font-bold transition-colors">Xóa KQ</button>`
+                                    ? `<button onclick="deleteStudentReportResults('${dataItem.matchedResultIds.join(',')}', '${String(student.full_name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}', '${String(selectedExamTitle || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}')" class="px-2 py-1 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded text-[10px] font-bold transition-colors">Xóa KQ</button>`
                                     : '-'
                                 }
                             </td>
                         `;
                         tbody.appendChild(tr);
                     });
+
+                    // Ensure single-student push modal helper is registered once
+                    if (typeof window.openStudentPushModalFromReport !== 'function') {
+                        window.closeStudentPushModalFromReport = function closeStudentPushModalFromReport() {
+                            const existing = document.getElementById('report-student-push-modal');
+                            if (existing) existing.remove();
+                            if (window._reportStudentPushEscHandler) {
+                                document.removeEventListener('keydown', window._reportStudentPushEscHandler);
+                                window._reportStudentPushEscHandler = null;
+                            }
+                        };
+
+                        window.openStudentPushModalFromReport = function openStudentPushModalFromReport(index) {
+                            const info = Array.isArray(window.__reportPushCandidates) ? window.__reportPushCandidates[index] : null;
+                            if (!info || !info.studentId) {
+                                if (typeof showToast === 'function') showToast('Không xác định được thông tin học sinh để gửi thông báo.', 'error');
+                                return;
+                            }
+
+                            window.closeStudentPushModalFromReport();
+
+                            const buildTemplates = (mode) => {
+                                const examName = info.examTitle || 'Đề thi';
+                                const studentName = info.studentName || 'em';
+                                if (mode === 'done' || (mode === 'auto' && info.isDone)) {
+                                    return {
+                                        title: `Thông báo bài thi: ${examName}`.slice(0, 120),
+                                        body: `Chào ${studentName}, em đã hoàn thành bài thi "${examName}" (${info.attemptsCount} lần làm, điểm cao nhất: ${info.maxScore.toFixed(2)}). Em hãy xem lại bài làm để tiếp tục ôn tập nhé!`.slice(0, 500)
+                                    };
+                                }
+                                return {
+                                    title: `Nhắc nhở làm bài: ${examName}`.slice(0, 120),
+                                    body: `Chào ${studentName}, giáo viên nhắc em vào hoàn thành bài thi "${examName}". Chúc em làm bài thật tốt!`.slice(0, 500)
+                                };
+                            };
+
+                            const initialTemplate = buildTemplates('auto');
+                            const channelParts = [];
+                            if (info.pushWebCount > 0) channelParts.push(`Web: ${info.pushWebCount}`);
+                            if (info.pushFcmCount > 0) channelParts.push(`Android: ${info.pushFcmCount}`);
+
+                            const overlay = document.createElement('div');
+                            overlay.id = 'report-student-push-modal';
+                            overlay.className = 'fixed inset-0 z-[9999999] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4';
+                            overlay.innerHTML = `
+                                <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[92vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="rsp-modal-title">
+                                    <div class="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-100 bg-gradient-to-r from-indigo-50 to-blue-50 rounded-t-2xl">
+                                        <div class="min-w-0">
+                                            <h4 id="rsp-modal-title" class="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
+                                                <svg class="w-4 h-4 text-indigo-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path>
+                                                </svg>
+                                                <span>Gửi thông báo đẩy cho học sinh</span>
+                                            </h4>
+                                            <p class="text-[11px] text-slate-600 truncate mt-0.5">Đề thi hiện hành: <strong class="text-indigo-800">${escapeHTML(info.examTitle)}</strong></p>
+                                        </div>
+                                        <button type="button" id="rsp-btn-close" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white transition cursor-pointer" title="Đóng" aria-label="Đóng hộp thoại">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                        </button>
+                                    </div>
+
+                                    <form id="rsp-form" class="p-4 sm:p-5 space-y-3.5">
+                                        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <div class="font-bold text-slate-900 text-sm">${escapeHTML(info.studentName)}</div>
+                                                ${info.isDone
+                                                    ? `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[11px]">Đã làm (${info.attemptsCount} lần · ${info.maxScore.toFixed(2)}đ)</span>`
+                                                    : `<span class="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[11px]">Chưa làm bài</span>`
+                                                }
+                                            </div>
+                                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                                                ${info.lop ? `<span>Lớp: <strong class="text-slate-800">${escapeHTML(info.lop)}</strong></span>` : ''}
+                                                ${info.donvi ? `<span>Đơn vị: <strong class="text-slate-800">${escapeHTML(info.donvi)}</strong></span>` : ''}
+                                            </div>
+                                            <div class="pt-1 border-t border-slate-200/80">
+                                                ${info.pushEnabled
+                                                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[11px]">Đã bật thông báo đẩy (${info.pushDeviceCount} thiết bị${channelParts.length ? ' · ' + escapeHTML(channelParts.join(', ')) : ''})</span>`
+                                                    : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[11px]">Chưa bật thông báo trên thiết bị (vẫn lưu vào hộp thư ứng dụng)</span>`
+                                                }
+                                            </div>
+                                        </div>
+
+                                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <span class="text-slate-500 font-medium">Mẫu nhanh:</span>
+                                            <button type="button" id="rsp-tpl-remind" class="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition cursor-pointer">
+                                                Nhắc làm bài
+                                            </button>
+                                            <button type="button" id="rsp-tpl-done" class="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold transition cursor-pointer">
+                                                Thông báo kết quả
+                                            </button>
+                                        </div>
+
+                                        <div>
+                                            <div class="flex items-center justify-between mb-1">
+                                                <label for="rsp-title-input" class="text-xs font-bold text-slate-700">Tiêu đề thông báo <span class="text-rose-500">*</span></label>
+                                                <span id="rsp-title-count" class="text-[11px] text-slate-400">0/120</span>
+                                            </div>
+                                            <input id="rsp-title-input" type="text" maxlength="120" required
+                                                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+                                                placeholder="Nhập tiêu đề thông báo..." />
+                                        </div>
+
+                                        <div>
+                                            <div class="flex items-center justify-between mb-1">
+                                                <label for="rsp-body-input" class="text-xs font-bold text-slate-700">Nội dung thông báo <span class="text-rose-500">*</span></label>
+                                                <span id="rsp-body-count" class="text-[11px] text-slate-400">0/500</span>
+                                            </div>
+                                            <textarea id="rsp-body-input" rows="4" maxlength="500" required
+                                                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none resize-y"
+                                                placeholder="Nhập nội dung gửi tới học sinh..."></textarea>
+                                        </div>
+
+                                        <div id="rsp-feedback" class="hidden px-3 py-2 rounded-xl text-xs font-medium"></div>
+
+                                        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                                            <button type="button" id="rsp-btn-cancel" class="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition cursor-pointer">
+                                                Hủy
+                                            </button>
+                                            <button type="submit" id="rsp-btn-send" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold shadow-sm transition inline-flex items-center gap-1.5 cursor-pointer">
+                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path>
+                                                </svg>
+                                                <span id="rsp-btn-send-text">Gửi thông báo đẩy</span>
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
+                            `;
+
+                            document.body.appendChild(overlay);
+
+                            const titleInput = document.getElementById('rsp-title-input');
+                            const bodyInput = document.getElementById('rsp-body-input');
+                            const titleCount = document.getElementById('rsp-title-count');
+                            const bodyCount = document.getElementById('rsp-body-count');
+                            const feedbackEl = document.getElementById('rsp-feedback');
+                            const sendBtn = document.getElementById('rsp-btn-send');
+                            const sendBtnText = document.getElementById('rsp-btn-send-text');
+                            const formEl = document.getElementById('rsp-form');
+
+                            const syncCounters = () => {
+                                if (titleCount && titleInput) titleCount.textContent = `${titleInput.value.length}/120`;
+                                if (bodyCount && bodyInput) bodyCount.textContent = `${bodyInput.value.length}/500`;
+                            };
+
+                            if (titleInput) titleInput.value = initialTemplate.title;
+                            if (bodyInput) bodyInput.value = initialTemplate.body;
+                            syncCounters();
+
+                            titleInput?.addEventListener('input', syncCounters);
+                            bodyInput?.addEventListener('input', syncCounters);
+
+                            document.getElementById('rsp-tpl-remind')?.addEventListener('click', () => {
+                                const tpl = buildTemplates('remind');
+                                if (titleInput) titleInput.value = tpl.title;
+                                if (bodyInput) bodyInput.value = tpl.body;
+                                syncCounters();
+                            });
+
+                            document.getElementById('rsp-tpl-done')?.addEventListener('click', () => {
+                                const tpl = buildTemplates('done');
+                                if (titleInput) titleInput.value = tpl.title;
+                                if (bodyInput) bodyInput.value = tpl.body;
+                                syncCounters();
+                            });
+
+                            document.getElementById('rsp-btn-close')?.addEventListener('click', window.closeStudentPushModalFromReport);
+                            document.getElementById('rsp-btn-cancel')?.addEventListener('click', window.closeStudentPushModalFromReport);
+                            overlay.addEventListener('click', (evt) => {
+                                if (evt.target === overlay) window.closeStudentPushModalFromReport();
+                            });
+
+                            window._reportStudentPushEscHandler = (evt) => {
+                                if (evt.key === 'Escape') {
+                                    evt.stopPropagation();
+                                    window.closeStudentPushModalFromReport();
+                                }
+                            };
+                            document.addEventListener('keydown', window._reportStudentPushEscHandler);
+
+                            const showFeedback = (msg, type = 'error') => {
+                                if (!feedbackEl) return;
+                                feedbackEl.classList.remove('hidden', 'bg-rose-50', 'text-rose-700', 'border', 'border-rose-200', 'bg-emerald-50', 'text-emerald-700', 'border-emerald-200', 'bg-amber-50', 'text-amber-800', 'border-amber-200');
+                                if (type === 'success') {
+                                    feedbackEl.classList.add('bg-emerald-50', 'text-emerald-700', 'border', 'border-emerald-200');
+                                } else if (type === 'warning') {
+                                    feedbackEl.classList.add('bg-amber-50', 'text-amber-800', 'border', 'border-amber-200');
+                                } else {
+                                    feedbackEl.classList.add('bg-rose-50', 'text-rose-700', 'border', 'border-rose-200');
+                                }
+                                feedbackEl.textContent = msg;
+                            };
+
+                            formEl?.addEventListener('submit', async (evt) => {
+                                evt.preventDefault();
+                                const title = (titleInput?.value || '').trim();
+                                const body = (bodyInput?.value || '').trim();
+                                if (!title || !body) {
+                                    showFeedback('Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.', 'error');
+                                    return;
+                                }
+
+                                const tokenKey = typeof window.tenantStorageKey === 'function' ? window.tenantStorageKey('auth_token') : 'auth_token';
+                                const authToken = localStorage.getItem(tokenKey) || '';
+                                if (!authToken) {
+                                    showFeedback('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.', 'error');
+                                    return;
+                                }
+
+                                if (sendBtn) sendBtn.disabled = true;
+                                if (sendBtnText) sendBtnText.textContent = 'Đang gửi...';
+                                if (feedbackEl) feedbackEl.classList.add('hidden');
+
+                                try {
+                                    const safeExamTag = String(info.examId || 'remind').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 28) || 'remind';
+                                    const targetUrl = info.examId
+                                        ? `/?open_notifications=1&exam_id=${encodeURIComponent(info.examId)}`
+                                        : '/?open_notifications=1';
+
+                                    let notificationId = '';
+                                    let offset = 0;
+                                    let totalDevices = 0;
+                                    let totalSent = 0;
+                                    let totalFailed = 0;
+                                    let totalExpired = 0;
+
+                                    while (true) {
+                                        const res = await fetch('/api/send-push-notification', {
+                                            method: 'POST',
+                                            headers: {
+                                                'Content-Type': 'application/json',
+                                                'Authorization': 'Bearer ' + authToken
+                                            },
+                                            body: JSON.stringify({
+                                                title,
+                                                body,
+                                                targetType: 'user',
+                                                targetValue: info.studentId,
+                                                url: targetUrl,
+                                                tag: `exam-student-${safeExamTag}`,
+                                                urgency: 'high',
+                                                notificationId: notificationId || undefined,
+                                                offset,
+                                                limit: 25
+                                            })
+                                        });
+                                        const json = await res.json().catch(() => ({}));
+                                        if (!res.ok) {
+                                            throw new Error(json?.error || `Gửi thất bại (HTTP ${res.status})`);
+                                        }
+                                        const batch = json?.data || {};
+                                        if (!notificationId && batch.notificationId) notificationId = String(batch.notificationId);
+                                        totalDevices = Number(batch.totalDevices ?? totalDevices);
+                                        totalSent += Number(batch.sent ?? json?.sent ?? 0);
+                                        totalFailed += Number(batch.failed ?? json?.failed ?? 0);
+                                        totalExpired += Number(batch.expiredCount ?? 0);
+
+                                        if (!batch.hasMore || Number(batch.processed || 0) === 0) break;
+                                        offset = Number(batch.nextOffset || offset + 25);
+                                    }
+
+                                    if (totalSent > 0) {
+                                        const detail = `Đã gửi thông báo đẩy tới ${totalSent}/${totalDevices} thiết bị của ${info.studentName}` +
+                                            (totalFailed > 0 ? ` (${totalFailed} lỗi)` : '') +
+                                            (totalExpired > 0 ? `, dọn ${totalExpired} thiết bị hết hạn.` : '.');
+                                        showFeedback(detail, 'success');
+                                        if (typeof showToast === 'function') showToast(detail, 'success');
+                                    } else if (totalDevices === 0) {
+                                        const detail = `Đã lưu thông báo vào hộp thư ứng dụng của ${info.studentName}. Học sinh chưa bật thông báo đẩy trên thiết bị nào.`;
+                                        showFeedback(detail, 'warning');
+                                        if (typeof showToast === 'function') showToast(detail, 'warning');
+                                    } else {
+                                        const detail = `Đã lưu thông báo vào hộp thư, nhưng gửi đẩy thất bại tới ${totalDevices} thiết bị (${totalFailed} lỗi, ${totalExpired} hết hạn).`;
+                                        showFeedback(detail, 'warning');
+                                        if (typeof showToast === 'function') showToast(detail, 'warning');
+                                    }
+
+                                    if (window.pushNotificationController && typeof window.pushNotificationController.refreshInbox === 'function') {
+                                        window.pushNotificationController.refreshInbox(false).catch(() => {});
+                                    }
+
+                                    setTimeout(() => {
+                                        if (document.getElementById('report-student-push-modal') === overlay) {
+                                            window.closeStudentPushModalFromReport();
+                                        }
+                                    }, 1400);
+                                } catch (err) {
+                                    showFeedback(err?.message || 'Lỗi kết nối khi gửi thông báo đẩy.', 'error');
+                                    if (sendBtn) sendBtn.disabled = false;
+                                    if (sendBtnText) sendBtnText.textContent = 'Gửi thông báo đẩy';
+                                }
+                            });
+
+                            setTimeout(() => titleInput?.focus(), 60);
+                        };
+                    }
 
                     // Redraw sort indicators
                     const cols = ['name', 'class', 'unit', 'status', 'attempts', 'score', 'duration', 'time'];

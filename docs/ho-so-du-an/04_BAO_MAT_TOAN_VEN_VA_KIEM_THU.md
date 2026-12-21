@@ -49,7 +49,7 @@
 | Chấm lại / Sửa điểm tự luận & Xóa kết quả | Toàn quyền | Trong phạm vi quản lý | Trong phạm vi quản lý | Không | Không |
 | Quét Thẻ Trả lời QR (`qr-cards`) | **Có** | **Có** | **Bị chặn (403 `VIP_REQUIRED`)** | Không | Không |
 | Bảng Tương tác Thông minh | Toàn quyền | Tạo/điều hành bảng | Tạo/điều hành bảng | Tham gia theo quyền bảng | Không |
-| Gửi Thông báo Đẩy & Quản lý CSDL thông báo (`send-push-notification`, `/api/notifications?scope=admin_db`) | Toàn hệ thống / Xóa nhiều bản ghi trong Hộp thư & bảng `push_notifications` | Lớp/Đơn vị được phép (không xem/xóa được CSDL) | Lớp/Đơn vị được phép (không xem/xóa được CSDL) | Chỉ nhận & đánh dấu đã đọc | Không |
+| Gửi Thông báo Đẩy & Quản lý CSDL thông báo (`send-push-notification`, `/api/notifications?scope=admin_db`) | Toàn hệ thống / Cá nhân bất kỳ (`targetType='user'`) / Xóa nhiều bản ghi trong Hộp thư & bảng `push_notifications` | Lớp/Đơn vị được phép & từng học sinh thuộc phạm vi phụ trách (chặn gửi trực tiếp tới GV/Admin hoặc lớp khác; không xem/xóa được CSDL) | Lớp/Đơn vị được phép & từng học sinh thuộc phạm vi phụ trách (chặn gửi trực tiếp tới GV/Admin hoặc lớp khác; không xem/xóa được CSDL) | Chỉ nhận (kể cả tin riêng `target_type='user'`) & đánh dấu đã đọc | Không |
 | Phát hành & Cập nhật Metadata APK OTA | Toàn quyền | Chỉ đọc/tải | Chỉ đọc/tải | Chỉ đọc/tải | Không |
 
 ---

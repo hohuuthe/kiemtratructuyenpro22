@@ -71,7 +71,16 @@ async function getTeacherAllowedClasses(db: any, user: any): Promise<string[]> {
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
-    const db = getEffectiveDb(context);
+    let db: any;
+    try {
+      db = getEffectiveDb(context);
+    } catch (dbErr) {
+      if ((context.env as any)?.DB) {
+        db = (context.env as any).DB;
+      } else {
+        throw dbErr;
+      }
+    }
     if (!db) {
       return jsonResponse({ error: 'Database not configured.' }, 503);
     }
@@ -252,6 +261,97 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }
         whereSql = 'donvi = ?';
         whereParams.push(targetValue);
+      } else if (rawTargetType === 'user') {
+        if (!targetValue) {
+          return jsonResponse({ error: 'Thiếu mã học sinh cần gửi thông báo.' }, 400);
+        }
+
+        const profileRow: any = await db
+          .prepare(
+            `SELECT u.id, u.full_name, u.target_audience, u.lop, u.donvi,
+                    (SELECT a.id FROM accounts a WHERE a.user_id = u.id OR a.id = u.id ORDER BY CASE WHEN a.user_id = u.id THEN 0 ELSE 1 END, a.created_at DESC, a.id DESC LIMIT 1) AS account_id,
+                    (SELECT a.role FROM accounts a WHERE a.user_id = u.id OR a.id = u.id ORDER BY CASE WHEN a.user_id = u.id THEN 0 ELSE 1 END, a.created_at DESC, a.id DESC LIMIT 1) AS account_role
+             FROM users u
+             WHERE u.id = ?
+             LIMIT 1`
+          )
+          .bind(targetValue)
+          .first();
+
+        let targetProfile: any = profileRow;
+        let linkedAccountId = String(profileRow?.account_id || '').trim();
+        let linkedAccountRole = String(profileRow?.account_role || '').trim().toLowerCase();
+
+        if (!targetProfile) {
+          const accRow: any = await db
+            .prepare(`SELECT id, user_id, role, lop, donvi FROM accounts WHERE id = ? OR user_id = ? LIMIT 1`)
+            .bind(targetValue, targetValue)
+            .first();
+          if (accRow) {
+            linkedAccountId = String(accRow.id || '').trim();
+            linkedAccountRole = String(accRow.role || '').trim().toLowerCase();
+            if (accRow.user_id) {
+              targetProfile = await db
+                .prepare(`SELECT id, full_name, target_audience, lop, donvi FROM users WHERE id = ? LIMIT 1`)
+                .bind(String(accRow.user_id))
+                .first();
+            }
+            if (!targetProfile) {
+              targetProfile = {
+                id: String(accRow.user_id || accRow.id),
+                target_audience: accRow.role === 'admin' ? 'admin' : (accRow.role === 'teacher' ? 'teacher' : 'Học sinh'),
+                lop: accRow.lop || '',
+                donvi: accRow.donvi || ''
+              };
+            }
+          }
+        }
+
+        if (!targetProfile) {
+          return jsonResponse({ error: 'Không tìm thấy học sinh cần gửi thông báo.' }, 404);
+        }
+
+        if (!isAdmin) {
+          const audLower = String(targetProfile.target_audience || '').trim().toLowerCase();
+          const isTargetAdminOrTeacher =
+            linkedAccountRole === 'admin' ||
+            linkedAccountRole === 'teacher' ||
+            audLower === 'admin' ||
+            audLower === 'quản trị viên' ||
+            audLower === 'teacher' ||
+            audLower === 'giáo viên';
+          if (isTargetAdminOrTeacher) {
+            return jsonResponse({ error: 'Giáo viên chỉ được gửi thông báo trực tiếp cho học sinh.' }, 403);
+          }
+
+          const targetLop = String(targetProfile.lop || '').trim().toLowerCase();
+          const targetDonvi = String(targetProfile.donvi || '').trim().toLowerCase();
+          const teacherDonvi = String(user.donvi || '').trim().toLowerCase();
+          const allowedClasses = (await getTeacherAllowedClasses(db, user)).map((c) => c.toLowerCase());
+
+          if (allowedClasses.length > 0) {
+            if (!targetLop || !allowedClasses.includes(targetLop)) {
+              return jsonResponse({ error: 'Bạn chỉ được gửi thông báo cho học sinh thuộc lớp mình phụ trách.' }, 403);
+            }
+            if (teacherDonvi && targetDonvi && targetDonvi !== teacherDonvi) {
+              return jsonResponse({ error: 'Bạn chỉ được gửi thông báo cho học sinh thuộc đơn vị của mình.' }, 403);
+            }
+          } else if (teacherDonvi) {
+            if (!targetDonvi || targetDonvi !== teacherDonvi) {
+              return jsonResponse({ error: 'Bạn chỉ được gửi thông báo cho học sinh thuộc đơn vị của mình.' }, 403);
+            }
+          } else {
+            return jsonResponse({ error: 'Tài khoản giáo viên chưa được phân công lớp hoặc đơn vị.' }, 403);
+          }
+        }
+
+        const canonicalUserId = String(targetProfile.id || targetValue).trim();
+        const targetIds = Array.from(new Set([canonicalUserId, linkedAccountId, targetValue].filter(Boolean)));
+        const idPlaceholders = targetIds.map(() => '?').join(', ');
+        whereSql = `(user_id IN (${idPlaceholders}) OR account_id IN (${idPlaceholders}))`;
+        whereParams.push(...targetIds, ...targetIds);
+        storedTargetType = 'user';
+        storedTargetValue = canonicalUserId;
       } else {
         return jsonResponse({ error: 'Loại đối tượng nhận thông báo không hợp lệ.' }, 400);
       }

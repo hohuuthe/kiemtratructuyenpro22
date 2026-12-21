@@ -38,6 +38,40 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-20] — Phiên bản / Mốc: `v1.0.5-TOAST-ICON-ONLY` (Đồng bộ nút sao chép chỉ hiển thị icon trên thông báo toast)
+- **Phân loại:** `Cập nhật (Update) / UI`
+- **Mức độ rủi ro:** `P3` (Tinh chỉnh giao diện nút sao chép trên hàm dùng chung `showToast`, giữ nguyên logic clipboard và accessibility)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Cập nhật nút sao chép trong hàm thông báo dùng chung `window.showToast` (`src/main.js`) trên toàn hệ thống: bỏ nhãn chữ `Sao chép` và `Đã chép`, chỉ hiển thị icon sao chép (`w-4 h-4` trong nút vuông gọn `w-7 h-7`) và chuyển sang icon dấu tick khi sao chép thành công.
+  - Vẫn giữ nguyên tooltip `title`, `aria-label` và cơ chế sao chép clipboard dự phòng `copyToastMessage`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/main.js`, `tests/toast-copy.test.mjs`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.5-TOAST-ICON-ONLY`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `node --test tests/toast-copy.test.mjs`, `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
+### [2026-12-20] — Phiên bản / Mốc: `v1.0.4-REPORT-STUDENT-PUSH` (Gửi thông báo đẩy trực tiếp cho từng học sinh từ Báo cáo đối chiếu & Tiến độ làm bài)
+- **Phân loại:** `Bổ sung (Feat) + Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Bổ sung luồng gửi thông báo đẩy cá nhân `targetType='user'` có kiểm soát RBAC phía server cho Admin/Giáo viên)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung chế độ `targetType = 'user'` trong `POST /api/send-push-notification` (`functions/api/send-push-notification.ts`): xác minh nghiêm ngặt quyền phía server (chặn học sinh `403`; giáo viên chỉ được gửi cho học sinh thuộc lớp/đơn vị phụ trách và bị chặn gửi trực tiếp tới GV/Admin), tự động tra cứu thiết bị theo cả `user_id` lẫn `account_id` trong `push_subscriptions` (Web Push + Android FCM), và lưu `target_type = 'user'`, `target_value = canonicalUserId` vào `push_notifications`. Giữ nguyên ưu tiên định tuyến Neon đa tenant qua `getEffectiveDb(context)` (chỉ fallback `env.DB` khi không có chuỗi kết nối Neon trong môi trường test).
+  - Cập nhật `functions/api/notifications.ts` để hộp thư đến của học sinh nhận đúng tin cá nhân `target_type = 'user'` (khớp cả `user.user_id` và `user.id`, ẩn khỏi học sinh khác) và cho phép Admin lọc theo `user` trong tab Quản lý CSDL.
+  - Cập nhật `src/utils/webPushClient.ts` (bổ sung `'user'` vào kiểu `DispatchPushParams['targetType']`) và `src/push-notifications-ui.js` (nhãn `👤 Cá nhân` và bộ lọc `user` ở tab Quản lý CSDL).
+  - Cập nhật bảng **Báo cáo đối chiếu & Tiến độ làm bài** (`src/main.js`): tên học sinh có thể nhấn trực tiếp (kèm biểu tượng chuông báo trạng thái thiết bị) để mở hộp thoại xếp tầng (`#report-student-push-modal`, không đóng báo cáo nền) cho phép nhập tiêu đề/nội dung và gửi trực tiếp. Tự động điền sẵn **mẫu tiêu đề và nội dung mặc định theo đề thi hiện hành** và trạng thái làm bài (kèm 2 nút chuyển nhanh mẫu **Nhắc làm bài** / **Thông báo kết quả**).
+- **Tệp / Module mã nguồn chính liên quan:** `functions/api/send-push-notification.ts`, `functions/api/notifications.ts`, `src/utils/webPushClient.ts`, `src/push-notifications-ui.js`, `src/main.js`, `tests/report-student-push.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.4-REPORT-STUDENT-PUSH`.
+  - `03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md`: Bổ sung mô tả `targetType='user'` cho `/api/send-push-notification` và `/api/notifications`.
+  - `04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md`: Cập nhật ma trận RBAC gửi thông báo đẩy cá nhân.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `node --import tsx --test tests/report-student-push.test.ts` (2/2 pass với PGlite PostgreSQL thật), `tests/web-push.test.ts` & `tests/exam-push-reminders.test.ts` (22/22 pass ở lần chạy cùng bộ), kèm kiểm tra `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-20] — Phiên bản / Mốc: `v1.0.3-USERS-PUSH-COLUMNS` (Cột/bộ lọc Thông báo đẩy & Tùy chọn cột hiển thị bảng Quản lý người dùng)
 - **Phân loại:** `Bổ sung (Feat) + Cập nhật (Update)`
 - **Mức độ rủi ro:** `P2` (Bổ sung dữ liệu tổng hợp chỉ đọc trên `GET /api/users`, giữ nguyên snapshot pagination và RBAC Giáo viên/Admin; thay đổi UI lọc & ẩn/hiện cột phía client)

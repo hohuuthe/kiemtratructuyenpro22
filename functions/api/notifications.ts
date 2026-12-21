@@ -43,6 +43,7 @@ async function authenticateRequest(context: any): Promise<{ user: any; db: any }
 
 async function queryUserNotifications(db: any, user: any) {
   const userId = String(user.user_id || user.id);
+  const accountId = String(user.id || userId);
   const userRole = normalizeUserPushRole(user);
   const userLop = String(user.lop || '').trim();
   const userDonvi = String(user.donvi || '').trim();
@@ -52,9 +53,10 @@ async function queryUserNotifications(db: any, user: any) {
     `n.target_type = 'all'`,
     `(n.target_type = 'role' AND n.target_value = ?)`,
     `(n.target_type = 'self' AND n.target_value = ?)`,
+    `(n.target_type = 'user' AND n.target_value IN (?, ?))`,
     `n.sender_id = ?`
   ];
-  const params: any[] = [userId, userRole, userId, userId];
+  const params: any[] = [userId, userRole, userId, userId, accountId, userId];
 
   if (userLop) {
     whereParts.push(`n.target_type IN ('lop', 'lop_list')`);
@@ -136,6 +138,7 @@ const ALLOWED_ADMIN_TARGET_TYPES = new Set([
   'lop',
   'lop_list',
   'donvi',
+  'user',
   'self',
   'explicit'
 ]);
