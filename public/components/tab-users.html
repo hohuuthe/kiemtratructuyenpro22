@@ -59,7 +59,7 @@
       </div>
      </div>
 
-     <!-- Thanh công cụ tìm kiếm và 3 ô lọc hồ sơ người dùng: Đối tượng, Trường/Đơn vị, Lớp -->
+     <!-- Thanh công cụ tìm kiếm và các ô lọc hồ sơ người dùng: Đối tượng, Trường/Đơn vị, Lớp, Thông báo đẩy -->
      <div class="flex flex-wrap items-center gap-2.5 mb-5 p-3 bg-blue-50/40 rounded-xl border border-blue-100/70">
        <!-- Tìm kiếm nhanh -->
        <div class="relative group flex-1 min-w-[200px] sm:min-w-[240px]">
@@ -82,6 +82,41 @@
          <option value="">-- Tất cả lớp --</option>
        </select>
 
+       <!-- Ô lọc 4: Trạng thái Thông báo đẩy -->
+       <select id="users-push-filter" onchange="window.filterUsers()" class="px-3 py-2 border border-gray-200 rounded-lg focus:border-blue-500 focus:outline-none text-sm w-full sm:w-44 bg-white shadow-xs hover:border-blue-300 transition cursor-pointer font-medium text-gray-700" title="Lọc người dùng theo trạng thái bật thông báo đẩy">
+         <option value="">-- Tất cả thông báo --</option>
+         <option value="enabled">Đã bật thông báo</option>
+         <option value="disabled">Chưa bật thông báo</option>
+       </select>
+
+       <!-- Nút tùy chọn cột hiển thị (Desktop table) -->
+       <div id="users-column-picker-wrapper" class="hidden md:inline-block relative">
+         <button type="button" id="btn-users-columns" onclick="window.toggleUsersColumnPicker(event)" aria-haspopup="true" aria-expanded="false" aria-controls="users-column-picker-menu" class="px-2.5 py-2 border border-gray-200 bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-gray-700 rounded-lg transition shadow-xs cursor-pointer flex items-center gap-1.5 font-semibold text-xs whitespace-nowrap" title="Tùy chọn các cột hiển thị trên bảng">
+           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 4H5a1 1 0 00-1 1v14a1 1 0 001 1h4m0-16v16m0-16h6m-6 16h6m0-16h4a1 1 0 011 1v14a1 1 0 01-1 1h-4m0-16v16"></path></svg>
+           <span>Cột</span>
+           <span id="users-columns-count-badge" class="text-[11px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-1 font-bold leading-tight">6/13</span>
+         </button>
+         <div id="users-column-picker-menu" class="hidden absolute right-0 top-full mt-2 w-64 bg-white border border-gray-200 rounded-xl shadow-xl z-40 overflow-hidden" onclick="event.stopPropagation()">
+           <div class="px-3.5 py-2.5 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+             <span class="text-xs font-bold text-gray-800 uppercase tracking-wide">Tùy chọn cột hiển thị</span>
+             <button type="button" onclick="window.toggleUsersColumnPicker(event, false)" class="text-gray-400 hover:text-gray-700 p-0.5 rounded cursor-pointer" title="Đóng">
+               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+             </button>
+           </div>
+           <div id="users-column-picker-list" class="max-h-72 overflow-y-auto p-2 space-y-1 text-xs">
+             <!-- Populated dynamically by JS -->
+           </div>
+           <div class="px-3 py-2 bg-gray-50 border-t border-gray-200 flex items-center justify-between gap-2">
+             <button type="button" onclick="window.resetUsersColumnsDefault()" class="flex-1 px-2.5 py-1.5 bg-white hover:bg-gray-100 border border-gray-200 text-gray-700 rounded-lg font-semibold text-xs transition cursor-pointer">
+               Mặc định
+             </button>
+             <button type="button" onclick="window.showAllUsersColumns()" class="flex-1 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold text-xs transition cursor-pointer">
+               Hiện tất cả
+             </button>
+           </div>
+         </div>
+       </div>
+
        <!-- Nút đặt lại bộ lọc -->
        <button type="button" onclick="window.resetUsersFilters()" class="p-2 border border-gray-200 bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-gray-600 rounded-lg transition shadow-xs cursor-pointer flex items-center justify-center font-bold" title="Đặt lại tất cả bộ lọc">
          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
@@ -89,27 +124,28 @@
      </div>
      
      <div class="hidden md:block overflow-x-auto">
-      <table class="w-full text-left border-collapse whitespace-nowrap">
+      <table id="users-data-table" class="w-full text-left border-collapse whitespace-nowrap">
        <thead>
         <tr class="bg-gray-50 text-gray-600 text-sm border-b border-gray-200">
-         <th id="th-users-select" class="p-3 text-center w-10">
+         <th id="th-users-select" data-user-col="select" class="p-3 text-center w-10">
            <input type="checkbox" id="users-select-all" onchange="window.toggleSelectAllUsers(this)" class="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer" title="Chọn tất cả người dùng">
          </th>
-         <th class="p-3 font-semibold text-center w-12">#</th>
-         <th class="p-4 font-semibold">Họ và tên</th>
-         <th class="p-4 font-semibold">Tài khoản liên kết</th>
-         <th class="p-4 font-semibold">SĐT</th>
-         <th class="p-4 font-semibold">Giới tính</th>
-         <th class="p-4 font-semibold">Ngày sinh</th>
-         <th class="p-4 font-semibold">Đối tượng</th>
-         <th class="p-4 font-semibold">Đơn vị / Trường</th>
-         <th class="p-4 font-semibold">Lớp</th>
-         <th class="p-4 font-semibold">Nghề nghiệp</th>
-         <th class="p-4 font-semibold">Thanh toán</th>
-         <th class="p-4 font-semibold text-center">VIP</th>
-          <th class="p-4 font-semibold">Trạng thái</th>
-         <th class="p-4 font-semibold">Hết hạn</th>
-         <th id="th-users-actions" class="p-4 font-semibold text-center">Thao tác</th>
+         <th data-user-col="stt" class="p-3 font-semibold text-center w-12">#</th>
+         <th data-user-col="full_name" class="p-4 font-semibold">Họ và tên</th>
+         <th data-user-col="linked_account" class="p-4 font-semibold">Tài khoản liên kết</th>
+         <th data-user-col="phone" class="p-4 font-semibold">SĐT</th>
+         <th data-user-col="gender" class="p-4 font-semibold">Giới tính</th>
+         <th data-user-col="dob" class="p-4 font-semibold">Ngày sinh</th>
+         <th data-user-col="target_audience" class="p-4 font-semibold">Đối tượng</th>
+         <th data-user-col="donvi" class="p-4 font-semibold">Đơn vị / Trường</th>
+         <th data-user-col="lop" class="p-4 font-semibold">Lớp</th>
+         <th data-user-col="occupation" class="p-4 font-semibold">Nghề nghiệp</th>
+         <th data-user-col="payment_status" class="p-4 font-semibold">Thanh toán</th>
+         <th data-user-col="vip" class="p-4 font-semibold text-center">VIP</th>
+         <th data-user-col="push_notif" class="p-4 font-semibold">Thông báo đẩy</th>
+         <th data-user-col="status" class="p-4 font-semibold">Trạng thái</th>
+         <th data-user-col="expiry" class="p-4 font-semibold">Hết hạn</th>
+         <th id="th-users-actions" data-user-col="actions" class="p-4 font-semibold text-center">Thao tác</th>
         </tr>
        </thead>
        <tbody id="users-table-body" class="divide-y divide-gray-100">

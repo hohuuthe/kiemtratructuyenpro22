@@ -38,6 +38,23 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-20] — Phiên bản / Mốc: `v1.0.3-USERS-PUSH-COLUMNS` (Cột/bộ lọc Thông báo đẩy & Tùy chọn cột hiển thị bảng Quản lý người dùng)
+- **Phân loại:** `Bổ sung (Feat) + Cập nhật (Update)`
+- **Mức độ rủi ro:** `P2` (Bổ sung dữ liệu tổng hợp chỉ đọc trên `GET /api/users`, giữ nguyên snapshot pagination và RBAC Giáo viên/Admin; thay đổi UI lọc & ẩn/hiện cột phía client)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung hàm `attachPushStatusToUsers` (`functions/api/users.ts`) và `attachPushStatusToUsersServer` (`server.ts`) truy vấn tổng hợp bảng `push_subscriptions` theo `user_id` hoặc `account_id` (chia lô 250 ID, chống đếm trùng thiết bị, phân biệt kênh `web`/`fcm`, tuyệt đối không trả `endpoint`/`subscription_json` và fallback an toàn khi tenant chưa tạo bảng). Trả thêm các trường: `push_enabled`, `push_device_count`, `push_web_count`, `push_fcm_count`, `push_last_updated_at`.
+  - Cập nhật `public/components/tab-users.html`: bổ sung bộ lọc `#users-push-filter` (`-- Tất cả thông báo --`, `Đã bật thông báo`, `Chưa bật thông báo`), nút **Cột** (`#btn-users-columns`) mở popover `#users-column-picker-menu` kèm nút **Mặc định** / **Hiện tất cả**, thêm cột **Thông báo đẩy** (`data-user-col="push_notif"`) và gắn `data-user-col` đồng bộ cho toàn bộ 17 `<th>`/`<td>`.
+  - Cập nhật `src/main.js`: chỉ hiển thị các cột cơ bản làm mặc định (6 cột tùy chọn: `Tài khoản liên kết`, `Đối tượng`, `Đơn vị / Trường`, `Lớp`, `Thông báo đẩy`, `Trạng thái` cùng `#`, `Họ và tên`, `Thao tác` cố định và checkbox cho Admin; ẩn mặc định 7 cột phụ `SĐT`, `Giới tính`, `Ngày sinh`, `Nghề nghiệp`, `Thanh toán`, `VIP`, `Hết hạn`), lưu tùy chọn theo tenant trong `localStorage` (`tenantStorageKey('users_visible_columns_v1')`), tính động `colspan`, và hiển thị huy hiệu **Thông báo đẩy** trên cả bảng máy tính lẫn thẻ di động (`#users-card-container`).
+- **Tệp / Module mã nguồn chính liên quan:** `functions/api/users.ts`, `server.ts`, `public/components/tab-users.html`, `src/main.js`, `tests/users-push-status-and-columns.test.mjs`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.3-USERS-PUSH-COLUMNS`.
+  - `03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md`: Cập nhật đặc tả đầu ra `GET /api/users` (bổ sung thống kê `push_subscriptions`).
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `node --import tsx --test tests/users-push-status-and-columns.test.mjs tests/user-audience-all-option.test.mjs tests/web-push.test.ts` (20/21 pass; toàn bộ 4/4 test mới & 12/12 test Web Push pass; riêng 1 assertion cũ tại `tests/user-audience-all-option.test.mjs:128` lệch sẵn do câu lọc `IN ('học sinh','student')` có từ trước), kèm kiểm tra `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.2-PUSH-DB-MGMT` (Admin chọn và xóa nhiều thông báo trong CSDL ở Trung tâm thông báo đẩy)
 - **Phân loại:** `Bổ sung (Feat) + Bảo mật (Security)`
 - **Mức độ rủi ro:** `P1` (Thao tác xóa hàng loạt bảng `push_notifications` và `push_notification_reads` có kiểm soát RBAC phía server)

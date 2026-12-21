@@ -34,7 +34,7 @@ Tất cả endpoint hoạt động dưới đường dẫn `/api/...` (cho tenan
 | `POST` | `/api/accounts/reset-password` | `functions/api/accounts/reset-password.ts` | `admin` | Đặt lại mật khẩu hàng loạt hoặc từng tài khoản. |
 | `POST` | `/api/accounts/bulk-expiry` | `functions/api/accounts/bulk-expiry.ts` | `admin` | Gia hạn / khóa hạn sử dụng tài khoản hàng loạt. |
 | `POST` | `/api/accounts/clean-schema` | `functions/api/accounts/clean-schema.ts` | `admin` | Kiểm tra & chuẩn hóa schema/dữ liệu tài khoản. |
-| `GET/POST` | `/api/users` | `functions/api/users.ts` | `admin` / `teacher` | Truy vấn danh sách hồ sơ (giáo viên chỉ thấy học sinh thuộc lớp/đơn vị) & tạo mới. |
+| `GET/POST` | `/api/users` | `functions/api/users.ts` & `server.ts` | `admin` / `teacher` | Truy vấn danh sách hồ sơ (giáo viên chỉ thấy học sinh thuộc lớp/đơn vị), tự động gắn trạng thái tổng hợp từ `push_subscriptions` (`push_enabled`, `push_device_count`, `push_web_count`, `push_fcm_count`, `push_last_updated_at`, không trả `endpoint`/`subscription_json`, fallback an toàn nếu chưa migrate bảng) & tạo mới. |
 | `PUT/DELETE` | `/api/users/:id` | `functions/api/users/[id].ts` | `admin` | Sửa hồ sơ hoặc gọi `delete_user_cascade` / `delete_student_cascade` / `delete_teacher_cascade`. |
 | `POST` | `/api/users/bulk-expiry` | `functions/api/users/bulk-expiry.ts` | `admin` | Gia hạn hồ sơ hàng loạt. |
 | `GET/POST/DELETE` | `/api/teacher-classes` | `functions/api/teacher-classes.ts` | `admin` / `teacher` | Quản lý phân công giáo viên phụ trách lớp & môn học. |

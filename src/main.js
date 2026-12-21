@@ -23961,6 +23961,7 @@ CẤU TRÚC JSON:
             const audSelect = document.getElementById('users-audience-filter');
             const unitSelect = document.getElementById('users-unit-filter');
             const classSelect = document.getElementById('users-class-filter');
+            const pushSelect = document.getElementById('users-push-filter');
             if (searchInput) searchInput.value = '';
             if (isTeacherOnly) {
                 if (audSelect) {
@@ -23976,10 +23977,246 @@ CẤU TRÚC JSON:
                 if (unitSelect) unitSelect.value = '';
             }
             if (classSelect) classSelect.value = '';
+            if (pushSelect) pushSelect.value = '';
             window.usersCurrentPage = 1;
             window.lastUsersFilterKey = '';
             renderUsers();
         };
+
+        // =========================================================================
+        // TÙY CHỌN CỘT HIỂN THỊ & TRẠNG THÁI THÔNG BÁO ĐẨY BẢNG QUẢN LÝ NGƯỜI DÙNG
+        // =========================================================================
+        const USERS_TABLE_COLUMNS = [
+            { key: 'stt', label: '#', defaultVisible: true, locked: true },
+            { key: 'full_name', label: 'Họ và tên', defaultVisible: true, locked: true },
+            { key: 'linked_account', label: 'Tài khoản liên kết', defaultVisible: true, locked: false },
+            { key: 'phone', label: 'SĐT', defaultVisible: false, locked: false },
+            { key: 'gender', label: 'Giới tính', defaultVisible: false, locked: false },
+            { key: 'dob', label: 'Ngày sinh', defaultVisible: false, locked: false },
+            { key: 'target_audience', label: 'Đối tượng', defaultVisible: true, locked: false },
+            { key: 'donvi', label: 'Đơn vị / Trường', defaultVisible: true, locked: false },
+            { key: 'lop', label: 'Lớp', defaultVisible: true, locked: false },
+            { key: 'occupation', label: 'Nghề nghiệp', defaultVisible: false, locked: false },
+            { key: 'payment_status', label: 'Thanh toán', defaultVisible: false, locked: false },
+            { key: 'vip', label: 'VIP', defaultVisible: false, locked: false },
+            { key: 'push_notif', label: 'Thông báo đẩy', defaultVisible: true, locked: false },
+            { key: 'status', label: 'Trạng thái', defaultVisible: true, locked: false },
+            { key: 'expiry', label: 'Hết hạn', defaultVisible: false, locked: false },
+            { key: 'actions', label: 'Thao tác', defaultVisible: true, locked: true }
+        ];
+        window.USERS_TABLE_COLUMNS = USERS_TABLE_COLUMNS;
+
+        const USERS_OPTIONAL_COL_KEYS = USERS_TABLE_COLUMNS.filter(c => !c.locked).map(c => c.key);
+        const USERS_DEFAULT_VISIBLE_COLS = USERS_TABLE_COLUMNS.filter(c => !c.locked && c.defaultVisible).map(c => c.key);
+
+        function getUsersColumnsStorageKey() {
+            const baseKey = 'users_visible_columns_v1';
+            return typeof window.tenantStorageKey === 'function' ? window.tenantStorageKey(baseKey) : baseKey;
+        }
+
+        function getUsersVisibleColumns() {
+            const allowed = new Set(USERS_OPTIONAL_COL_KEYS);
+            try {
+                const raw = localStorage.getItem(getUsersColumnsStorageKey());
+                if (raw !== null) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) {
+                        const sanitized = Array.from(new Set(parsed.filter(k => allowed.has(k))));
+                        return sanitized;
+                    }
+                }
+            } catch {}
+            return [...USERS_DEFAULT_VISIBLE_COLS];
+        }
+        window.getUsersVisibleColumns = getUsersVisibleColumns;
+
+        function saveUsersVisibleColumns(colKeys) {
+            const allowed = new Set(USERS_OPTIONAL_COL_KEYS);
+            const sanitized = Array.from(new Set((Array.isArray(colKeys) ? colKeys : []).filter(k => allowed.has(k))));
+            try {
+                localStorage.setItem(getUsersColumnsStorageKey(), JSON.stringify(sanitized));
+            } catch {}
+            return sanitized;
+        }
+
+        function getUsersVisibleColumnCount(isTeacherOnly) {
+            const lockedCount = USERS_TABLE_COLUMNS.filter(c => c.locked).length;
+            const optionalVisibleCount = getUsersVisibleColumns().length;
+            return lockedCount + optionalVisibleCount + (isTeacherOnly ? 0 : 1);
+        }
+
+        function renderUsersColumnPickerMenu() {
+            const listEl = document.getElementById('users-column-picker-list');
+            const badgeEl = document.getElementById('users-columns-count-badge');
+            const visibleSet = new Set(getUsersVisibleColumns());
+
+            if (badgeEl) {
+                badgeEl.textContent = `${visibleSet.size}/${USERS_OPTIONAL_COL_KEYS.length}`;
+            }
+            if (!listEl) return;
+
+            listEl.innerHTML = USERS_TABLE_COLUMNS.map(col => {
+                const checked = col.locked || visibleSet.has(col.key);
+                return `
+                    <label class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg ${col.locked ? 'bg-gray-50 text-gray-500 cursor-not-allowed' : 'hover:bg-blue-50 text-gray-800 cursor-pointer'} transition select-none">
+                        <span class="flex items-center gap-2 min-w-0">
+                            <input type="checkbox"
+                                class="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 ${col.locked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}"
+                                ${checked ? 'checked' : ''}
+                                ${col.locked ? 'disabled' : `onchange="window.toggleUsersColumn('${col.key}', this.checked)"`}>
+                            <span class="truncate font-medium">${escapeHTML(col.label)}</span>
+                        </span>
+                        ${col.locked ? '<span class="text-[10px] text-gray-400 font-semibold shrink-0">Cố định</span>' : (col.defaultVisible ? '<span class="text-[10px] text-blue-500 font-medium shrink-0">Cơ bản</span>' : '')}
+                    </label>
+                `;
+            }).join('');
+        }
+        window.renderUsersColumnPickerMenu = renderUsersColumnPickerMenu;
+
+        function applyUsersTableColumnVisibility() {
+            const table = document.getElementById('users-data-table');
+            const visibleSet = new Set(getUsersVisibleColumns());
+            const isTeacherOnly = isTeacherLoggedIn && !isAdminLoggedIn;
+
+            USERS_TABLE_COLUMNS.forEach(col => {
+                if (col.locked) return;
+                const shouldShow = visibleSet.has(col.key);
+                if (table) {
+                    table.querySelectorAll(`[data-user-col="${col.key}"]`).forEach(cell => {
+                        if (shouldShow) cell.classList.remove('hidden');
+                        else cell.classList.add('hidden');
+                    });
+                }
+            });
+
+            if (table) {
+                const selectCols = table.querySelectorAll('[data-user-col="select"]');
+                selectCols.forEach(cell => {
+                    if (isTeacherOnly) cell.classList.add('hidden');
+                    else cell.classList.remove('hidden');
+                });
+            }
+
+            renderUsersColumnPickerMenu();
+        }
+        window.applyUsersTableColumnVisibility = applyUsersTableColumnVisibility;
+
+        window.toggleUsersColumn = function toggleUsersColumn(colKey, checked) {
+            if (!USERS_OPTIONAL_COL_KEYS.includes(colKey)) return;
+            const visibleSet = new Set(getUsersVisibleColumns());
+            if (typeof checked === 'boolean') {
+                if (checked) visibleSet.add(colKey);
+                else visibleSet.delete(colKey);
+            } else {
+                if (visibleSet.has(colKey)) visibleSet.delete(colKey);
+                else visibleSet.add(colKey);
+            }
+            saveUsersVisibleColumns(Array.from(visibleSet));
+            applyUsersTableColumnVisibility();
+            const tbody = document.getElementById('users-table-body');
+            if (tbody) {
+                const singleCell = tbody.querySelector('tr:only-child > td[colspan]');
+                if (singleCell) {
+                    singleCell.setAttribute('colspan', String(getUsersVisibleColumnCount(isTeacherLoggedIn && !isAdminLoggedIn)));
+                }
+            }
+        };
+
+        window.resetUsersColumnsDefault = function resetUsersColumnsDefault() {
+            saveUsersVisibleColumns([...USERS_DEFAULT_VISIBLE_COLS]);
+            applyUsersTableColumnVisibility();
+        };
+
+        window.showAllUsersColumns = function showAllUsersColumns() {
+            saveUsersVisibleColumns([...USERS_OPTIONAL_COL_KEYS]);
+            applyUsersTableColumnVisibility();
+        };
+
+        window.toggleUsersColumnPicker = function toggleUsersColumnPicker(event, forceState) {
+            if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+            const menu = document.getElementById('users-column-picker-menu');
+            const btn = document.getElementById('btn-users-columns');
+            if (!menu) return;
+            const nextOpen = typeof forceState === 'boolean' ? forceState : menu.classList.contains('hidden');
+            if (nextOpen) {
+                renderUsersColumnPickerMenu();
+                menu.classList.remove('hidden');
+                if (btn) btn.setAttribute('aria-expanded', 'true');
+            } else {
+                menu.classList.add('hidden');
+                if (btn) btn.setAttribute('aria-expanded', 'false');
+            }
+        };
+
+        if (!window._usersColumnPickerOutsideBound) {
+            window._usersColumnPickerOutsideBound = true;
+            document.addEventListener('click', (evt) => {
+                const menu = document.getElementById('users-column-picker-menu');
+                const wrapper = document.getElementById('users-column-picker-wrapper');
+                const btn = document.getElementById('btn-users-columns');
+                if (!menu || menu.classList.contains('hidden')) return;
+                if (wrapper && wrapper.contains(evt.target)) return;
+                menu.classList.add('hidden');
+                if (btn) btn.setAttribute('aria-expanded', 'false');
+            });
+            document.addEventListener('keydown', (evt) => {
+                if (evt.key !== 'Escape') return;
+                const menu = document.getElementById('users-column-picker-menu');
+                const btn = document.getElementById('btn-users-columns');
+                if (menu && !menu.classList.contains('hidden')) {
+                    menu.classList.add('hidden');
+                    if (btn) btn.setAttribute('aria-expanded', 'false');
+                }
+            });
+        }
+
+        function isUserPushEnabled(usr) {
+            return Boolean(usr && (usr.push_enabled === true || usr.push_enabled === 1 || Number(usr.push_device_count || 0) > 0));
+        }
+
+        function renderUserPushBadge(usr, compact = false) {
+            const enabled = isUserPushEnabled(usr);
+            const deviceCount = Number(usr?.push_device_count || (enabled ? 1 : 0));
+            const webCount = Number(usr?.push_web_count || 0);
+            const fcmCount = Number(usr?.push_fcm_count || 0);
+            const lastUpdatedRaw = usr?.push_last_updated_at ? String(usr.push_last_updated_at) : '';
+            const lastUpdatedText = (() => {
+                if (!lastUpdatedRaw) return '';
+                const dt = new Date(lastUpdatedRaw);
+                if (Number.isNaN(dt.getTime())) return '';
+                return dt.toLocaleString('vi-VN');
+            })();
+
+            if (enabled) {
+                const channelParts = [];
+                if (webCount > 0) channelParts.push(`Web: ${webCount}`);
+                if (fcmCount > 0) channelParts.push(`Android: ${fcmCount}`);
+                const detailParts = [
+                    `Đã bật thông báo đẩy (${deviceCount} thiết bị)`,
+                    channelParts.length ? channelParts.join(', ') : '',
+                    lastUpdatedText ? `Cập nhật: ${lastUpdatedText}` : ''
+                ].filter(Boolean);
+                const titleAttr = escapeHTML(detailParts.join(' • '));
+                const subText = channelParts.length && !compact
+                    ? `<span class="text-[10px] text-emerald-700 font-medium">${escapeHTML(channelParts.join(' · '))}</span>`
+                    : '';
+                return `
+                    <div class="inline-flex ${compact ? 'flex-row items-center gap-1' : 'flex-col items-start gap-0.5'}" title="${titleAttr}">
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${compact ? 'text-[10px]' : 'text-[11px]'} font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                            <span>Đã bật</span>
+                            <span class="text-emerald-600 font-semibold">(${deviceCount})</span>
+                        </span>
+                        ${subText}
+                    </div>
+                `;
+            }
+
+            return `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${compact ? 'text-[10px]' : 'text-[11px]'} font-semibold bg-gray-100 text-gray-500 border border-gray-200 whitespace-nowrap" title="Người dùng chưa đăng ký thiết bị nhận thông báo đẩy">
+                    Chưa bật
+                </span>
+            `;
+        }
 
         function renderUsersPagination(totalItems, pageSize, totalPages, currentPage) {
             const paginationContainer = document.getElementById('users-pagination');
@@ -24761,6 +24998,7 @@ CẤU TRÚC JSON:
             const cardContainer = document.getElementById('users-card-container');
             const countDisplay = document.getElementById('users-count');
             if (!tbody && !cardContainer) return;
+            applyUsersTableColumnVisibility();
 
             if ((isAdminLoggedIn || isTeacherLoggedIn) && !usersLoaded) {
                 const updateLoadingUI = (count, page, isDone = false) => {
@@ -24769,7 +25007,8 @@ CẤU TRÚC JSON:
                         : (count > 0 
                             ? `⏳ Đang tải dữ liệu hồ sơ người dùng theo từng đợt... (Đợt ${page}: Đã tải ${count.toLocaleString('vi-VN')} người dùng)`
                             : `⏳ Đang tải danh sách hồ sơ người dùng...`);
-                    if (tbody) tbody.innerHTML = `<tr><td colspan="15" class="text-center py-8 text-blue-600 font-medium">${msg}</td></tr>`;
+                    const visibleColSpan = getUsersVisibleColumnCount(isTeacherLoggedIn && !isAdminLoggedIn);
+                    if (tbody) tbody.innerHTML = `<tr><td colspan="${visibleColSpan}" class="text-center py-8 text-blue-600 font-medium">${msg}</td></tr>`;
                     if (cardContainer) cardContainer.innerHTML = `<div class="text-center py-8 text-blue-600 font-medium">${msg}</div>`;
                     if (countDisplay) countDisplay.textContent = count > 0 ? `Đang tải: ${count.toLocaleString('vi-VN')}...` : 'Đang tải...';
                 };
@@ -24792,7 +25031,8 @@ CẤU TRÚC JSON:
                 } catch (e) {
                     console.error('Error on-demand verified pagination loading users:', e);
                     usersLoaded = false;
-                    if (tbody) tbody.innerHTML = '<tr><td colspan="15" class="text-center py-8 text-red-600 font-medium">Không thể xác nhận đã tải đầy đủ dữ liệu. Vui lòng tải lại.</td></tr>';
+                    const visibleColSpan = getUsersVisibleColumnCount(isTeacherLoggedIn && !isAdminLoggedIn);
+                    if (tbody) tbody.innerHTML = `<tr><td colspan="${visibleColSpan}" class="text-center py-8 text-red-600 font-medium">Không thể xác nhận đã tải đầy đủ dữ liệu. Vui lòng tải lại.</td></tr>`;
                     if (cardContainer) cardContainer.innerHTML = '<div class="text-center py-8 text-red-600 font-medium">Không thể xác nhận đã tải đầy đủ dữ liệu. Vui lòng tải lại.</div>';
                     if (countDisplay) countDisplay.textContent = 'Lỗi tải dữ liệu';
                     showToast('Không thể tải đầy đủ hồ sơ theo phân trang an toàn: ' + (e?.message || ''), 'error');
@@ -24860,8 +25100,9 @@ CẤU TRÚC JSON:
             const audienceFilter = (document.getElementById('users-audience-filter')?.value || '').trim();
             const unitFilter = (document.getElementById('users-unit-filter')?.value || '').trim();
             const classFilter = (document.getElementById('users-class-filter')?.value || '').trim();
+            const pushFilter = (document.getElementById('users-push-filter')?.value || '').trim();
 
-            const currentFilterKey = `${searchTerm}::${audienceFilter}::${unitFilter}::${classFilter}`;
+            const currentFilterKey = `${searchTerm}::${audienceFilter}::${unitFilter}::${classFilter}::${pushFilter}`;
             if (currentFilterKey !== window.lastUsersFilterKey) {
                 window.usersCurrentPage = 1;
                 window.lastUsersFilterKey = currentFilterKey;
@@ -24899,6 +25140,14 @@ CẤU TRÚC JSON:
 
                 // 3. Lọc theo lớp
                 if (classFilter && userClass.toLowerCase() !== classFilter.toLowerCase()) {
+                    return false;
+                }
+
+                // 3.5. Lọc theo trạng thái bật thông báo đẩy
+                if (pushFilter === 'enabled' && !isUserPushEnabled(acc)) {
+                    return false;
+                }
+                if (pushFilter === 'disabled' && isUserPushEnabled(acc)) {
                     return false;
                 }
 
@@ -24941,17 +25190,19 @@ CẤU TRÚC JSON:
             }
 
             if (countDisplay) {
-                const hasActiveFilter = Boolean(searchTerm || audienceFilter || unitFilter || classFilter);
+                const hasActiveFilter = Boolean(searchTerm || audienceFilter || unitFilter || classFilter || pushFilter);
                 countDisplay.textContent = hasActiveFilter 
                     ? `Kết quả lọc: ${filteredUsers.length} / ${baseList.length} người dùng` 
                     : `Tổng: ${filteredUsers.length} người dùng`;
             }
             
             if (filteredUsers.length === 0) {
-                const hasActiveFilter = Boolean(searchTerm || audienceFilter || unitFilter || classFilter);
+                const hasActiveFilter = Boolean(searchTerm || audienceFilter || unitFilter || classFilter || pushFilter);
                 const emptyMsg = hasActiveFilter ? 'Không tìm thấy hồ sơ người dùng nào khớp với bộ lọc' : 'Chưa có hồ sơ người dùng nào';
-                if (tbody) tbody.innerHTML = `<tr><td colspan="15" class="text-center py-8 text-gray-500">${emptyMsg}</td></tr>`;
+                const visibleColSpan = getUsersVisibleColumnCount(isTeacherOnly);
+                if (tbody) tbody.innerHTML = `<tr><td colspan="${visibleColSpan}" class="text-center py-8 text-gray-500">${emptyMsg}</td></tr>`;
                 if (cardContainer) cardContainer.innerHTML = `<div class="text-center py-8 text-gray-500">${emptyMsg}</div>`;
+                applyUsersTableColumnVisibility();
                 renderUsersPagination(0, window.usersPageSize, 0, 1);
                 window.updateSelectedUsersUI();
                 return;
@@ -24989,16 +25240,16 @@ CẤU TRÚC JSON:
 
                 return `
                     <tr id="user-row-${usr.id}" class="hover:bg-blue-50/40 transition border-b border-gray-100 ${isSelected ? 'bg-blue-50/60' : ''}">
-                        <td class="p-3 text-center ${isTeacherOnly ? 'hidden' : ''}">
+                        <td data-user-col="select" class="p-3 text-center ${isTeacherOnly ? 'hidden' : ''}">
                             <input type="checkbox" onchange="window.toggleSelectUser('${usr.id}', this)" ${isSelected ? 'checked' : ''} class="user-row-checkbox w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer" data-user-id="${usr.id}" title="Chọn hồ sơ này">
                         </td>
-                        <td class="p-3 text-center font-bold text-gray-400 text-xs">#${globalIndex}</td>
-                        <td class="p-3.5 cursor-pointer whitespace-nowrap" onclick="${isTeacherOnly ? `window.viewUserDetail('${usr.id}')` : `window.editUser('${usr.id}')`}" title="${isTeacherOnly ? 'Nhấp vào để xem chi tiết hồ sơ học sinh (chỉ đọc)' : 'Nhấp vào để sửa hồ sơ người dùng'}">
+                        <td data-user-col="stt" class="p-3 text-center font-bold text-gray-400 text-xs">#${globalIndex}</td>
+                        <td data-user-col="full_name" class="p-3.5 cursor-pointer whitespace-nowrap" onclick="${isTeacherOnly ? `window.viewUserDetail('${usr.id}')` : `window.editUser('${usr.id}')`}" title="${isTeacherOnly ? 'Nhấp vào để xem chi tiết hồ sơ học sinh (chỉ đọc)' : 'Nhấp vào để sửa hồ sơ người dùng'}">
                             <div class="font-bold text-gray-900 text-xs sm:text-sm whitespace-nowrap select-all">
                                 ${escapeHTML(usr.full_name)}
                             </div>
                         </td>
-                        <td class="p-3.5 whitespace-nowrap">
+                        <td data-user-col="linked_account" class="p-3.5 whitespace-nowrap">
                             ${linkedUsername ? `
                                 <div class="inline-flex items-center gap-1.5 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-lg">
                                     <span class="font-mono font-bold text-purple-700 text-xs select-all">${escapeHTML(linkedUsername)}</span>
@@ -25019,12 +25270,12 @@ CẤU TRÚC JSON:
                                 </div>
                             `}
                         </td>
-                        <td class="p-3.5 text-gray-700 font-semibold text-xs whitespace-nowrap">${escapeHTML(usr.phone_number) || '-'}</td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.gender) || '-'}</td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${dobText}</td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.target_audience) || '-'}</td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.donvi) || '-'}</td>
-                        <td class="p-3.5">
+                        <td data-user-col="phone" class="p-3.5 text-gray-700 font-semibold text-xs whitespace-nowrap">${escapeHTML(usr.phone_number) || '-'}</td>
+                        <td data-user-col="gender" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.gender) || '-'}</td>
+                        <td data-user-col="dob" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${dobText}</td>
+                        <td data-user-col="target_audience" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.target_audience) || '-'}</td>
+                        <td data-user-col="donvi" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.donvi) || '-'}</td>
+                        <td data-user-col="lop" class="p-3.5">
                             ${(() => {
                                 const isRowTeacher = String(usr.target_audience || '').toLowerCase() === 'giáo viên' || 
                                                      usr.account_role === 'teacher' || 
@@ -25062,18 +25313,21 @@ CẤU TRÚC JSON:
                                 return `<span class="text-gray-700 font-semibold text-xs whitespace-nowrap">${escapeHTML(usr.lop) || '-'}</span>`;
                             })()}
                         </td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.occupation) || '-'}</td>
-                        <td class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.payment_status) || '-'}</td>
-                        <td class="p-3.5 text-center whitespace-nowrap">
+                        <td data-user-col="occupation" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.occupation) || '-'}</td>
+                        <td data-user-col="payment_status" class="p-3.5 text-gray-600 text-xs whitespace-nowrap">${escapeHTML(usr.payment_status) || '-'}</td>
+                        <td data-user-col="vip" class="p-3.5 text-center whitespace-nowrap">
                             ${((String(usr.target_audience || '').toLowerCase() === 'giáo viên' || usr.account_role === 'teacher' || (linkedAcc && linkedAcc.role === 'teacher')) && Boolean(Number(usr.is_vip || 0)))
                                 ? '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-800 border border-amber-300">⭐ VIP</span>'
                                 : '<span class="text-gray-300 text-xs">-</span>'}
                         </td>
-                        <td class="p-3.5 whitespace-nowrap">
+                        <td data-user-col="push_notif" class="p-3.5 whitespace-nowrap">
+                            ${renderUserPushBadge(usr, false)}
+                        </td>
+                        <td data-user-col="status" class="p-3.5 whitespace-nowrap">
                             <span class="px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-bold border whitespace-nowrap shrink-0 inline-block ${statusClass}">${statusText}</span>
                         </td>
-                        <td class="p-3.5 ${expiryClass} text-xs font-medium whitespace-nowrap">${expiryText}</td>
-                        <td class="p-3.5 text-center whitespace-nowrap">
+                        <td data-user-col="expiry" class="p-3.5 ${expiryClass} text-xs font-medium whitespace-nowrap">${expiryText}</td>
+                        <td data-user-col="actions" class="p-3.5 text-center whitespace-nowrap">
                             ${isTeacherOnly ? `
                             <button type="button" onclick="window.viewUserDetail('${usr.id}')" class="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg text-xs font-bold transition flex items-center gap-1 mx-auto cursor-pointer" title="Xem chi tiết hồ sơ học sinh (chỉ đọc)">
                                 👁️ <span>Xem</span>
@@ -25110,6 +25364,7 @@ CẤU TRÚC JSON:
             }).join('');
 
             if (tbody) tbody.innerHTML = rowsHtml;
+            applyUsersTableColumnVisibility();
 
             if (cardContainer) {
                 cardContainer.innerHTML = pageUsers.map((usr, i) => {
@@ -25214,6 +25469,10 @@ CẤU TRÚC JSON:
                                         🏷️ Lớp: ${escapeHTML(usr.lop)}
                                     </span>
                                 </div>` : ''}
+                                <div class="flex items-center justify-between gap-2 pt-0.5">
+                                    <span class="text-gray-500 font-medium text-[11px]">Thông báo đẩy:</span>
+                                    ${renderUserPushBadge(usr, true)}
+                                </div>
                             </div>
 
                             ${(() => {

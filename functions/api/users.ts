@@ -18,6 +18,114 @@ export const onRequestOptions: PagesFunction<Env> = async () => {
   return new Response(null, { status: 204, headers: corsHeaders });
 };
 
+export async function attachPushStatusToUsers(db: any, rows: any[]): Promise<void> {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+
+  for (const row of rows) {
+    row.push_enabled = false;
+    row.push_device_count = 0;
+    row.push_web_count = 0;
+    row.push_fcm_count = 0;
+    row.push_last_updated_at = null;
+  }
+
+  const lookupIds = Array.from(new Set(
+    rows.flatMap((row: any) => [String(row?.id || '').trim(), String(row?.account_id || '').trim()])
+      .filter(Boolean)
+  ));
+  if (lookupIds.length === 0) return;
+
+  const subsByUserId = new Map<string, any[]>();
+  const subsByAccountId = new Map<string, any[]>();
+  const chunkSize = 250;
+
+  try {
+    for (let i = 0; i < lookupIds.length; i += chunkSize) {
+      const chunk = lookupIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const sql = `
+        SELECT id, user_id, account_id, endpoint,
+               CASE
+                 WHEN LOWER(COALESCE(endpoint, '')) LIKE 'fcm://%'
+                   OR LOWER(COALESCE(subscription_json, '')) LIKE '%"type":"fcm"%'
+                   OR LOWER(COALESCE(subscription_json, '')) LIKE '%"type": "fcm"%'
+                   OR LOWER(COALESCE(subscription_json, '')) LIKE '%"fcmtoken"%'
+                 THEN 'fcm'
+                 ELSE 'web'
+               END AS channel,
+               updated_at
+        FROM push_subscriptions
+        WHERE user_id IN (${placeholders}) OR account_id IN (${placeholders})
+      `;
+      const res: any = await db.prepare(sql).bind(...chunk, ...chunk).all();
+      for (const sub of (res?.results || [])) {
+        const uid = String(sub?.user_id || '').trim();
+        const aid = String(sub?.account_id || '').trim();
+        if (uid) {
+          const list = subsByUserId.get(uid) || [];
+          list.push(sub);
+          subsByUserId.set(uid, list);
+        }
+        if (aid) {
+          const list = subsByAccountId.get(aid) || [];
+          list.push(sub);
+          subsByAccountId.set(aid, list);
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback for tenants where push_subscriptions table is not migrated yet.
+    return;
+  }
+
+  for (const row of rows) {
+    const rowId = String(row?.id || '').trim();
+    const accId = String(row?.account_id || '').trim();
+    const seen = new Map<string, any>();
+
+    for (const key of [rowId, accId]) {
+      if (!key) continue;
+      for (const sub of (subsByUserId.get(key) || [])) {
+        const dedupeKey = String(sub?.endpoint || sub?.id || '');
+        if (dedupeKey && !seen.has(dedupeKey)) seen.set(dedupeKey, sub);
+      }
+      for (const sub of (subsByAccountId.get(key) || [])) {
+        const dedupeKey = String(sub?.endpoint || sub?.id || '');
+        if (dedupeKey && !seen.has(dedupeKey)) seen.set(dedupeKey, sub);
+      }
+    }
+
+    let webCount = 0;
+    let fcmCount = 0;
+    let latestUpdated: string | null = null;
+    let latestMs = -1;
+
+    for (const sub of seen.values()) {
+      if (sub?.channel === 'fcm') fcmCount += 1;
+      else webCount += 1;
+      const rawUpdated = sub?.updated_at ? String(sub.updated_at) : '';
+      if (rawUpdated) {
+        const parsedMs = Date.parse(rawUpdated);
+        if (!Number.isNaN(parsedMs)) {
+          if (parsedMs > latestMs) {
+            latestMs = parsedMs;
+            latestUpdated = rawUpdated;
+          }
+        } else if (!latestUpdated || rawUpdated > latestUpdated) {
+          latestUpdated = rawUpdated;
+        }
+      }
+    }
+
+    const totalDevices = webCount + fcmCount;
+    row.push_enabled = totalDevices > 0;
+    row.push_device_count = totalDevices;
+    row.push_web_count = webCount;
+    row.push_fcm_count = fcmCount;
+    row.push_last_updated_at = latestUpdated;
+  }
+}
+
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
   const db = getDatabase(context);
@@ -170,6 +278,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       rows = self ? [self] : [];
       total = rows.length;
       snapshot = rows.length ? String(rows[0].id) : '';
+      await attachPushStatusToUsers(db, rows);
       return new Response(JSON.stringify({
         data: rows, total, limit, offset: 0, has_more: false, snapshot,
         role_scope: 'student', error: null
@@ -243,6 +352,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         code: 'PAGINATION_PAGE_INVALID'
       }), { status: 500, headers: corsHeaders });
     }
+
+    await attachPushStatusToUsers(db, rows);
 
     return new Response(JSON.stringify({
       data: rows,
