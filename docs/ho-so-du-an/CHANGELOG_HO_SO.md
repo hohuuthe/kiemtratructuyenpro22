@@ -38,6 +38,25 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.2-PUSH-DB-MGMT` (Admin chọn và xóa nhiều thông báo trong CSDL ở Trung tâm thông báo đẩy)
+- **Phân loại:** `Bổ sung (Feat) + Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Thao tác xóa hàng loạt bảng `push_notifications` và `push_notification_reads` có kiểm soát RBAC phía server)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Trước đây tab Hộp thư thông báo chỉ hiển thị tối đa 50 tin gần nhất khớp phạm vi inbox cá nhân và bỏ qua tin `'self'` của giáo viên khác hoặc `'explicit'`, khiến Admin không thể duyệt, tìm kiếm hay chọn xóa toàn bộ thông báo đang lưu trong bảng `push_notifications` của CSDL.
+  - Bổ sung chế độ `GET /api/notifications?scope=admin_db` (chỉ Admin — trả `403` cho giáo viên/học sinh) hỗ trợ phân trang (`page`, `pageSize` 10–100), tìm kiếm từ khóa dùng ký tự thoát `ESCAPE '!'` tương thích `convertSqliteToPostgres`, lọc `targetType` (`all`, `role`, `lop`, `lop_list`, `donvi`, `self`, `explicit`) và đếm lượt đã đọc `read_count`.
+  - Nâng cấp `deleteNotificationsAdmin()` tự động chia lô 100 ID/request để Admin có thể chọn qua nhiều trang (>100 bản ghi) và xóa vĩnh viễn khỏi `push_notification_reads` + `push_notifications` (giữ nguyên `push_exam_reminder_logs` để bảo toàn chống gửi lặp cron).
+  - Thêm tab **`🗄️ Quản lý CSDL`** dành riêng cho Admin trong modal **Trung tâm thông báo đẩy** (`src/push-notifications-ui.js`) với thanh tìm kiếm, lọc đối tượng, chọn tất cả trang hiện tại, bỏ chọn, xác nhận xóa nhiều và tự động đồng bộ lại Hộp thư & App Badge.
+- **Tệp / Module mã nguồn chính liên quan:** `functions/api/notifications.ts`, `src/utils/webPushClient.ts`, `src/push-notifications-ui.js`, `tests/web-push.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.2-PUSH-DB-MGMT`.
+  - `03_DANH_MUC_API_VA_LUONG_NGHIEP_VU.md`: Bổ sung đặc tả `GET /api/notifications?scope=admin_db` và chia lô xóa 100 ID/request.
+  - `04_BAO_MAT_TOAN_VEN_VA_KIEM_THU.md`: Cập nhật ma trận RBAC quản lý CSDL thông báo.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `node --import tsx --test tests/web-push.test.ts tests/exam-push-reminders.test.ts` (22/22 pass, gồm test PGlite PostgreSQL thật), `tests/android-apk-system.test.ts` (8/8 pass), `npm run lint`, và `npm run build`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-18] — Phiên bản / Mốc: `v1.0.1-GOVERNANCE` (Thiết lập Quy chế Tự động Cập nhật Hồ sơ)
 - **Phân loại:** `Cập nhật (Update) / Quy trình Kỹ thuật (Governance)`
 - **Mức độ rủi ro:** `P3` (Tài liệu & quy chế phát triển, không thay đổi runtime ứng dụng)

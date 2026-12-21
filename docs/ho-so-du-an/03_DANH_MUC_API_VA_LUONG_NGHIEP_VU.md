@@ -74,7 +74,7 @@ Tất cả endpoint hoạt động dưới đường dẫn `/api/...` (cho tenan
 | `GET` | `/api/push-public-key` | `functions/api/push-public-key.ts` | Công khai | Trả `VAPID_PUBLIC_KEY` để trình duyệt đăng ký `PushManager`. |
 | `GET/POST/DELETE` | `/api/push-subscriptions` | `functions/api/push-subscriptions.ts` | Bearer JWT | Đăng ký / liệt kê / hủy thiết bị nhận Web Push hoặc FCM token. |
 | `POST` | `/api/send-push-notification` | `functions/api/send-push-notification.ts` | `admin` / `teacher` | Gửi thông báo đẩy ngay lập tức (VAPID + FCM HTTP v1) và lưu `push_notifications`. |
-| `GET/POST/DELETE` | `/api/notifications` | `functions/api/notifications.ts` | Bearer JWT | Đọc hộp thư đến, đánh dấu đã đọc, Admin chọn nhiều tin nhắn để xóa. |
+| `GET/POST/DELETE` | `/api/notifications` | `functions/api/notifications.ts` | Bearer JWT | Đọc hộp thư đến, đánh dấu đã đọc; Admin truy vấn toàn bộ CSDL (`?scope=admin_db`, phân trang/tìm kiếm/lọc `targetType`, `ESCAPE '!'`) và chọn xóa nhiều thông báo cùng lịch sử đọc (tự động chia lô 100 ID/request ở client). |
 | `GET/POST` | `/api/exam-push-reminders` | `functions/api/exam-push-reminders.ts` | `PUSH_CRON_SECRET` hoặc `teacher`/`admin` | Xem nhật ký nhắc thi, kích hoạt cron quét khung giờ, hoặc gửi nhắc thủ công cho 1 đề thi. |
 | `GET/POST/PUT/DELETE` | `/api/documents` | `functions/api/documents.ts` | Tùy đối tượng (`public` -> `admin`) | Quản lý liên kết tài liệu học tập (`quan_ly_tai_lieu`). |
 | `GET/POST/PUT/DELETE` | `/api/boards` | `functions/api/boards.ts` | `teacher`/`admin`/Học sinh | Quản lý phòng Bảng tương tác. |

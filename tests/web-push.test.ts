@@ -13,10 +13,19 @@ import {
   encryptWebPushPayload,
   sendWebPushBatch
 } from '../functions/_lib/webPushEdge';
+import { PGlite } from '@electric-sql/pglite';
+import { convertSqliteToPostgres } from '../src/neon-adapter';
 import { ensurePushNotificationTables, sanitizeNotificationUrl } from '../functions/_lib/pushSchema';
-import { onRequestDelete as deleteNotificationsHandler } from '../functions/api/notifications';
+import {
+  onRequestGet as getNotificationsHandler,
+  onRequestDelete as deleteNotificationsHandler
+} from '../functions/api/notifications';
 import { signAuthSession } from '../functions/api/exam/utils';
-import { chunkSubscriptionsForCloudflare, CLOUDFLARE_FREE_SAFE_BATCH_SIZE } from '../src/utils/webPushClient';
+import {
+  chunkSubscriptionsForCloudflare,
+  CLOUDFLARE_FREE_SAFE_BATCH_SIZE,
+  deleteNotificationsAdmin
+} from '../src/utils/webPushClient';
 
 async function generateVapidKeyPair() {
   const kp = await crypto.subtle.generateKey(
@@ -513,5 +522,220 @@ test('DELETE /api/notifications enforces Admin RBAC, validates batch IDs, and de
   assert.deepEqual(readsDeletedFor, ['n-1', 'n-3']);
   assert.equal(okJson.data?.items?.length, 1);
   assert.equal(okJson.data?.items?.[0]?.id, 'n-2');
+});
+
+function createPgliteD1Adapter(pg: PGlite, connectionUrl: string) {
+  return {
+    connectionUrl,
+    prepare(sql: string) {
+      const pgSql = convertSqliteToPostgres(sql);
+      const exec = async (args: any[]) => {
+        const res = await pg.query(pgSql, args);
+        return {
+          results: res.rows || [],
+          meta: { changes: Number(res.affectedRows ?? res.rows?.length ?? 0) }
+        };
+      };
+      return {
+        first: async () => (await exec([])).results[0] ?? null,
+        all: async () => exec([]),
+        run: async () => exec([]),
+        bind(...args: any[]) {
+          return {
+            first: async () => (await exec(args)).results[0] ?? null,
+            all: async () => exec(args),
+            run: async () => exec(args)
+          };
+        }
+      };
+    }
+  };
+}
+
+test('PostgreSQL integration: GET /api/notifications?scope=admin_db + bulk DELETE manages all DB notifications safely with RBAC', async () => {
+  const pg = new PGlite();
+  await pg.exec(`
+    CREATE TABLE accounts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      username TEXT,
+      password TEXT,
+      role TEXT,
+      is_active INTEGER,
+      expiry_date TEXT
+    );
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      full_name TEXT,
+      target_audience TEXT,
+      donvi TEXT,
+      lop TEXT,
+      is_vip INTEGER DEFAULT 0,
+      is_active INTEGER DEFAULT 1,
+      expiry_date TEXT
+    );
+    INSERT INTO accounts (id, user_id, username, password, role, is_active) VALUES
+      ('adm-pg', 'adm-pg', 'admin', 'pbkdf2:sha256:100000:aa:bb', 'admin', 1),
+      ('gv-pg', 'gv-pg', 'teacher', 'pbkdf2:sha256:100000:cc:dd', 'teacher', 1);
+    INSERT INTO users (id, full_name, target_audience, donvi, lop, is_active) VALUES
+      ('adm-pg', 'Quản trị viên', 'Quản trị viên', '', '', 1),
+      ('gv-pg', 'Giáo viên A', 'Giáo viên', 'THPT A', '', 1);
+  `);
+
+  const db = createPgliteD1Adapter(pg, 'postgres://pglite-admin-db-' + Date.now());
+  await ensurePushNotificationTables(db);
+
+  // Seed diverse notification types including teacher self-test & explicit batch
+  await pg.exec(`
+    INSERT INTO push_notifications (id, title, body, url, tag, sender_id, sender_name, sender_role, target_type, target_value, sent_count, failed_count, expired_count, created_at) VALUES
+      ('db-1', 'Thông báo toàn trường', 'Lịch họp đầu tuần', '/?open_notifications=1', 'all', 'adm-pg', 'Admin', 'admin', 'all', '', 20, 1, 0, '2026-12-10T08:00:00Z'),
+      ('db-2', 'Thử nghiệm riêng GV', 'Test cá nhân 100% đạt', '/?open_notifications=1', 'self-test', 'gv-pg', 'Giáo viên A', 'teacher', 'self', 'gv-pg', 1, 0, 0, '2026-12-11T08:00:00Z'),
+      ('db-3', 'Nhắc thi Toán 12A1', 'Hạn cuối tối nay', '/?open_notifications=1', 'exam_reminder', 'system-cron', 'Hệ thống', 'admin', 'lop_list', '12A1, 12A2', 45, 0, 2, '2026-12-12T08:00:00Z'),
+      ('db-4', 'Thông báo chỉ định', 'Gửi theo danh sách thiết bị', '/?open_notifications=1', 'explicit', 'adm-pg', 'Admin', 'admin', 'explicit', '', 3, 0, 0, '2026-12-13T08:00:00Z');
+    INSERT INTO push_notification_reads (notification_id, user_id, read_at) VALUES
+      ('db-1', 'hs-1', '2026-12-10T09:00:00Z'),
+      ('db-1', 'hs-2', '2026-12-10T09:05:00Z'),
+      ('db-3', 'hs-1', '2026-12-12T09:00:00Z');
+  `);
+
+  const secret = 'pg-notif-admin-db-secret-2026-xyz123456';
+  const adminAccount = {
+    id: 'adm-pg',
+    user_id: 'adm-pg',
+    username: 'admin',
+    password: 'pbkdf2:sha256:100000:aa:bb',
+    role: 'admin',
+    is_active: 1,
+    expiry_date: null,
+    full_name: 'Quản trị viên',
+    target_audience: 'Quản trị viên',
+    donvi: '',
+    lop: '',
+    profile_vip: 0,
+    profile_active: 1,
+    profile_expiry_date: null
+  };
+  const teacherAccount = {
+    id: 'gv-pg',
+    user_id: 'gv-pg',
+    username: 'teacher',
+    password: 'pbkdf2:sha256:100000:cc:dd',
+    role: 'teacher',
+    is_active: 1,
+    expiry_date: null,
+    full_name: 'Giáo viên A',
+    target_audience: 'Giáo viên',
+    donvi: 'THPT A',
+    lop: '',
+    profile_vip: 0,
+    profile_active: 1,
+    profile_expiry_date: null
+  };
+  const adminToken = await signAuthSession(adminAccount, { id: 'adm-pg', role: 'admin', target_audience: 'Quản trị viên' }, secret, db.connectionUrl);
+  const teacherToken = await signAuthSession(teacherAccount, { id: 'gv-pg', role: 'teacher', target_audience: 'Giáo viên' }, secret, db.connectionUrl);
+
+  // 1. Non-admin (teacher) cannot query scope=admin_db -> 403
+  const forbiddenGet = await getNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications?scope=admin_db', {
+      headers: { Authorization: `Bearer ${teacherToken}` }
+    }),
+    env: { DB: db, JWT_SECRET: secret }
+  } as any);
+  assert.equal(forbiddenGet.status, 403);
+
+  // 2. Admin queries all DB notifications (includes teacher 'self' & 'explicit' & 'lop_list')
+  const adminGetAll = await getNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications?scope=admin_db&page=1&pageSize=10', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    }),
+    env: { DB: db, JWT_SECRET: secret }
+  } as any);
+  assert.equal(adminGetAll.status, 200);
+  const allJson: any = await adminGetAll.json();
+  assert.equal(allJson.data.totalAll, 4);
+  assert.equal(allJson.data.total, 4);
+  assert.deepEqual(allJson.data.items.map((x: any) => x.id), ['db-4', 'db-3', 'db-2', 'db-1']);
+  const db1 = allJson.data.items.find((x: any) => x.id === 'db-1');
+  assert.equal(db1.readCount, 2);
+
+  // 3. Search with literal '%' character safely escaped + targetType filter
+  const searchGet = await getNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications?scope=admin_db&q=100%25&targetType=self', {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    }),
+    env: { DB: db, JWT_SECRET: secret }
+  } as any);
+  assert.equal(searchGet.status, 200);
+  const searchJson: any = await searchGet.json();
+  assert.equal(searchJson.data.totalAll, 4);
+  assert.equal(searchJson.data.total, 1);
+  assert.equal(searchJson.data.items[0].id, 'db-2');
+
+  // 4. Bulk delete selected DB items across diverse targetTypes
+  const delRes = await deleteNotificationsHandler({
+    request: new Request('https://testpro.id.vn/api/notifications', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ids: ['db-1', 'db-2', 'db-4'] })
+    }),
+    env: { DB: db, JWT_SECRET: secret }
+  } as any);
+  assert.equal(delRes.status, 200);
+  const delJson: any = await delRes.json();
+  assert.equal(delJson.data.deletedCount, 3);
+
+  // Verify DB state directly in PostgreSQL
+  const remainRows = await pg.query('SELECT id FROM push_notifications ORDER BY id');
+  assert.deepEqual(remainRows.rows.map((r: any) => r.id), ['db-3']);
+  const remainReads = await pg.query('SELECT notification_id FROM push_notification_reads ORDER BY notification_id');
+  assert.deepEqual(remainReads.rows.map((r: any) => r.notification_id), ['db-3']);
+
+  await pg.close();
+});
+
+test('deleteNotificationsAdmin chunks selections over 100 IDs into sequential 100-item DELETE batches', async () => {
+  const origFetch = globalThis.fetch;
+  const origWindow = (globalThis as any).window;
+  const origLocalStorage = (globalThis as any).localStorage;
+
+  const sentBatches: string[][] = [];
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (k === 'auth_token' ? 'fake-admin-jwt' : null)
+  };
+  (globalThis as any).window = {};
+  globalThis.fetch = (async (_url: any, init?: any) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    sentBatches.push(body.ids);
+    return new Response(
+      JSON.stringify({
+        data: { items: [], unreadCount: 0, deletedCount: body.ids.length },
+        error: null
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as any;
+
+  try {
+    const ids = Array.from({ length: 125 }, (_, i) => `notif-${i + 1}`);
+    const res = await deleteNotificationsAdmin(ids);
+    assert.equal(res.ok, true);
+    assert.equal(res.deletedCount, 125);
+    assert.equal(sentBatches.length, 2);
+    assert.equal(sentBatches[0].length, 100);
+    assert.equal(sentBatches[1].length, 25);
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as any).window = origWindow;
+    (globalThis as any).localStorage = origLocalStorage;
+  }
+});
+
+test('Push Notification Center UI includes Admin DB management tab for multi-select & delete', () => {
+  const uiJs = fs.readFileSync(path.resolve('src/push-notifications-ui.js'), 'utf8');
+  assert.match(uiJs, /switchTab\('db_admin'\)/);
+  assert.match(uiJs, /renderDbAdminTab\(\)/);
+  assert.match(uiJs, /toggleSelectAllDbPage\(\)/);
+  assert.match(uiJs, /confirmDeleteSelectedDbNotifications\(\)/);
+  assert.match(uiJs, /fetchAdminDbNotifications/);
 });
 

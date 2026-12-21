@@ -20,6 +20,7 @@ import {
   requestPendingNotifClickFromSw,
   fetchPushSubscriptionsOverview,
   fetchNotificationsInbox,
+  fetchAdminDbNotifications,
   markNotificationRead,
   deleteNotificationsAdmin,
   dispatchChunkedWebPush,
@@ -89,10 +90,14 @@ function formatTargetBadge(targetType, targetValue) {
       return `👥 Nhóm ${targetValue || ''}`;
     case 'lop':
       return `🏫 Lớp ${targetValue || ''}`;
+    case 'lop_list':
+      return `🏫 Nhiều lớp: ${targetValue || ''}`;
     case 'donvi':
       return `🏢 Đơn vị ${targetValue || ''}`;
     case 'self':
       return '🧪 Thử nghiệm cá nhân';
+    case 'explicit':
+      return '🎯 Thiết bị chỉ định';
     default:
       return '🔔 Thông báo';
   }
@@ -252,6 +257,20 @@ class PushNotificationController {
     this.selectedNotificationIds = new Set();
     this.isDeletingNotifications = false;
     this.pendingDeleteConfirm = false;
+
+    this.dbNotifications = [];
+    this.dbTotal = 0;
+    this.dbTotalAll = 0;
+    this.dbPage = 1;
+    this.dbPageSize = 25;
+    this.dbTotalPages = 1;
+    this.dbSearchQuery = '';
+    this.dbTargetTypeFilter = '';
+    this.dbIsLoading = false;
+    this.dbHasLoadedOnce = false;
+    this.dbError = '';
+    this.selectedDbNotificationIds = new Set();
+    this.pendingDbDeleteConfirm = false;
 
     this.isNativeAndroid = isNativeAndroidApk();
     this.nativeNotifPermission = {
@@ -540,7 +559,10 @@ class PushNotificationController {
   }
 
   isAdmin() {
-    return Boolean(window.isAdminLoggedIn);
+    return Boolean(
+      window.isAdminLoggedIn ||
+      String(window.currentUser?.role || '').trim().toLowerCase() === 'admin'
+    );
   }
 
   attachServiceWorkerListeners() {
@@ -611,6 +633,15 @@ class PushNotificationController {
       this.knownUnreadIds.clear();
       this.selectedNotificationIds.clear();
       this.pendingDeleteConfirm = false;
+      this.dbNotifications = [];
+      this.dbTotal = 0;
+      this.dbTotalAll = 0;
+      this.dbPage = 1;
+      this.dbTotalPages = 1;
+      this.dbHasLoadedOnce = false;
+      this.dbError = '';
+      this.selectedDbNotificationIds.clear();
+      this.pendingDbDeleteConfirm = false;
       this.overview = null;
       this.deviceEndpoint = '';
       if (this.isNativeAndroid) {
@@ -772,9 +803,13 @@ class PushNotificationController {
   }
 
   async openModal(options = {}) {
-    if (options.tab === 'compose' && this.canComposePush()) {
+    if (options.tab === 'db_admin' && this.isAdmin()) {
+      this.activeTab = 'db_admin';
+    } else if (options.tab === 'compose' && this.canComposePush()) {
       this.activeTab = 'compose';
     } else if (options.tab === 'inbox') {
+      this.activeTab = 'inbox';
+    } else if (this.activeTab === 'db_admin' && !this.isAdmin()) {
       this.activeTab = 'inbox';
     }
     if (options.highlightNotifId) {
@@ -785,10 +820,14 @@ class PushNotificationController {
     this.isLoading = true;
     this.renderModal();
 
-    await Promise.allSettled([
+    const tasks = [
       this.refreshDeviceState(),
       this.refreshInbox()
-    ]);
+    ];
+    if (this.activeTab === 'db_admin' && this.isAdmin()) {
+      tasks.push(this.refreshAdminDbNotifications());
+    }
+    await Promise.allSettled(tasks);
 
     // Auto mark highlighted notification as read
     if (this.highlightNotifId && this.isLoggedIn()) {
@@ -814,6 +853,8 @@ class PushNotificationController {
     this.highlightNotifId = '';
     this.selectedNotificationIds.clear();
     this.pendingDeleteConfirm = false;
+    this.selectedDbNotificationIds.clear();
+    this.pendingDbDeleteConfirm = false;
     const root = document.getElementById('push-notification-modal-root');
     if (root) root.innerHTML = '';
   }
@@ -825,8 +866,12 @@ class PushNotificationController {
 
   switchTab(tab) {
     if (tab === 'compose' && !this.canComposePush()) return;
+    if (tab === 'db_admin' && !this.isAdmin()) return;
     this.activeTab = tab;
     this.renderModal();
+    if (tab === 'db_admin' && this.isAdmin()) {
+      void this.refreshAdminDbNotifications();
+    }
   }
 
   async handleEnablePush() {
@@ -1147,15 +1192,174 @@ class PushNotificationController {
         this.notifications = res.items;
         this.unreadCount = res.unreadCount;
         this.selectedNotificationIds.clear();
+        idsToDelete.forEach((id) => this.selectedDbNotificationIds.delete(id));
         this.pendingDeleteConfirm = false;
         this.updateHeaderIndicators();
         await syncAppBadgeToSw(this.unreadCount);
+        if (this.dbHasLoadedOnce) {
+          void this.refreshAdminDbNotifications();
+        }
         if (typeof window.showToast === 'function') {
           window.showToast(`🗑️ Đã xóa ${res.deletedCount || idsToDelete.length} tin nhắn thông báo.`, 'success');
         }
       } else {
         if (typeof window.showToast === 'function') {
           window.showToast(res.error || 'Không thể xóa tin nhắn thông báo.', 'error');
+        }
+      }
+    } finally {
+      this.isDeletingNotifications = false;
+      this.renderModal();
+    }
+  }
+
+  async refreshAdminDbNotifications() {
+    if (!this.isAdmin() || !this.isLoggedIn()) return;
+    this.dbIsLoading = true;
+    this.dbError = '';
+    if (this.isOpen && this.activeTab === 'db_admin') {
+      this.renderModal();
+    }
+    try {
+      const res = await fetchAdminDbNotifications({
+        page: this.dbPage,
+        pageSize: this.dbPageSize,
+        q: this.dbSearchQuery,
+        targetType: this.dbTargetTypeFilter
+      });
+      if (res.ok) {
+        this.dbNotifications = res.items;
+        this.dbTotal = res.total;
+        this.dbTotalAll = res.totalAll;
+        this.dbPage = res.page;
+        this.dbPageSize = res.pageSize;
+        this.dbTotalPages = res.totalPages;
+        this.dbHasLoadedOnce = true;
+      } else {
+        this.dbError = res.error || 'Không thể tải danh sách thông báo từ CSDL.';
+      }
+    } finally {
+      this.dbIsLoading = false;
+      if (this.isOpen) {
+        this.renderModal();
+      }
+    }
+  }
+
+  submitDbSearch(event) {
+    if (event) event.preventDefault();
+    if (!this.isAdmin()) return;
+    const inputEl = document.getElementById('push-db-search-input');
+    this.dbSearchQuery = String(inputEl?.value ?? this.dbSearchQuery).trim();
+    this.dbPage = 1;
+    void this.refreshAdminDbNotifications();
+  }
+
+  resetDbFilters() {
+    if (!this.isAdmin()) return;
+    this.dbSearchQuery = '';
+    this.dbTargetTypeFilter = '';
+    this.dbPage = 1;
+    void this.refreshAdminDbNotifications();
+  }
+
+  setDbTargetFilter(val) {
+    if (!this.isAdmin()) return;
+    this.dbTargetTypeFilter = String(val || '').trim();
+    this.dbPage = 1;
+    void this.refreshAdminDbNotifications();
+  }
+
+  setDbPageSize(val) {
+    if (!this.isAdmin()) return;
+    const parsed = Number(val || 25) || 25;
+    this.dbPageSize = Math.max(10, Math.min(100, Math.floor(parsed)));
+    this.dbPage = 1;
+    void this.refreshAdminDbNotifications();
+  }
+
+  goToDbPage(page) {
+    if (!this.isAdmin() || this.dbIsLoading) return;
+    const target = Math.max(1, Math.min(this.dbTotalPages || 1, Math.floor(Number(page || 1) || 1)));
+    if (target === this.dbPage) return;
+    this.dbPage = target;
+    void this.refreshAdminDbNotifications();
+  }
+
+  toggleSelectDbNotification(notificationId) {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const id = String(notificationId || '').trim();
+    if (!id) return;
+    if (this.selectedDbNotificationIds.has(id)) {
+      this.selectedDbNotificationIds.delete(id);
+    } else {
+      this.selectedDbNotificationIds.add(id);
+    }
+    if (this.selectedDbNotificationIds.size === 0) {
+      this.pendingDbDeleteConfirm = false;
+    }
+    this.renderModal();
+  }
+
+  toggleSelectAllDbPage() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const pageIds = (this.dbNotifications || []).map((n) => String(n.id)).filter(Boolean);
+    const allPageSelected = pageIds.length > 0 && pageIds.every((id) => this.selectedDbNotificationIds.has(id));
+    if (allPageSelected) {
+      pageIds.forEach((id) => this.selectedDbNotificationIds.delete(id));
+      if (this.selectedDbNotificationIds.size === 0) {
+        this.pendingDbDeleteConfirm = false;
+      }
+    } else {
+      pageIds.forEach((id) => this.selectedDbNotificationIds.add(id));
+    }
+    this.renderModal();
+  }
+
+  clearDbSelection() {
+    if (this.isDeletingNotifications) return;
+    this.selectedDbNotificationIds.clear();
+    this.pendingDbDeleteConfirm = false;
+    this.renderModal();
+  }
+
+  requestDeleteSelectedDbNotifications() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    if (this.selectedDbNotificationIds.size === 0) return;
+    this.pendingDbDeleteConfirm = true;
+    this.renderModal();
+  }
+
+  cancelDeleteSelectedDbNotifications() {
+    if (this.isDeletingNotifications) return;
+    this.pendingDbDeleteConfirm = false;
+    this.renderModal();
+  }
+
+  async confirmDeleteSelectedDbNotifications() {
+    if (!this.isAdmin() || this.isDeletingNotifications) return;
+    const idsToDelete = Array.from(this.selectedDbNotificationIds);
+    if (idsToDelete.length === 0) return;
+
+    this.isDeletingNotifications = true;
+    this.renderModal();
+    try {
+      const res = await deleteNotificationsAdmin(idsToDelete);
+      if (res.ok) {
+        this.notifications = res.items;
+        this.unreadCount = res.unreadCount;
+        this.selectedDbNotificationIds.clear();
+        idsToDelete.forEach((id) => this.selectedNotificationIds.delete(id));
+        this.pendingDbDeleteConfirm = false;
+        this.updateHeaderIndicators();
+        await syncAppBadgeToSw(this.unreadCount);
+        await this.refreshAdminDbNotifications();
+        if (typeof window.showToast === 'function') {
+          window.showToast(`🗑️ Đã xóa vĩnh viễn ${res.deletedCount || idsToDelete.length} thông báo khỏi CSDL.`, 'success');
+        }
+      } else {
+        if (typeof window.showToast === 'function') {
+          window.showToast(res.error || 'Không thể xóa thông báo khỏi CSDL.', 'error');
         }
       }
     } finally {
@@ -1899,10 +2103,213 @@ class PushNotificationController {
     `;
   }
 
+  renderDbAdminTab() {
+    if (!this.isLoggedIn() || !this.isAdmin()) {
+      return `
+        <div class="py-10 text-center text-sm text-rose-700 font-bold">
+          🛡️ Chỉ Quản trị viên mới có quyền quản lý thông báo trong cơ sở dữ liệu.
+        </div>
+      `;
+    }
+
+    const pageItems = Array.isArray(this.dbNotifications) ? this.dbNotifications : [];
+    const pageIds = pageItems.map((n) => String(n.id)).filter(Boolean);
+    const selectedCount = this.selectedDbNotificationIds.size;
+    const pageSelectedCount = pageIds.filter((id) => this.selectedDbNotificationIds.has(id)).length;
+    const allPageSelected = pageIds.length > 0 && pageSelectedCount === pageIds.length;
+    const hasFilter = Boolean(this.dbSearchQuery || this.dbTargetTypeFilter);
+
+    return `
+      <div class="space-y-2.5">
+        <!-- Summary + Search/Filter -->
+        <div class="p-2.5 sm:p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-black text-slate-900">🗄️ Kho thông báo trong CSDL</span>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold border border-emerald-200">
+                Tổng CSDL: ${this.dbTotalAll}
+              </span>
+              ${hasFilter ? `
+                <span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold border border-sky-200">
+                  Khớp lọc: ${this.dbTotal}
+                </span>
+              ` : ''}
+            </div>
+            <div class="flex items-center gap-1.5">
+              <label class="text-[11px] font-semibold text-slate-600" for="push-db-pagesize-select">Hiển thị:</label>
+              <select
+                id="push-db-pagesize-select"
+                onchange="window.pushNotificationController.setDbPageSize(this.value)"
+                class="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="20" ${this.dbPageSize === 20 ? 'selected' : ''}>20 / trang</option>
+                <option value="25" ${this.dbPageSize === 25 ? 'selected' : ''}>25 / trang</option>
+                <option value="50" ${this.dbPageSize === 50 ? 'selected' : ''}>50 / trang</option>
+                <option value="100" ${this.dbPageSize === 100 ? 'selected' : ''}>100 / trang</option>
+              </select>
+            </div>
+          </div>
+
+          <form onsubmit="window.pushNotificationController.submitDbSearch(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+            <input
+              id="push-db-search-input"
+              type="text"
+              value="${escapeHtml(this.dbSearchQuery)}"
+              oninput="window.pushNotificationController.dbSearchQuery = this.value"
+              placeholder="Tìm tiêu đề, nội dung, người gửi, lớp, ID..."
+              class="sm:col-span-6 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:border-emerald-500 focus:outline-none"
+            >
+            <select
+              onchange="window.pushNotificationController.setDbTargetFilter(this.value)"
+              class="sm:col-span-4 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none"
+            >
+              <option value="" ${this.dbTargetTypeFilter === '' ? 'selected' : ''}>Tất cả đối tượng gửi</option>
+              <option value="all" ${this.dbTargetTypeFilter === 'all' ? 'selected' : ''}>🌐 Toàn hệ thống (all)</option>
+              <option value="role" ${this.dbTargetTypeFilter === 'role' ? 'selected' : ''}>👥 Theo vai trò (role)</option>
+              <option value="lop" ${this.dbTargetTypeFilter === 'lop' ? 'selected' : ''}>🏫 Theo lớp (lop)</option>
+              <option value="lop_list" ${this.dbTargetTypeFilter === 'lop_list' ? 'selected' : ''}>🏫 Nhắc đề nhiều lớp (lop_list)</option>
+              <option value="donvi" ${this.dbTargetTypeFilter === 'donvi' ? 'selected' : ''}>🏢 Theo đơn vị (donvi)</option>
+              <option value="self" ${this.dbTargetTypeFilter === 'self' ? 'selected' : ''}>🧪 Thử nghiệm (self)</option>
+              <option value="explicit" ${this.dbTargetTypeFilter === 'explicit' ? 'selected' : ''}>🎯 Chỉ định (explicit)</option>
+            </select>
+            <div class="sm:col-span-2 flex items-center gap-1">
+              <button type="submit" class="flex-1 py-1.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer">
+                Tìm
+              </button>
+              ${hasFilter ? `
+                <button type="button" onclick="window.pushNotificationController.resetDbFilters()" class="py-1.5 px-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold transition cursor-pointer" title="Xóa bộ lọc">
+                  ✕
+                </button>
+              ` : ''}
+            </div>
+          </form>
+        </div>
+
+        <!-- Bulk Selection Toolbar -->
+        <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div class="flex items-center gap-2">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-slate-700 hover:text-emerald-800">
+              <input
+                type="checkbox"
+                ${allPageSelected ? 'checked' : ''}
+                ${this.isDeletingNotifications || pageItems.length === 0 ? 'disabled' : ''}
+                onchange="window.pushNotificationController.toggleSelectAllDbPage()"
+                class="w-3.5 h-3.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer accent-rose-600"
+              >
+              <span>Chọn trang này (${pageItems.length})</span>
+            </label>
+            ${selectedCount > 0 ? `
+              <span class="text-[11px] font-extrabold text-rose-700">• Đã chọn ${selectedCount}</span>
+            ` : ''}
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            ${selectedCount > 0 ? `
+              <button type="button" onclick="window.pushNotificationController.clearDbSelection()" ${this.isDeletingNotifications ? 'disabled' : ''} class="text-[11px] font-bold text-slate-500 hover:text-slate-700 hover:underline cursor-pointer disabled:opacity-50">
+                Bỏ chọn
+              </button>
+              <button type="button" onclick="window.pushNotificationController.requestDeleteSelectedDbNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-bold shadow-xs transition cursor-pointer">
+                🗑️ Xóa khỏi CSDL (${selectedCount})
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${this.pendingDbDeleteConfirm && selectedCount > 0 ? `
+          <div class="p-2.5 sm:p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
+            <p class="text-xs font-bold text-rose-900">
+              ⚠️ Xác nhận xóa vĩnh viễn <span class="underline">${selectedCount} thông báo</span> khỏi cơ sở dữ liệu (<code>push_notifications</code> &amp; lịch sử đã đọc)? Thao tác này không thể hoàn tác.
+            </p>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="window.pushNotificationController.cancelDeleteSelectedDbNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition cursor-pointer disabled:opacity-50">
+                Hủy
+              </button>
+              <button type="button" onclick="window.pushNotificationController.confirmDeleteSelectedDbNotifications()" ${this.isDeletingNotifications ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition cursor-pointer">
+                ${this.isDeletingNotifications ? '⏳ Đang xóa...' : `✓ Xóa vĩnh viễn (${selectedCount})`}
+              </button>
+            </div>
+          </div>
+        ` : ''}
+
+        ${this.dbError ? `
+          <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+            ❌ ${escapeHtml(this.dbError)}
+          </div>
+        ` : ''}
+
+        ${this.dbIsLoading ? `
+          <div class="py-10 text-center text-slate-500 text-sm">
+            ⏳ Đang truy vấn bảng <code>push_notifications</code> trong CSDL...
+          </div>
+        ` : pageItems.length === 0 ? `
+          <div class="py-8 text-center space-y-1.5 bg-slate-50 rounded-2xl border border-slate-200">
+            <div class="text-2xl">📭</div>
+            <p class="text-sm font-bold text-slate-700">Không có thông báo nào trong CSDL khớp bộ lọc</p>
+            ${hasFilter ? `<button type="button" onclick="window.pushNotificationController.resetDbFilters()" class="mt-1 px-3 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer">Xem toàn bộ</button>` : ''}
+          </div>
+        ` : `
+          <div class="space-y-1.5">
+            ${pageItems.map((item) => {
+              const itemId = String(item.id);
+              const isSelected = this.selectedDbNotificationIds.has(itemId);
+              return `
+                <div class="px-2.5 py-2 sm:px-3 rounded-xl border ${isSelected ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-300' : 'bg-white border-slate-200'} transition">
+                  <div class="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      ${isSelected ? 'checked' : ''}
+                      ${this.isDeletingNotifications ? 'disabled' : ''}
+                      onchange="window.pushNotificationController.toggleSelectDbNotification('${escapeHtml(itemId)}')"
+                      aria-label="Chọn thông báo CSDL để xóa"
+                      class="mt-0.5 w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer accent-rose-600 shrink-0"
+                    >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-start gap-1.5 min-w-0 flex-1">
+                          ${renderNotificationTitleIcon(item)}
+                          <h4 class="text-[13px] font-extrabold text-slate-900 leading-tight break-words min-w-0 flex-1">${escapeHtml(item.title)}</h4>
+                        </div>
+                        <span class="text-[10px] font-mono text-slate-400 shrink-0" title="${escapeHtml(itemId)}">${escapeHtml(itemId.slice(0, 14))}${itemId.length > 14 ? '…' : ''}</span>
+                      </div>
+                      <p class="mt-0.5 text-xs text-slate-700 whitespace-pre-line break-words leading-snug line-clamp-2">${escapeHtml(item.body)}</p>
+                      <div class="mt-1.5 pt-1 border-t border-slate-200/60 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500 leading-tight">
+                        <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span class="font-semibold text-slate-700">👤 ${escapeHtml(item.senderName)}</span>
+                          <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">${escapeHtml(formatTargetBadge(item.targetType, item.targetValue))}</span>
+                          <span class="text-emerald-700 font-semibold">Gửi: ${Number(item.sentCount || 0)}${Number(item.failedCount || 0) > 0 ? ` • Lỗi: ${item.failedCount}` : ''}</span>
+                          <span class="text-sky-700 font-semibold">Đã đọc: ${Number(item.readCount || 0)}</span>
+                        </div>
+                        <span class="shrink-0">🕒 ${escapeHtml(formatNotifTime(item.createdAt))}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+
+        ${this.dbTotalPages > 1 ? `
+          <div class="flex items-center justify-between gap-2 pt-1 text-xs">
+            <button type="button" onclick="window.pushNotificationController.goToDbPage(${this.dbPage - 1})" ${this.dbPage <= 1 || this.dbIsLoading ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-45 border border-slate-300 font-bold text-slate-700 cursor-pointer">
+              ← Trước
+            </button>
+            <span class="font-bold text-slate-600">
+              Trang ${this.dbPage} / ${this.dbTotalPages} (${this.dbTotal} bản ghi)
+            </span>
+            <button type="button" onclick="window.pushNotificationController.goToDbPage(${this.dbPage + 1})" ${this.dbPage >= this.dbTotalPages || this.dbIsLoading ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-45 border border-slate-300 font-bold text-slate-700 cursor-pointer">
+              Sau →
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
   renderModal() {
     if (!this.isOpen) return;
     const root = this.ensureModalRoot();
     const canCompose = this.canComposePush();
+    const isAdmin = this.isAdmin();
 
     root.innerHTML = `
       <div class="fixed inset-0 z-[9999998] flex items-stretch sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Trung tâm thông báo đẩy">
@@ -1925,12 +2332,17 @@ class PushNotificationController {
 
           ${canCompose ? `
             <div class="px-2.5 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5 shrink-0">
-              <button type="button" onclick="window.pushNotificationController.switchTab('inbox')" class="flex-1 py-1.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'inbox' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
-                📥 Hộp thư thông báo ${this.unreadCount > 0 ? `(${this.unreadCount})` : ''}
+              <button type="button" onclick="window.pushNotificationController.switchTab('inbox')" class="flex-1 py-1.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer truncate ${this.activeTab === 'inbox' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+                📥 Hộp thư ${this.unreadCount > 0 ? `(${this.unreadCount})` : ''}
               </button>
-              <button type="button" onclick="window.pushNotificationController.switchTab('compose')" class="flex-1 py-1.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${this.activeTab === 'compose' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
-                📢 Gửi thông báo đẩy
+              <button type="button" onclick="window.pushNotificationController.switchTab('compose')" class="flex-1 py-1.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer truncate ${this.activeTab === 'compose' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+                📢 Gửi thông báo
               </button>
+              ${isAdmin ? `
+                <button type="button" onclick="window.pushNotificationController.switchTab('db_admin')" class="flex-1 py-1.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer truncate ${this.activeTab === 'db_admin' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}">
+                  🗄️ Quản lý CSDL
+                </button>
+              ` : ''}
             </div>
           ` : ''}
 
@@ -1938,7 +2350,11 @@ class PushNotificationController {
           <div class="px-2.5 py-2 sm:px-4 sm:py-3 overflow-y-auto flex-1 space-y-2.5 custom-scrollbar">
             ${this.showDeviceStatusPanel ? this.renderDeviceStatusSection() : this.renderNativeAndroidPromptBanner()}
             <div>
-              ${this.activeTab === 'compose' && canCompose ? this.renderComposeTab() : this.renderInboxTab()}
+              ${this.activeTab === 'db_admin' && isAdmin
+                ? this.renderDbAdminTab()
+                : this.activeTab === 'compose' && canCompose
+                  ? this.renderComposeTab()
+                  : this.renderInboxTab()}
             </div>
           </div>
 

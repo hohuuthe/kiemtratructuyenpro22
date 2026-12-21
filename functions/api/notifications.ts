@@ -130,11 +130,154 @@ async function queryUserNotifications(db: any, user: any) {
   return { items, unreadCount };
 }
 
+const ALLOWED_ADMIN_TARGET_TYPES = new Set([
+  'all',
+  'role',
+  'lop',
+  'lop_list',
+  'donvi',
+  'self',
+  'explicit'
+]);
+
+function escapeSqlLikePattern(value: string): string {
+  return String(value || '').replace(/[!%_]/g, (ch) => '!' + ch);
+}
+
+async function queryAdminDatabaseNotifications(
+  db: any,
+  opts: {
+    page?: number;
+    pageSize?: number;
+    q?: string;
+    targetType?: string;
+  }
+) {
+  const page = Math.max(1, Math.floor(Number(opts.page || 1) || 1));
+  const pageSize = Math.max(10, Math.min(100, Math.floor(Number(opts.pageSize || 25) || 25)));
+  const q = String(opts.q || '').trim().slice(0, 120);
+  const targetType = String(opts.targetType || '').trim().toLowerCase();
+
+  const whereParts: string[] = [];
+  const params: any[] = [];
+
+  if (targetType && ALLOWED_ADMIN_TARGET_TYPES.has(targetType)) {
+    whereParts.push(`n.target_type = ?`);
+    params.push(targetType);
+  }
+
+  if (q) {
+    const likePattern = `%${escapeSqlLikePattern(q.toLowerCase())}%`;
+    whereParts.push(
+      `(LOWER(COALESCE(n.title, '')) LIKE ? ESCAPE '!' OR ` +
+      `LOWER(COALESCE(n.body, '')) LIKE ? ESCAPE '!' OR ` +
+      `LOWER(COALESCE(n.sender_name, '')) LIKE ? ESCAPE '!' OR ` +
+      `LOWER(COALESCE(n.target_value, '')) LIKE ? ESCAPE '!' OR ` +
+      `LOWER(COALESCE(n.id, '')) LIKE ? ESCAPE '!' OR ` +
+      `LOWER(COALESCE(n.tag, '')) LIKE ? ESCAPE '!')`
+    );
+    params.push(likePattern, likePattern, likePattern, likePattern, likePattern, likePattern);
+  }
+
+  const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+
+  const totalAllRow = await db
+    .prepare(`SELECT COUNT(*) AS cnt FROM push_notifications`)
+    .first();
+  const totalAll = Number(totalAllRow?.cnt || 0);
+
+  let total = totalAll;
+  if (whereParts.length > 0) {
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM push_notifications n ${whereSql}`)
+      .bind(...params)
+      .first();
+    total = Number(countRow?.cnt || 0);
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const offset = (safePage - 1) * pageSize;
+
+  const listSql = `
+    SELECT
+      n.id, n.title, n.body, n.url, n.tag,
+      n.sender_id, n.sender_name, n.sender_role,
+      n.target_type, n.target_value,
+      n.sent_count, n.failed_count, n.expired_count,
+      n.created_at,
+      COUNT(r.user_id) AS read_count
+    FROM push_notifications n
+    LEFT JOIN push_notification_reads r ON r.notification_id = n.id
+    ${whereSql}
+    GROUP BY
+      n.id, n.title, n.body, n.url, n.tag,
+      n.sender_id, n.sender_name, n.sender_role,
+      n.target_type, n.target_value,
+      n.sent_count, n.failed_count, n.expired_count,
+      n.created_at
+    ORDER BY n.created_at DESC, n.id DESC
+    LIMIT ? OFFSET ?
+  `;
+
+  const res = await db
+    .prepare(listSql)
+    .bind(...params, pageSize, offset)
+    .all();
+
+  const items = (res?.results || []).map((row: any) => ({
+    id: String(row.id),
+    title: String(row.title || ''),
+    body: String(row.body || ''),
+    url: String(row.url || '/?open_notifications=1'),
+    tag: String(row.tag || 'system-notif'),
+    senderId: String(row.sender_id || ''),
+    senderName: String(row.sender_name || 'Hệ thống'),
+    senderRole: String(row.sender_role || ''),
+    targetType: String(row.target_type || ''),
+    targetValue: String(row.target_value || ''),
+    sentCount: Number(row.sent_count || 0),
+    failedCount: Number(row.failed_count || 0),
+    expiredCount: Number(row.expired_count || 0),
+    readCount: Number(row.read_count || 0),
+    createdAt: String(row.created_at || '')
+  }));
+
+  return {
+    items,
+    total,
+    totalAll,
+    page: safePage,
+    pageSize,
+    totalPages
+  };
+}
+
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   try {
     const auth = await authenticateRequest(context);
     if ('error' in auth) return auth.error;
     const { user, db } = auth;
+
+    const reqUrl = new URL(context.request.url);
+    const scope = String(reqUrl.searchParams.get('scope') || '').trim().toLowerCase();
+
+    if (scope === 'admin_db') {
+      if (!checkIsAdmin(user)) {
+        return jsonResponse(
+          { error: 'Chỉ Quản trị viên mới có quyền truy cập danh sách thông báo trong cơ sở dữ liệu.' },
+          403
+        );
+      }
+      const data = await queryAdminDatabaseNotifications(db, {
+        page: Number(reqUrl.searchParams.get('page') || 1),
+        pageSize: Number(reqUrl.searchParams.get('pageSize') || 25),
+        q: reqUrl.searchParams.get('q') || '',
+        targetType: reqUrl.searchParams.get('targetType') || ''
+      });
+      return jsonResponse({ data, error: null });
+    }
+
     const data = await queryUserNotifications(db, user);
     return jsonResponse({ data, error: null });
   } catch (err: any) {

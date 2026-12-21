@@ -547,6 +547,87 @@ export async function markNotificationRead(params: {
   }
 }
 
+export async function fetchAdminDbNotifications(params: {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  targetType?: string;
+} = {}): Promise<{
+  ok: boolean;
+  items: any[];
+  total: number;
+  totalAll: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  error?: string;
+}> {
+  const token = getAuthToken();
+  if (!token) {
+    return {
+      ok: false,
+      items: [],
+      total: 0,
+      totalAll: 0,
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      error: 'Chưa đăng nhập.'
+    };
+  }
+  try {
+    const qs = new URLSearchParams({
+      scope: 'admin_db',
+      page: String(Math.max(1, Math.floor(Number(params.page || 1) || 1))),
+      pageSize: String(Math.max(10, Math.min(100, Math.floor(Number(params.pageSize || 25) || 25))))
+    });
+    if (params.q && String(params.q).trim()) {
+      qs.set('q', String(params.q).trim().slice(0, 120));
+    }
+    if (params.targetType && String(params.targetType).trim()) {
+      qs.set('targetType', String(params.targetType).trim());
+    }
+    const res = await fetch(`/api/notifications?${qs.toString()}`, {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store'
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        items: [],
+        total: 0,
+        totalAll: 0,
+        page: 1,
+        pageSize: 25,
+        totalPages: 1,
+        error: json?.error || `HTTP ${res.status}`
+      };
+    }
+    const d = json?.data || {};
+    return {
+      ok: true,
+      items: Array.isArray(d.items) ? d.items : [],
+      total: Number(d.total || 0),
+      totalAll: Number(d.totalAll ?? d.total ?? 0),
+      page: Number(d.page || 1),
+      pageSize: Number(d.pageSize || 25),
+      totalPages: Math.max(1, Number(d.totalPages || 1))
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      items: [],
+      total: 0,
+      totalAll: 0,
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      error: err?.message || 'Lỗi kết nối.'
+    };
+  }
+}
+
 export async function deleteNotificationsAdmin(ids: string[]): Promise<{
   ok: boolean;
   items: any[];
@@ -570,37 +651,49 @@ export async function deleteNotificationsAdmin(ids: string[]): Promise<{
       error: 'Vui lòng chọn ít nhất một tin nhắn để xóa.'
     };
   }
+  const MAX_IDS_PER_REQUEST = 100;
+  let totalDeleted = 0;
+  let latestItems: any[] = [];
+  let latestUnreadCount = 0;
+
   try {
-    const res = await fetch('/api/notifications', {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + token
-      },
-      body: JSON.stringify({ ids: cleanIds })
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        ok: false,
-        items: [],
-        unreadCount: 0,
-        deletedCount: 0,
-        error: json?.error || `HTTP ${res.status}`
-      };
+    for (let i = 0; i < cleanIds.length; i += MAX_IDS_PER_REQUEST) {
+      const batch = cleanIds.slice(i, i + MAX_IDS_PER_REQUEST);
+      const res = await fetch('/api/notifications', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        },
+        body: JSON.stringify({ ids: batch })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          items: latestItems,
+          unreadCount: latestUnreadCount,
+          deletedCount: totalDeleted,
+          error: json?.error || `HTTP ${res.status}`
+        };
+      }
+      latestItems = Array.isArray(json?.data?.items) ? json.data.items : [];
+      latestUnreadCount = Number(json?.data?.unreadCount || 0);
+      totalDeleted += Number(json?.data?.deletedCount ?? batch.length);
     }
+
     return {
       ok: true,
-      items: Array.isArray(json?.data?.items) ? json.data.items : [],
-      unreadCount: Number(json?.data?.unreadCount || 0),
-      deletedCount: Number(json?.data?.deletedCount ?? cleanIds.length)
+      items: latestItems,
+      unreadCount: latestUnreadCount,
+      deletedCount: totalDeleted
     };
   } catch (err: any) {
     return {
       ok: false,
-      items: [],
-      unreadCount: 0,
-      deletedCount: 0,
+      items: latestItems,
+      unreadCount: latestUnreadCount,
+      deletedCount: totalDeleted,
       error: err?.message || 'Lỗi kết nối.'
     };
   }
