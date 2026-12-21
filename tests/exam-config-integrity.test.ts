@@ -31,6 +31,37 @@ test('New blank draft defaults deny details while preserving current editor defa
  const draft=createEmptyExamDraft();
  assert.equal(draft.showDetails,false);
  assert.equal(draft.showScore,true);
+ assert.equal(draft.immediateFeedback,false);
+ assert.equal(draft.immediateFeedbackMillionaire,false);
+});
+test('immediate_feedback_millionaire is enabled only when immediate_feedback is on and persists across partial updates',()=>{
+ const off=normalizeExamConfigInput({...base,immediate_feedback:0,immediate_feedback_millionaire:1});
+ assert.equal(off.immediate_feedback,0);
+ assert.equal(off.immediate_feedback_millionaire,0);
+
+ const onDefault=normalizeExamConfigInput({...base,immediate_feedback:1});
+ assert.equal(onDefault.immediate_feedback,1);
+ assert.equal(onDefault.immediate_feedback_millionaire,0);
+
+ const onMillionaire=normalizeExamConfigInput({...base,immediate_feedback:1,immediate_feedback_millionaire:1});
+ assert.equal(onMillionaire.immediate_feedback,1);
+ assert.equal(onMillionaire.immediate_feedback_millionaire,1);
+
+ const kept=normalizeExamConfigInput({name:'Renamed exam'},onMillionaire);
+ assert.equal(kept.immediate_feedback,1);
+ assert.equal(kept.immediate_feedback_millionaire,1);
+
+ const turnedOff=normalizeExamConfigInput({immediate_feedback:0},onMillionaire);
+ assert.equal(turnedOff.immediate_feedback,0);
+ assert.equal(turnedOff.immediate_feedback_millionaire,0);
+
+ const loadedOn=mapStoredExamToDraft({...onMillionaire,id:'e1',creator_id:'t1',updated_at:'r1'},{currentUser:{id:'t1'}});
+ assert.equal(loadedOn.immediateFeedback,true);
+ assert.equal(loadedOn.immediateFeedbackMillionaire,true);
+
+ const loadedOff=mapStoredExamToDraft({...onMillionaire,immediate_feedback:0,id:'e2',creator_id:'t1',updated_at:'r2'},{currentUser:{id:'t1'}});
+ assert.equal(loadedOff.immediateFeedback,false);
+ assert.equal(loadedOff.immediateFeedbackMillionaire,false);
 });
 test('Fail closed on invalid counts, dates, intervals, flags, passwords and lessons',()=>{
  const rejects=[

@@ -24,8 +24,8 @@ const pendingRevealTimers = new Map();
 const sqRevealedQuestions = new Set();
 let millionaireSoundEnabled = false;
 
-export function resolveDefaultExamSoundEnabled({ immediateFeedbackOn = false } = {}) {
-    return Boolean(immediateFeedbackOn);
+export function resolveDefaultExamSoundEnabled({ immediateFeedbackOn = false, millionaireModeOn = true } = {}) {
+    return Boolean(immediateFeedbackOn && millionaireModeOn);
 }
 
 export function isMillionaireSoundEnabled() {

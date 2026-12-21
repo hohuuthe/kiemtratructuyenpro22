@@ -39,8 +39,11 @@ test('Ai là triệu phú constants and bundled MP3 sound files (including quest
     }
 });
 
-test('Default sound mode is ON for immediate-feedback exams and OFF for non-immediate-feedback exams', () => {
+test('Default sound mode is ON for immediate-feedback exams with Millionaire mode and OFF otherwise', () => {
     assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: true }), true);
+    assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: true, millionaireModeOn: true }), true);
+    assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: true, millionaireModeOn: false }), false);
+    assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: false, millionaireModeOn: true }), false);
     assert.equal(resolveDefaultExamSoundEnabled({ immediateFeedbackOn: false }), false);
     assert.equal(resolveDefaultExamSoundEnabled({}), false);
     assert.equal(resolveDefaultExamSoundEnabled(), false);
@@ -239,3 +242,15 @@ test('Cấu hình cỡ chữ & hiển thị đề thi modal includes Bật nhạ
     assert.doesNotMatch(millionaireCss, /scale\(/);
 });
 
+test('Exam editor shows conditional Ai là triệu phú toggle only when immediate feedback is enabled and gates 3s wait + audio', () => {
+    const editorHtml = readFileSync('public/components/tab-exam-editor.html', 'utf8');
+    assert.match(editorHtml, /id="exam-config-immediate-feedback"[^>]*onchange="window\.toggleImmediateFeedbackOptions\?\.\(\)"/);
+    assert.match(editorHtml, /id="exam-config-millionaire-container"/);
+    assert.match(editorHtml, /id="exam-config-immediate-feedback-millionaire"/);
+
+    const main = readFileSync('src/main.js', 'utf8');
+    assert.match(main, /function isMillionaireModeEnabledForCurrentExam\(\)/);
+    assert.match(main, /window\.toggleImmediateFeedbackOptions = function toggleImmediateFeedbackOptions\(\)/);
+    assert.match(main, /immediate_feedback_millionaire: \(draft\.immediateFeedback && draft\.immediateFeedbackMillionaire\) \? 1 : 0/);
+    assert.match(main, /if \(!isMillionaireModeEnabledForCurrentExam\(\)\) return;/);
+});

@@ -167,7 +167,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 selectedLessons: finalSelectedLessons,
                 maxCheatWarnings: maxCheatWarningsFromDB,
                 immediate_feedback: mappedExam.immediate_feedback ?? 0,
-                immediateFeedback: examFlagEnabled(mappedExam.immediate_feedback, false)
+                immediateFeedback: examFlagEnabled(mappedExam.immediate_feedback, false),
+                immediate_feedback_millionaire: examFlagEnabled(mappedExam.immediate_feedback, false)
+                    ? (examFlagEnabled(mappedExam.immediate_feedback_millionaire, false) ? 1 : 0)
+                    : 0,
+                immediateFeedbackMillionaire: examFlagEnabled(mappedExam.immediate_feedback, false)
+                    && examFlagEnabled(mappedExam.immediate_feedback_millionaire, false)
             };
         } else if (examConfig) {
             finalSelectedLessons = Array.isArray(examConfig.selectedLessons) ? examConfig.selectedLessons : (Array.isArray(examConfig.selected_lessons) ? examConfig.selected_lessons : []);
@@ -178,6 +183,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             targetCountTL = Number(examConfig.countTL || 0);
             maxCheatWarningsFromDB = Math.max(1, Number(examConfig.maxCheatWarnings || 5));
             const immediateVal = examFlagEnabled(examConfig.immediateFeedback ?? examConfig.immediate_feedback, false) ? 1 : 0;
+            const immediateMillionaireVal = immediateVal === 1 && examFlagEnabled(
+                examConfig.immediateFeedbackMillionaire ?? examConfig.immediate_feedback_millionaire,
+                false
+            ) ? 1 : 0;
             activeExamConfig = { 
                 ...examConfig, 
                 count41: targetCount41,
@@ -190,6 +199,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 pointsTL: finiteNumber(examConfig.pointsTL ?? examConfig.points_tl, 1),
                 immediate_feedback: immediateVal,
                 immediateFeedback: Boolean(immediateVal === 1),
+                immediate_feedback_millionaire: immediateMillionaireVal,
+                immediateFeedbackMillionaire: Boolean(immediateMillionaireVal === 1),
                 maxCheatWarnings: maxCheatWarningsFromDB 
             };
         } else {
@@ -706,6 +717,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             activeExamConfig.immediateFeedback ?? activeExamConfig.immediate_feedback,
             false
         );
+        const isImmediateFeedbackMillionaire = isImmediateFeedback && examFlagEnabled(
+            activeExamConfig.immediateFeedbackMillionaire ?? activeExamConfig.immediate_feedback_millionaire,
+            false
+        );
 
         // Bước generate chỉ chuẩn bị và kiểm tra đề trên server. Tuyệt đối chưa
         // gửi nội dung câu hỏi xuống trình duyệt trước khi server ghi started_at.
@@ -725,6 +740,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             // Preserve the policy at issue time: recovering a lost token must
             // never derive Immediate Feedback from later exam configuration.
             immediateFeedback: isImmediateFeedback,
+            immediateFeedbackMillionaire: isImmediateFeedbackMillionaire,
             maxCheatWarnings: maxCheatWarningsFromDB,
             examRevision: String(activeExamConfig.updated_at || activeExamConfig.examRevision || '')
         };
@@ -804,6 +820,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             maxCheatWarnings: maxCheatWarningsFromDB,
             timeLimitSeconds,
             immediateFeedback: isImmediateFeedback,
+            immediateFeedbackMillionaire: isImmediateFeedbackMillionaire,
             teacherId: effectiveTeacherId,
             timestamp: Date.now(),
             exp: expiresAtEpoch
@@ -819,7 +836,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             maxCheatWarnings: maxCheatWarningsFromDB,
             timeLimitMinutes,
             timeLimitSeconds,
-            immediateFeedback: isImmediateFeedback
+            immediateFeedback: isImmediateFeedback,
+            immediateFeedbackMillionaire: isImmediateFeedbackMillionaire
         }), {
             status: 200,
             headers: corsHeaders

@@ -20,7 +20,7 @@ export function createEmptyExamDraft(user = null) {
     points41: 1, pointsTF4: 1, pointsSQ: 1, pointsTL: 1,
     tf4ScoringMode: false,
     tf4Points: {1: 0.25, 2: 0.5, 3: 0.75, 4: 1},
-    immediateFeedback: false, sqCaseSensitive: false, sqPunctuationSensitive: false,
+    immediateFeedback: false, immediateFeedbackMillionaire: false, sqCaseSensitive: false, sqPunctuationSensitive: false,
     autoGradeEssay: false, showScore: true, showDetails: false,
     isSharedResults: false, sharedTeachers: [],
     accessControl: {enabled: false, startTime: '', endTime: ''},
@@ -115,6 +115,8 @@ export function mapStoredExamToDraft(row, {currentUser = null, accounts = [], ac
     tf4ScoringMode: examFlag(row.tf4_scoring_mode ?? row.tf4ScoringMode),
     tf4Points: points(row.tf4_points ?? row.tf4Points),
     immediateFeedback: examFlag(row.immediate_feedback ?? row.immediateFeedback),
+    immediateFeedbackMillionaire: examFlag(row.immediate_feedback ?? row.immediateFeedback)
+      && examFlag(row.immediate_feedback_millionaire ?? row.immediateFeedbackMillionaire, false),
     sqCaseSensitive: examFlag(row.sq_case_sensitive ?? row.sqCaseSensitive),
     sqPunctuationSensitive: examFlag(row.sq_punctuation_sensitive ?? row.sqPunctuationSensitive),
     autoGradeEssay: examFlag(row.auto_grade_essay ?? row.autoGradeEssay),

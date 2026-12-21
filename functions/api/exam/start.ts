@@ -543,7 +543,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       timeLimitSeconds,
       remainingSeconds: remainingExamSecondsFromDeadline(deadlineAtMs, responseNowMs),
       questions: clientQuestions,
-      immediateFeedback
+      immediateFeedback,
+      immediateFeedbackMillionaire: Boolean(immediateFeedback && decoded.immediateFeedbackMillionaire)
     }), { status: 200, headers: corsHeaders });
   } catch (error: any) {
     console.error('POST /api/exam/start error:', error);

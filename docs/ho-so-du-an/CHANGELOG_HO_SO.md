@@ -38,6 +38,24 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-20] — Phiên bản / Mốc: `v1.0.7-EXAM-MILLIONAIRE-OPTION` (Tùy chọn chế độ Ai là triệu phú chờ 3 giây & âm thanh theo từng đề thi)
+- **Phân loại:** `Bổ sung (Feat) + CSDL (DB/Migration)`
+- **Mức độ rủi ro:** `P1` (Thêm cột cấu hình đề thi `immediate_feedback_millionaire` đồng bộ qua dual-runtime Edge/Express, contract chuẩn hóa, luồng phát/bắt đầu đề thi và hành vi công bố đáp án/âm thanh phía học sinh)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung cột `immediate_feedback_millionaire INTEGER DEFAULT 0` trên bảng `exam_configs` (migration idempotent `ADD COLUMN IF NOT EXISTS` ở cả `functions/api/exams.ts` và `server.ts`, đồng bộ `booleanCols` và câu truy vấn SELECT/INSERT/UPDATE).
+  - Bổ sung chuẩn hóa trong `src/exam-config-contract.ts` và `src/exam-editor-safety.js`: tự động ép về `0`/`false` khi `immediate_feedback` tắt; giữ nguyên khi cập nhật từng phần nếu `immediate_feedback` đang bật.
+  - Bổ sung công tắc lồng có điều kiện **`🎮 Áp dụng trò chơi "Ai là triệu phú" (âm thanh & chờ 3 giây)`** (`#exam-config-millionaire-container` / `#exam-config-immediate-feedback-millionaire`) ngay dưới nút **Công bố đáp án đúng sai ngay lập tức** trong `public/components/tab-exam-editor.html`.
+  - Đồng bộ truyền `immediateFeedbackMillionaire` qua `/api/exam/security.ts` (`publicFields`), `/api/exam/generate.ts` (snapshot/JWT/response) và `/api/exam/start.ts`.
+  - Cập nhật `src/student-immediate-feedback.js` (`resolveDefaultExamSoundEnabled`) và `src/main.js` (`isMillionaireModeEnabledForCurrentExam`): chỉ khi đề bật cả **Công bố đáp án ngay** và **Ai là triệu phú** thì mới chờ 3 giây và mặc định phát âm thanh/nhạc nền; nếu không bật thì công bố đúng/sai ngay lập tức, không chờ 3 giây và không phát âm thanh ở cả Trắc nghiệm (`4-1`), Đúng/Sai (`TF4`), Trả lời ngắn (`SQ`) và nhạc nền câu hỏi.
+- **Tệp / Module mã nguồn chính liên quan:** `public/components/tab-exam-editor.html`, `src/exam-config-contract.ts`, `src/exam-editor-safety.js`, `src/student-immediate-feedback.js`, `src/main.js`, `functions/api/exams.ts`, `functions/api/exam/security.ts`, `functions/api/exam/generate.ts`, `functions/api/exam/start.ts`, `server.ts`, `tests/exam-config-integrity.test.ts`, `tests/student-immediate-feedback.test.mjs`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.7-EXAM-MILLIONAIRE-OPTION`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/exam-config-integrity.test.ts`, `node --test tests/student-immediate-feedback.test.mjs`, `node --test tests/exam-grading-integrity.test.mjs`, `node --test tests/student-exam-auto-submit-guard.test.mjs`, `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-20] — Phiên bản / Mốc: `v1.0.6-ANDROID-BATTERY-GUIDE` (Hướng dẫn tắt chế độ tiết kiệm pin Android trong Trung tâm thông báo đẩy)
 - **Phân loại:** `Bổ sung (Feat) / UX`
 - **Mức độ rủi ro:** `P3` (Bổ sung bảng hướng dẫn tương tác phía client trong modal Trung tâm thông báo đẩy, giữ nguyên logic cầu nối Android APK và Web Push)

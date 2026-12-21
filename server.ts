@@ -129,7 +129,7 @@ async function startServer() {
       } else if (val === 1 || val === 0) {
         // Coerce boolean columns back to true/false
         const booleanCols = new Set([
-          "tf4_scoring_mode", "immediate_feedback", "sq_case_sensitive", 
+          "tf4_scoring_mode", "immediate_feedback", "immediate_feedback_millionaire", "sq_case_sensitive", 
           "sq_punctuation_sensitive", "auto_grade_essay", "show_score", 
           "show_details", "is_shared_results", "allow_student_chat", "maintenance_mode",
           "show_results_details", "allow_ranking_details", "show_delete_selected_ranking",
@@ -528,6 +528,7 @@ async function startServer() {
             access_control TEXT,
             push_notification_config TEXT,
             immediate_feedback INTEGER DEFAULT 1,
+            immediate_feedback_millionaire INTEGER DEFAULT 0,
             show_score INTEGER DEFAULT 1,
             show_details INTEGER DEFAULT 1,
             sq_case_sensitive INTEGER DEFAULT 0,
@@ -646,6 +647,7 @@ async function startServer() {
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS is_shared_results INTEGER DEFAULT 0", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS tieu_de_bai_thi TEXT", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT", []); } catch (e) {}
+      try { await executeSqlQuery("ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS immediate_feedback_millionaire INTEGER DEFAULT 0", []); } catch (e) {}
 
       try { await executeSqlQuery("ALTER TABLE users ADD COLUMN IF NOT EXISTS lop TEXT", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS user_id TEXT", []); } catch (e) {}
@@ -2884,7 +2886,7 @@ async function startServer() {
         : isTeacher
           ? ", CASE WHEN ec.creator_id IN (?, ?) THEN (SELECT COUNT(*) FROM results r WHERE r.exam_id = ec.id) ELSE NULL END AS attempt_count"
           : "";
-      let query = "SELECT ec.id, ec.name, ec.creator_id, ec.chedodethi, ec.mabaomatdethi, ec.target_lop, ec.lop, ec.target_donvi, ec.donvi, ec.time_limit, ec.count_41, ec.count_tf4, ec.count_sq, ec.count_tl, ec.points_41, ec.points_tf4, ec.points_sq, ec.points_tl, ec.selected_lessons, ec.counts_detail, ec.access_control, ec.tf4_scoring_mode, ec.tf4_points, ec.is_shared_results, ec.max_cheat_warnings, ec.tg_bd, ec.tg_kt, ec.ai_prompt, ec.immediate_feedback, ec.show_score, ec.show_details, ec.sq_case_sensitive, ec.sq_punctuation_sensitive, ec.auto_grade_essay, ec.tieu_de_bai_thi, ec.push_notification_config, ec.created_at, ec.updated_at, creator_profile.donvi AS teacher_donvi, "+EXAM_CREATOR_NAME_SQL+" AS creator_name" + attemptCountProjection + " FROM exam_configs ec " + EXAM_CREATOR_JOIN_SQL;
+      let query = "SELECT ec.id, ec.name, ec.creator_id, ec.chedodethi, ec.mabaomatdethi, ec.target_lop, ec.lop, ec.target_donvi, ec.donvi, ec.time_limit, ec.count_41, ec.count_tf4, ec.count_sq, ec.count_tl, ec.points_41, ec.points_tf4, ec.points_sq, ec.points_tl, ec.selected_lessons, ec.counts_detail, ec.access_control, ec.tf4_scoring_mode, ec.tf4_points, ec.is_shared_results, ec.max_cheat_warnings, ec.tg_bd, ec.tg_kt, ec.ai_prompt, ec.immediate_feedback, ec.immediate_feedback_millionaire, ec.show_score, ec.show_details, ec.sq_case_sensitive, ec.sq_punctuation_sensitive, ec.auto_grade_essay, ec.tieu_de_bai_thi, ec.push_notification_config, ec.created_at, ec.updated_at, creator_profile.donvi AS teacher_donvi, "+EXAM_CREATOR_NAME_SQL+" AS creator_name" + attemptCountProjection + " FROM exam_configs ec " + EXAM_CREATOR_JOIN_SQL;
       const params: any[] = isTeacher ? [user.id, user.user_id || user.id] : [];
       if (isTeacher) {
         // A teacher's creator identity is server-verified; forRanking,
@@ -3030,6 +3032,7 @@ async function startServer() {
       const safeCountsDetail = typeof body.counts_detail === 'object' ? JSON.stringify(body.counts_detail) : (typeof body.countsDetail === 'object' ? JSON.stringify(body.countsDetail) : (body.counts_detail || body.countsDetail || null));
       const safeIsShared = (body.is_shared_results || body.isSharedResults) ? 1 : 0;
       const safeImmediateFeedback = (body.immediate_feedback || body.immediateFeedback) ? 1 : 0;
+      const safeImmediateFeedbackMillionaire = (safeImmediateFeedback && (body.immediate_feedback_millionaire || body.immediateFeedbackMillionaire)) ? 1 : 0;
       const safeShowScore = (body.show_score ?? body.showScore ?? 1) ? 1 : 0;
       const safeShowDetails = (body.show_details ?? body.showDetails ?? 1) ? 1 : 0;
       const safeSqCaseSensitive = (body.sq_case_sensitive || body.sqCaseSensitive) ? 1 : 0;
@@ -3080,6 +3083,7 @@ async function startServer() {
 
       await executeSqlQuery('ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1', []);
       await executeSqlQuery('ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT', []);
+      await executeSqlQuery('ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS immediate_feedback_millionaire INTEGER DEFAULT 0', []);
       let existingRecord: any = null;
       if (id) {
         const { results } = await executeSqlQuery("SELECT id, creator_id, updated_at FROM exam_configs WHERE id = ?", [id]);
@@ -3106,7 +3110,7 @@ async function startServer() {
             name = ?, time_limit = ?, count_41 = ?, count_tf4 = ?, count_sq = ?, count_tl = ?,
             points_41 = ?, points_tf4 = ?, points_sq = ?, points_tl = ?,
             selected_lessons = ?, tf4_scoring_mode = ?, tf4_points = ?, access_control = ?, push_notification_config = ?,
-            immediate_feedback = ?, show_score = ?, show_details = ?,
+            immediate_feedback = ?, immediate_feedback_millionaire = ?, show_score = ?, show_details = ?,
             sq_case_sensitive = ?, sq_punctuation_sensitive = ?, auto_grade_essay = ?,
             counts_detail = ?, chedodethi = ?, mabaomatdethi = ?, target_lop = ?, lop = ?, target_donvi = ?, donvi = ?, tg_bd = ?, tg_kt = ?,
             ai_prompt = ?, is_shared_results = ?, max_cheat_warnings = ?, max_attempts = ?, ai_grading_key = ?, tieu_de_bai_thi = ?, updated_at = ?
@@ -3117,7 +3121,7 @@ async function startServer() {
           name.trim(), timeLimitVal, count41Val, countTF4Val, countSQVal, countTLVal,
           points41Val, pointsTF4Val, pointsSQVal, pointsTLVal,
           safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl, safePushNotificationConfig,
-          safeImmediateFeedback, safeShowScore, safeShowDetails,
+          safeImmediateFeedback, safeImmediateFeedbackMillionaire, safeShowScore, safeShowDetails,
           safeSqCaseSensitive, safeSqPunctuationSensitive, safeAutoGradeEssay,
           safeCountsDetail, chedodethiVal, mabaomatdethiVal, targetLopVal, targetLopVal, targetDonviVal, targetDonviVal, tgBdVal, tgKtVal,
           aiPromptVal, safeIsShared, maxCheatWarningsVal, maxAttemptsVal, aiGradingKeyVal, tieuDeBaiThiVal, now, existingRecord.id, existingRecord.updated_at ?? null
@@ -3132,18 +3136,18 @@ async function startServer() {
             id, name, creator_id, time_limit, count_41, count_tf4, count_sq, count_tl,
             points_41, points_tf4, points_sq, points_tl,
             selected_lessons, tf4_scoring_mode, tf4_points, access_control, push_notification_config,
-            immediate_feedback, show_score, show_details,
+            immediate_feedback, immediate_feedback_millionaire, show_score, show_details,
             sq_case_sensitive, sq_punctuation_sensitive, auto_grade_essay,
             counts_detail, chedodethi, mabaomatdethi, target_lop, lop, target_donvi, donvi, tg_bd, tg_kt,
             ai_prompt, is_shared_results, max_cheat_warnings, max_attempts, ai_grading_key, tieu_de_bai_thi, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
 
         await executeSqlQuery(insertSql, [
           newId, name.trim(), assignedCreatorId, timeLimitVal, count41Val, countTF4Val, countSQVal, countTLVal,
           points41Val, pointsTF4Val, pointsSQVal, pointsTLVal,
           safeSelectedLessons, safeTf4ScoringMode, safeTf4Points, safeAccessControl, safePushNotificationConfig,
-          safeImmediateFeedback, safeShowScore, safeShowDetails,
+          safeImmediateFeedback, safeImmediateFeedbackMillionaire, safeShowScore, safeShowDetails,
           safeSqCaseSensitive, safeSqPunctuationSensitive, safeAutoGradeEssay,
           safeCountsDetail, chedodethiVal, mabaomatdethiVal, targetLopVal, targetLopVal, targetDonviVal, targetDonviVal, tgBdVal, tgKtVal,
           aiPromptVal, safeIsShared, maxCheatWarningsVal, maxAttemptsVal, aiGradingKeyVal, tieuDeBaiThiVal, now, now

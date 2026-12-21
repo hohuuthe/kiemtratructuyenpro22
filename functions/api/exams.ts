@@ -78,7 +78,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     // cheaply; only an older schema triggers the idempotent repair.
     try {
       await db.prepare(
-        "SELECT target_lop, lop, max_attempts, keep_raw_score, tieu_de_bai_thi FROM exam_configs LIMIT 0"
+        "SELECT target_lop, lop, max_attempts, keep_raw_score, tieu_de_bai_thi, immediate_feedback_millionaire FROM exam_configs LIMIT 0"
       ).all();
     } catch {
       for (const ddl of [
@@ -86,7 +86,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS lop TEXT",
         "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS max_attempts INTEGER DEFAULT 0",
         "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS keep_raw_score INTEGER DEFAULT 0",
-        "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS tieu_de_bai_thi TEXT"
+        "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS tieu_de_bai_thi TEXT",
+        "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS immediate_feedback_millionaire INTEGER DEFAULT 0"
       ]) await db.prepare(ddl).run();
     }
 
@@ -329,7 +330,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       'ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS tieu_de_bai_thi TEXT',
       'ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS max_attempts INTEGER DEFAULT 0',
       "ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS contest_status TEXT NOT NULL DEFAULT 'draft'",
-      'ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT'
+      'ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS push_notification_config TEXT',
+      'ALTER TABLE exam_configs ADD COLUMN IF NOT EXISTS immediate_feedback_millionaire INTEGER DEFAULT 0'
     ]) await db.prepare(ddl).run();
     const body:any=await request.json();
     if (!body || typeof body!=='object' || Array.isArray(body)) return respond({error:'Cấu hình không hợp lệ'},400);

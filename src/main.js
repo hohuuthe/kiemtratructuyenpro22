@@ -1522,6 +1522,7 @@ window.ensureExcelJSReady = ensureExcelJSReady;
                 endTime: ''
             },
             immediateFeedback: false,
+            immediateFeedbackMillionaire: false,
             sqCaseSensitive: false,
             sqPunctuationSensitive: false,
             autoGradeEssay: false,
@@ -3544,13 +3545,46 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             );
         }
 
+        function isMillionaireModeEnabledForCurrentExam() {
+            return Boolean(
+                isImmediateFeedbackEnabledForCurrentExam() &&
+                examConfig &&
+                (examConfig.immediateFeedbackMillionaire === true ||
+                 examConfig.immediate_feedback_millionaire === true ||
+                 examConfig.immediate_feedback_millionaire === 1)
+            );
+        }
+
+        window.toggleImmediateFeedbackOptions = function toggleImmediateFeedbackOptions() {
+            const cbImmediate = document.getElementById('exam-config-immediate-feedback');
+            const container = document.getElementById('exam-config-millionaire-container');
+            const cbMillionaire = document.getElementById('exam-config-immediate-feedback-millionaire');
+            const enabled = Boolean(cbImmediate && cbImmediate.checked);
+            if (container) container.classList.toggle('hidden', !enabled);
+            if (!enabled && cbMillionaire) cbMillionaire.checked = false;
+        };
+
         function applyDefaultExamSoundMode({ resetManualOverride = true } = {}) {
-            if (resetManualOverride) {
+            const millionaireModeOn = isMillionaireModeEnabledForCurrentExam();
+            if (resetManualOverride || !millionaireModeOn) {
                 appSettings.soundEnabledManuallyOverridden = false;
+            }
+            if (!millionaireModeOn) {
+                appSettings.soundEnabled = false;
+                setMillionaireSoundEnabled(false);
+                stopMillionaireQuestionBgMusic();
+                const stSoundRadios = document.getElementsByName('student-settings-sound-enabled');
+                if (stSoundRadios) {
+                    for (let radio of stSoundRadios) {
+                        radio.checked = (radio.value === 'off');
+                    }
+                }
+                return false;
             }
             if (!appSettings.soundEnabledManuallyOverridden) {
                 const defaultSoundEnabled = resolveDefaultExamSoundEnabled({
-                    immediateFeedbackOn: isImmediateFeedbackEnabledForCurrentExam()
+                    immediateFeedbackOn: isImmediateFeedbackEnabledForCurrentExam(),
+                    millionaireModeOn
                 });
                 appSettings.soundEnabled = defaultSoundEnabled;
                 setMillionaireSoundEnabled(defaultSoundEnabled);
@@ -3575,10 +3609,10 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
         }
 
         function syncMillionaireQuestionBgMusic() {
-            const soundEnabled = Boolean(appSettings.soundEnabled);
+            const soundEnabled = Boolean(appSettings.soundEnabled && isMillionaireModeEnabledForCurrentExam());
             setMillionaireSoundEnabled(soundEnabled);
             if (!soundEnabled || !isStudentExamCurrentlyRunning()) {
-                if (!isStudentExamCurrentlyRunning()) {
+                if (!soundEnabled || !isStudentExamCurrentlyRunning()) {
                     stopMillionaireQuestionBgMusic();
                 }
                 return;
@@ -3616,7 +3650,12 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                     break;
                 }
             }
-            if (soundEnabled !== Boolean(appSettings.soundEnabled)) {
+            if (!isMillionaireModeEnabledForCurrentExam()) {
+                soundEnabled = false;
+                for (let r of soundRadios) {
+                    r.checked = (r.value === 'off');
+                }
+            } else if (soundEnabled !== Boolean(appSettings.soundEnabled)) {
                 appSettings.soundEnabledManuallyOverridden = true;
             }
 
@@ -4678,6 +4717,7 @@ if (contentType && contentType.includes("application/json")) {
                     tf4_points: draft.tf4Points || null,
                     is_shared_results: draft.isSharedResults ? 1 : 0,
                     immediate_feedback: draft.immediateFeedback ? 1 : 0,
+                    immediate_feedback_millionaire: (draft.immediateFeedback && draft.immediateFeedbackMillionaire) ? 1 : 0,
                     show_score: draft.showScore === false || draft.showScore === 0 ? 0 : 1,
                     show_details: draft.showDetails === false || draft.showDetails === 0 ? 0 : 1,
                     sq_case_sensitive: draft.sqCaseSensitive ? 1 : 0,
@@ -5845,8 +5885,7 @@ if (contentType && contentType.includes("application/json")) {
         window.showToast = showToast;
 
         async function playFeedbackSound(isCorrect) {
-            const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
-            if (!immediateFeedbackOn) return;
+            if (!isMillionaireModeEnabledForCurrentExam()) return;
             await playMillionaireRevealSound(Boolean(isCorrect));
         }
 
@@ -6484,6 +6523,8 @@ if (contentType && contentType.includes("application/json")) {
             if (document.getElementById('exam-config-sq-case-sensitive')) document.getElementById('exam-config-sq-case-sensitive').checked = false;
             if (document.getElementById('exam-config-sq-punctuation-sensitive')) document.getElementById('exam-config-sq-punctuation-sensitive').checked = false;
             if (document.getElementById('exam-config-immediate-feedback')) document.getElementById('exam-config-immediate-feedback').checked = false;
+            if (document.getElementById('exam-config-immediate-feedback-millionaire')) document.getElementById('exam-config-immediate-feedback-millionaire').checked = false;
+            window.toggleImmediateFeedbackOptions?.();
             if (document.getElementById('exam-config-auto-grade-essay')) document.getElementById('exam-config-auto-grade-essay').checked = false;
             if (document.getElementById('exam-config-show-score')) document.getElementById('exam-config-show-score').checked = true;
             if (document.getElementById('exam-config-show-details')) document.getElementById('exam-config-show-details').checked = false;
@@ -8274,6 +8315,17 @@ if (contentType && contentType.includes("application/json")) {
             eqCheck('exam-config-sq-case-sensitive', draft.sqCaseSensitive, 'Phân biệt hoa thường');
             eqCheck('exam-config-sq-punctuation-sensitive', draft.sqPunctuationSensitive, 'Phân biệt dấu');
             eqCheck('exam-config-immediate-feedback', draft.immediateFeedback, 'Phản hồi tức thời');
+            const millionaireContainer = document.getElementById('exam-config-millionaire-container');
+            if (millionaireContainer && millionaireContainer.classList.contains('hidden') === Boolean(draft.immediateFeedback)) {
+                mismatches.push('Hiển thị tùy chọn Ai là triệu phú không khớp');
+            }
+            if (document.getElementById('exam-config-immediate-feedback-millionaire')) {
+                eqCheck(
+                    'exam-config-immediate-feedback-millionaire',
+                    Boolean(draft.immediateFeedback && draft.immediateFeedbackMillionaire),
+                    'Chế độ Ai là triệu phú'
+                );
+            }
             eqCheck('exam-config-show-score', draft.showScore, 'Cho xem điểm');
             eqCheck('exam-config-show-details', draft.showDetails, 'Cho xem chi tiết');
             eqCheck('exam-config-shared-results', draft.isSharedResults, 'Chia sẻ kết quả');
@@ -8447,7 +8499,13 @@ if (contentType && contentType.includes("application/json")) {
             if (elSQPunctConfig) elSQPunctConfig.checked = examConfig.sqPunctuationSensitive;
 
             const elImmediateFeedback = document.getElementById('exam-config-immediate-feedback');
-            if (elImmediateFeedback) elImmediateFeedback.checked = examConfig.immediateFeedback;
+            if (elImmediateFeedback) elImmediateFeedback.checked = Boolean(examConfig.immediateFeedback);
+
+            const elImmediateFeedbackMillionaire = document.getElementById('exam-config-immediate-feedback-millionaire');
+            if (elImmediateFeedbackMillionaire) {
+                elImmediateFeedbackMillionaire.checked = Boolean(examConfig.immediateFeedback && examConfig.immediateFeedbackMillionaire);
+            }
+            window.toggleImmediateFeedbackOptions?.();
 
             const elAutoGradeEssay = document.getElementById('exam-config-auto-grade-essay');
             if (elAutoGradeEssay) {
@@ -8744,6 +8802,7 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.tg_bd = null;
                 examConfig.tg_kt = null;
                 examConfig.immediateFeedback = false;
+                examConfig.immediateFeedbackMillionaire = false;
             }
             applyDefaultExamSoundMode({ resetManualOverride: true });
             if (!(isAdminLoggedIn || isTeacherLoggedIn)) {
@@ -9653,8 +9712,13 @@ if (contentType && contentType.includes("application/json")) {
                 // Cập nhật chế độ công bố kết quả ngay lập tức trực tiếp từ phản hồi máy chủ
                 if (result.immediateFeedback !== undefined) {
                     examConfig.immediateFeedback = Boolean(result.immediateFeedback);
-                    applyDefaultExamSoundMode({ resetManualOverride: false });
                 }
+                if (result.immediateFeedbackMillionaire !== undefined) {
+                    examConfig.immediateFeedbackMillionaire = Boolean(examConfig.immediateFeedback && result.immediateFeedbackMillionaire);
+                } else if (!examConfig.immediateFeedback) {
+                    examConfig.immediateFeedbackMillionaire = false;
+                }
+                applyDefaultExamSoundMode({ resetManualOverride: true });
 
                 // Lấy số lần rời màn hình trực tiếp từ CSDL phản hồi bởi máy chủ (bảo mật, không cho tự ý can thiệp)
                 const maxCheatAllowed = (result && typeof result.maxCheatWarnings === 'number' && result.maxCheatWarnings > 0)
@@ -9765,8 +9829,13 @@ if (contentType && contentType.includes("application/json")) {
                         currentExam.answers = {};
                         if (startResult.immediateFeedback !== undefined) {
                             examConfig.immediateFeedback = Boolean(startResult.immediateFeedback);
-                            applyDefaultExamSoundMode({ resetManualOverride: false });
                         }
+                        if (startResult.immediateFeedbackMillionaire !== undefined) {
+                            examConfig.immediateFeedbackMillionaire = Boolean(examConfig.immediateFeedback && startResult.immediateFeedbackMillionaire);
+                        } else if (!examConfig.immediateFeedback) {
+                            examConfig.immediateFeedbackMillionaire = false;
+                        }
+                        applyDefaultExamSoundMode({ resetManualOverride: true });
                         currentExam.serverStartedAtMs = Number(startResult.startedAtMs) || Date.now();
                         currentExam.deadlineAtMs = Number(startResult.deadlineAtMs) || null;
                         currentExam.serverNowAtActivationMs = Number(startResult.serverNowMs) || Date.now();
@@ -10764,9 +10833,7 @@ if (contentType && contentType.includes("application/json")) {
             const q = currentExam.questions[index];
             if (!q) return;
 
-            markShortAnswerRevealed(index, false);
-            playMillionaireSuspenseSound();
-            scheduleMillionaireReveal(`sq:${index}`, () => {
+            const revealSQNow = (withSound) => {
                 markShortAnswerRevealed(index, true);
                 const latestValue = currentExam.answers[index] || '';
                 const latestQ = currentExam.questions[index];
@@ -10776,16 +10843,26 @@ if (contentType && contentType.includes("application/json")) {
                 } else {
                     showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
                 }
-                playFeedbackSound(isCorrect);
+                if (withSound) playFeedbackSound(isCorrect);
                 renderQuestionNav();
                 if (typeof updateQuestionOptions === 'function') {
                     updateQuestionOptions(index);
                 }
-            });
-            renderQuestionNav();
-            if (typeof updateQuestionOptions === 'function') {
-                updateQuestionOptions(index);
+            };
+
+            if (isMillionaireModeEnabledForCurrentExam()) {
+                markShortAnswerRevealed(index, false);
+                playMillionaireSuspenseSound();
+                scheduleMillionaireReveal(`sq:${index}`, () => revealSQNow(true));
+                renderQuestionNav();
+                if (typeof updateQuestionOptions === 'function') {
+                    updateQuestionOptions(index);
+                }
+                return;
             }
+
+            cancelMillionaireReveal(`sq:${index}`);
+            revealSQNow(false);
         }
 
         function updateQuestionOptions(index) {
@@ -11021,8 +11098,7 @@ if (contentType && contentType.includes("application/json")) {
             
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (immediateFeedbackOn) {
-                playMillionaireSuspenseSound();
-                scheduleMillionaireReveal(`mc:${index}`, () => {
+                const revealMC = (withSound) => {
                     const q = currentExam.questions[index];
                     const latestOption = currentExam.answers[index];
                     const isCorrect = Boolean(q && latestOption === q.answer);
@@ -11031,10 +11107,18 @@ if (contentType && contentType.includes("application/json")) {
                     } else {
                         showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
                     }
-                    playFeedbackSound(isCorrect);
+                    if (withSound) playFeedbackSound(isCorrect);
                     renderQuestionNav();
                     updateQuestionOptions(index);
-                });
+                };
+                if (isMillionaireModeEnabledForCurrentExam()) {
+                    playMillionaireSuspenseSound();
+                    scheduleMillionaireReveal(`mc:${index}`, () => revealMC(true));
+                } else {
+                    cancelMillionaireReveal(`mc:${index}`);
+                    revealMC(false);
+                    return;
+                }
             }
             renderQuestionNav();
             updateQuestionOptions(index);
@@ -11051,8 +11135,7 @@ if (contentType && contentType.includes("application/json")) {
             
             const immediateFeedbackOn = examConfig.immediateFeedback !== undefined ? examConfig.immediateFeedback : appSettings.immediateFeedback;
             if (immediateFeedbackOn) {
-                playMillionaireSuspenseSound();
-                scheduleMillionaireReveal(`tf:${index}:${option}`, () => {
+                const revealTF = (withSound) => {
                     const q = currentExam.questions[index];
                     const correctStates = q && q.answer ? parseTF4CorrectAnswer(q.answer) : null;
                     const latestValue = currentExam.answers[index]?.[option];
@@ -11062,10 +11145,18 @@ if (contentType && contentType.includes("application/json")) {
                     } else {
                         showToast('❌ Sai rồi, hãy thử lại!', 'error', 'large');
                     }
-                    playFeedbackSound(isCorrect);
+                    if (withSound) playFeedbackSound(isCorrect);
                     renderQuestionNav();
                     updateQuestionOptions(index);
-                });
+                };
+                if (isMillionaireModeEnabledForCurrentExam()) {
+                    playMillionaireSuspenseSound();
+                    scheduleMillionaireReveal(`tf:${index}:${option}`, () => revealTF(true));
+                } else {
+                    cancelMillionaireReveal(`tf:${index}:${option}`);
+                    revealTF(false);
+                    return;
+                }
             }
             renderQuestionNav();
             updateQuestionOptions(index);
@@ -19378,6 +19469,9 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.sqPunctuationSensitive = getChecked('exam-config-sq-punctuation-sensitive');
                 examConfig.autoGradeEssay = getChecked('exam-config-auto-grade-essay');
                 examConfig.immediateFeedback = getChecked('exam-config-immediate-feedback');
+                examConfig.immediateFeedbackMillionaire = examConfig.immediateFeedback
+                    ? getChecked('exam-config-immediate-feedback-millionaire')
+                    : false;
                 examConfig.showScore = getChecked('exam-config-show-score');
                 examConfig.showDetails = getChecked('exam-config-show-details');
                 examConfig.isSharedResults = getChecked('exam-config-shared-results');
@@ -19449,6 +19543,9 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.sqPunctuationSensitive = getChecked('exam-config-sq-punctuation-sensitive');
                 examConfig.autoGradeEssay = getChecked('exam-config-auto-grade-essay');
                 examConfig.immediateFeedback = getChecked('exam-config-immediate-feedback');
+                examConfig.immediateFeedbackMillionaire = examConfig.immediateFeedback
+                    ? getChecked('exam-config-immediate-feedback-millionaire')
+                    : false;
                 examConfig.showScore = getChecked('exam-config-show-score');
                 examConfig.showDetails = getChecked('exam-config-show-details');
                 examConfig.isSharedResults = getChecked('exam-config-shared-results');
