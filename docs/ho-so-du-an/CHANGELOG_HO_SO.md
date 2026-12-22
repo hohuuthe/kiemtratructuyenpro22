@@ -38,6 +38,26 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.25-CLOUDFLARE-ASSET-CACHE-GUARD` (Khắc phục sự cố trắng nội dung Production `testpro.id.vn` do Edge cache HTML fallback cho `/assets/*.js`)
+- **Phân loại:** `Sửa lỗi (Fix) / Hạ tầng (Ops)`
+- **Mức độ rủi ro:** `P0` (Khắc phục lỗi không tải được JS chính trên Production do Cloudflare Edge cache `200 text/html` dưới khóa `immutable` 1 năm)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Nguyên nhân gốc đã kiểm chứng trực tiếp trên `https://testpro.id.vn/`:**
+    1. Right sau deploy `d9d7dedf434e9ed694b9ca098b47a0d7ad0ad001` (`2026-12-22T10:09:14Z`), yêu cầu CORS cho `/assets/index-B1UwqiHP.js` kèm `Origin: https://testpro.id.vn` (tự sinh từ `<script type="module" crossorigin>`) lúc `10:09:47Z` nhận SPA fallback `index.html` (`200 text/html; charset=utf-8`).
+    2. Vì `public/_headers` đặt `/assets/*` là `Cache-Control: public, max-age=31536000, immutable` vô điều kiện, Cloudflare Edge (`SIN`) đã cache bản HTML lỗi này suốt 1 năm (`cf-cache-status: HIT`), khiến trình duyệt chặn module script do sai MIME (`text/html`) và chỉ hiện khung HTML tĩnh trống.
+    3. Xác minh chéo: `GET /assets/index-B1UwqiHP.js` kèm `Origin: https://testpro.id.vn` trả `200 text/html` (`age: 634`, `HIT`); kèm `?cb=1` hoặc không `Origin` trả `200 application/javascript` (`43,466 B`); `GET /assets/nonexistent-check-123.js` trả `200 text/html` kèm `immutable`.
+  - **Khắc phục triệt để:**
+    1. **`public/_headers`:** Đổi `/assets/*` từ `public, max-age=31536000, immutable` sang `public, max-age=0, must-revalidate` (giữ nguyên `/models/*` `immutable`).
+    2. **`functions/_middleware.ts`:** Thêm `isStaticBundleAssetPath()` chặn mọi phản hồi `status >= 400` hoặc `Content-Type: text/html` cho tài nguyên tĩnh dưới `/assets/*` và trả về `404` kèm `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, không ảnh hưởng SPA fallback cho các đường dẫn tenant (`/:slug`).
+    3. **`tests/asset-cache-safety.test.ts`:** Bổ sung bộ test hồi quy xác minh `public/_headers` và middleware bảo vệ `/assets/*`.
+- **Tệp / Module mã nguồn chính liên quan:** `public/_headers`, `functions/_middleware.ts`, `tests/asset-cache-safety.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Cập nhật phiên bản hồ sơ `v1.0.25-CLOUDFLARE-ASSET-CACHE-GUARD`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận nguyên nhân gốc, giải pháp và bằng chứng kiểm chứng.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/asset-cache-safety.test.ts tests/security-hardening-round2.test.mjs tests/web-push.test.ts tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Khắc phục tức thời trước khi redeploy:** Purge cache URL `https://testpro.id.vn/assets/index-B1UwqiHP.js` (hoặc Purge Everything) trên Cloudflare Dashboard của domain `testpro.id.vn`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.24-FACE-DIRECT-MEDIAPIPE-ALIGN` (Phân tích chuyên sâu & bỏ hoàn toàn TinyFaceDetector/Landmark68 trên Android)
 - **Phân loại:** `Sửa lỗi (Fix) / Tối ưu thuật toán (Algo/Perf)`
 - **Mức độ rủi ro:** `P1` (Giữ nguyên 100% vector 128-D dLib tương thích CSDL cũ, không yêu cầu đăng ký lại; loại bỏ 2/3 mạng nơ-ron dư thừa và nguyên nhân treo shader GLSL `WEBGL_PACK` trên Android)

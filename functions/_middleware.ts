@@ -40,6 +40,13 @@ export function isAllowedApiOrigin(origin: string, requestUrl?: string): boolean
   }
 }
 
+const STATIC_ASSET_EXT_RE =
+  /\.(?:m?js|css|wasm|json|map|woff2?|ttf|eot|otf|png|jpe?g|gif|svg|webp|ico|avif)$/i;
+
+export function isStaticBundleAssetPath(pathname: string): boolean {
+  return pathname.startsWith('/assets/') && STATIC_ASSET_EXT_RE.test(pathname);
+}
+
 function isApiPath(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname === '/api' || /^\/[^/]+\/api(\/|$)/.test(pathname);
 }
@@ -60,6 +67,24 @@ function buildCorsHeaders(origin: string | null, requestUrl: string): Record<str
 export const onRequest: PagesFunction = async (context) => {
   const { request } = context;
   const url = new URL(request.url);
+
+  if (isStaticBundleAssetPath(url.pathname)) {
+    const response = await context.next();
+    const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
+    if (response.status >= 400 || contentType.includes('text/html')) {
+      return new Response('Asset not found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Expires': '0',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+    return response;
+  }
 
   if (!isApiPath(url.pathname)) {
     return context.next();
