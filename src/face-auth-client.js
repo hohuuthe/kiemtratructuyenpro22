@@ -1,15 +1,15 @@
 /**
- * Client Camera AI 2 tầng siêu tốc (Lazy-Load + Cache API + Progressive + WebGL Warm-up)
+ * Client Camera AI chuyên nghiệp (MediaPipe Primary + face-api ResNet-34 + Cache API v3)
  * cho hệ thống KTTT:
- * - Tầng nhanh (0.43 MB gzip): TinyFaceDetector + FaceLandmark68 -> mở khung nhận diện & nháy mắt EAR gần như tức thì
- * - Tầng định danh (3.86 MB gzip): ResNet-34 trích vector 128 chiều -> tải song song, warm-up WebGL & trích trước vector_1 trong lúc người dùng đang nháy mắt
- * - Tầng bổ trợ (tùy chọn, không bao giờ chặn khởi động): MediaPipe FaceLandmarker blendshape (chỉ nạp sẵn khi đã có trong Cache API hoặc khi người dùng đeo kính bấm bật)
- *
- * Chỉ nạp khi người dùng mở tab/mục khuôn mặt -> 0 ms ảnh hưởng tốc độ tải trang bình thường.
- * Không lưu ảnh mặt thô; luôn tắt track camera triệt để khi đóng modal.
+ * - Bộ dò chính: MediaPipe FaceLandmarker (GPU -> tự fallback CPU), nạp qua `modelAssetBuffer`
+ *   từ Cache API `kttt-face-models-v3` để không tải trùng và chạy mượt trên Android Chrome / WebView.
+ * - Bộ định danh: @vladmandic/face-api (ResNet-34) trích vector 128 chiều sau khi nháy mắt xong.
+ * - Bộ dò dự phòng: EAR 68 điểm (256px + tự hiệu chuẩn baseline) chỉ dùng nếu máy cũ không chạy được MediaPipe.
+ * - Chỉ nạp khi người dùng mở tab/mục khuôn mặt -> 0 ms ảnh hưởng tốc độ tải trang bình thường.
+ * - Không lưu ảnh mặt thô; luôn tắt track camera triệt để khi đóng modal.
  */
 
-export const FACE_MODELS_CACHE = 'kttt-face-models-v2';
+export const FACE_MODELS_CACHE = 'kttt-face-models-v3';
 export const FACE_CROP_SIZE = 256;
 export const FACE_PROBE_SIZE = 256;
 export const BLINK_OPEN_MAX = 0.30;
@@ -17,8 +17,14 @@ export const BLINK_CLOSED_MIN = 0.42;
 export const EAR_CLOSED_MAX = 0.22;
 export const EAR_OPEN_MIN = 0.25;
 
-// Tổng kích thước thật (bytes) của 3 file .bin face-api để hiển thị tiến độ % chính xác
+// Kích thước thật (bytes) của các file model để hiển thị tiến trình "Đang tải: XX%" chính xác
 const FACE_API_TOTAL_BYTES = 193321 + 356840 + 6444032; // ~6.67 MB raw (~4.29 MB gzip)
+const MEDIAPIPE_TOTAL_BYTES = 3758596 + 13793926 + 345233; // ~17.07 MB raw (~6.85 MB gzip)
+const COMBINED_TOTAL_BYTES = FACE_API_TOTAL_BYTES + MEDIAPIPE_TOTAL_BYTES;
+
+const MEDIAPIPE_TASK_URL = '/models/mediapipe/face_landmarker.task';
+const MEDIAPIPE_WASM_URL = '/models/mediapipe_wasm/vision_wasm_internal.wasm';
+const MEDIAPIPE_JS_URL = '/models/mediapipe_wasm/vision_wasm_internal.js';
 
 let faceApiModulePromise = null;
 let faceApiBackendReady = false;
@@ -31,6 +37,7 @@ let faceApiWarmupPromise = null;
 let mediaPipeLandmarkerPromise = null;
 let mediaPipeLoading = false;
 
+let activeTotalBytes = FACE_API_TOTAL_BYTES;
 const progressListeners = new Set();
 const loadedBytesByUrl = new Map();
 let lastProgressPayload = { percent: 0, loadedBytes: 0, totalBytes: FACE_API_TOTAL_BYTES, cached: false };
@@ -63,6 +70,18 @@ function getModelTotalLoaded() {
   return sum;
 }
 
+function isTrackedBinary(cacheKey) {
+  if (cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin')) return true;
+  if (
+    cacheKey === MEDIAPIPE_TASK_URL ||
+    cacheKey === MEDIAPIPE_WASM_URL ||
+    cacheKey === MEDIAPIPE_JS_URL
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function normalizeModelCacheKey(input) {
   const raw = typeof input === 'string' ? input : input?.url || '';
   if (!raw) return '';
@@ -88,9 +107,20 @@ async function openFaceModelsCache() {
   }
 }
 
+function emitCurrentProgress(cached = false) {
+  const loaded = getModelTotalLoaded();
+  const denom = Math.max(activeTotalBytes, loaded || 1);
+  emitProgress({
+    percent: Math.min(99, Math.round((loaded / denom) * 100)),
+    loadedBytes: loaded,
+    totalBytes: activeTotalBytes,
+    cached
+  });
+}
+
 /**
- * Fetch ưu tiên Cache API bền vững (`kttt-face-models-v1`) + đo tiến độ tải thực tế qua ReadableStream.
- * Nếu cache lỗi hoặc chưa có, tự động tải từ mạng (force-cache) và lưu vào Cache API cho lần sau <150ms.
+ * Fetch ưu tiên Cache API bền vững (`kttt-face-models-v3`) + đo tiến độ tải thực tế qua ReadableStream.
+ * Luôn xóa header `content-encoding` cũ trước khi lưu để mọi trình duyệt và Android WebView đọc sạch 100%.
  */
 async function cachedModelFetch(input, init) {
   if (!isModelAssetUrl(input)) {
@@ -98,36 +128,27 @@ async function cachedModelFetch(input, init) {
   }
 
   const cacheKey = normalizeModelCacheKey(input);
-  const isBinWeight = cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin');
+  const trackBytes = isTrackedBinary(cacheKey);
   const cache = await openFaceModelsCache();
 
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
       if (hit && hit.ok) {
-        if (isBinWeight) {
-          const lenHeader = Number(hit.headers.get('content-length') || 0);
+        if (trackBytes) {
           const buf = await hit.arrayBuffer();
-          const byteLen = buf.byteLength || lenHeader;
-          if (byteLen > 0) {
-            loadedBytesByUrl.set(cacheKey, byteLen);
-            const loaded = getModelTotalLoaded();
-            emitProgress({
-              percent: Math.min(99, Math.round((loaded / FACE_API_TOTAL_BYTES) * 100)),
-              loadedBytes: loaded,
-              totalBytes: FACE_API_TOTAL_BYTES,
-              cached: true
-            });
+          if (buf.byteLength > 0) {
+            loadedBytesByUrl.set(cacheKey, buf.byteLength);
+            emitCurrentProgress(true);
             const cleanHeaders = new Headers(hit.headers);
             cleanHeaders.delete('content-encoding');
-            cleanHeaders.set('Content-Length', String(byteLen));
+            cleanHeaders.set('Content-Length', String(buf.byteLength));
             return new Response(buf, {
               status: hit.status,
               statusText: hit.statusText,
               headers: cleanHeaders
             });
           }
-          // Cache rỗng/hỏng -> xóa và tải lại
           await cache.delete(cacheKey).catch(() => {});
         } else {
           return hit.clone();
@@ -141,10 +162,15 @@ async function cachedModelFetch(input, init) {
   const res = await fetch(input, { ...init, cache: 'force-cache' });
   if (!res.ok) return res;
 
-  if (!isBinWeight || !res.body || typeof res.body.getReader !== 'function') {
+  if (!trackBytes || !res.body || typeof res.body.getReader !== 'function') {
     if (cache) {
       try {
-        await cache.put(cacheKey, res.clone());
+        const cleanHeaders = new Headers(res.headers);
+        cleanHeaders.delete('content-encoding');
+        cleanHeaders.delete('content-length');
+        const buf = await res.clone().arrayBuffer();
+        cleanHeaders.set('Content-Length', String(buf.byteLength));
+        await cache.put(cacheKey, new Response(buf, { status: 200, headers: cleanHeaders }));
       } catch {}
     }
     return res;
@@ -165,13 +191,7 @@ async function cachedModelFetch(input, init) {
       const now = performance.now();
       if (now - lastEmitTs > 80) {
         lastEmitTs = now;
-        const loaded = getModelTotalLoaded();
-        emitProgress({
-          percent: Math.min(99, Math.round((loaded / FACE_API_TOTAL_BYTES) * 100)),
-          loadedBytes: loaded,
-          totalBytes: FACE_API_TOTAL_BYTES,
-          cached: false
-        });
+        emitCurrentProgress(false);
       }
     }
   }
@@ -195,13 +215,7 @@ async function cachedModelFetch(input, init) {
     } catch {}
   }
 
-  const totalLoaded = getModelTotalLoaded();
-  emitProgress({
-    percent: Math.min(99, Math.round((totalLoaded / FACE_API_TOTAL_BYTES) * 100)),
-    loadedBytes: totalLoaded,
-    totalBytes: FACE_API_TOTAL_BYTES,
-    cached: false
-  });
+  emitCurrentProgress(false);
 
   return new Response(combined.buffer, {
     status: res.status,
@@ -284,10 +298,6 @@ function triggerWarmup(faceapi) {
   return faceApiWarmupPromise;
 }
 
-/**
- * Nạp nhanh tầng nhận diện khuôn mặt & 68 điểm mắt (~0.43 MB gzip).
- * Cho phép hiển thị camera & theo dõi nháy mắt EAR ngay lập tức trong khi ResNet-34 tải song song!
- */
 export async function loadFaceDetectorFast({ onProgress } = {}) {
   const unsubscribe = subscribeProgress(onProgress);
   try {
@@ -326,10 +336,6 @@ export async function loadFaceDetectorFast({ onProgress } = {}) {
   }
 }
 
-/**
- * Nạp song song cả tầng detector (~0.43 MB gzip) lẫn ResNet-34 (~3.86 MB gzip) + warm-up WebGL.
- * Chỉ tải 1 lần duy nhất mỗi thiết bị (lưu bền vững trong Cache API `kttt-face-models-v1`).
- */
 export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
   const unsubscribe = subscribeProgress(onProgress);
   try {
@@ -365,12 +371,14 @@ export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
 
       await Promise.all([detectorTask, recognitionTask]);
       faceApiModelsReady = true;
-      emitProgress({
-        percent: 100,
-        loadedBytes: FACE_API_TOTAL_BYTES,
-        totalBytes: FACE_API_TOTAL_BYTES,
-        cached: lastProgressPayload.cached
-      });
+      if (activeTotalBytes === FACE_API_TOTAL_BYTES) {
+        emitProgress({
+          percent: 100,
+          loadedBytes: FACE_API_TOTAL_BYTES,
+          totalBytes: FACE_API_TOTAL_BYTES,
+          cached: lastProgressPayload.cached
+        });
+      }
     }
     if (!skipWarmup) {
       void triggerWarmup(faceapi);
@@ -393,11 +401,95 @@ export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
 }
 
 /**
- * Tải trước âm thầm trong nền khi người dùng mở tab "Khuôn mặt AI" hoặc hộp thoại Tài khoản.
- * Bỏ qua nếu máy bật chế độ Tiết kiệm dữ liệu (Save-Data) hoặc mạng quá chậm (2g).
+ * Nạp MediaPipe FaceLandmarker qua Cache API `kttt-face-models-v3` và truyền trực tiếp `modelAssetBuffer`
+ * để tránh tải trùng 2 lần và chạy bền vững cả trên Android App Capacitor WebView.
+ * Thử delegate GPU trước; nếu driver Android từ chối thì tự fallback sang CPU mượt mà.
  */
-export function preloadFaceModels() {
-  if (typeof window === 'undefined' || !isCameraSupported() || faceApiModelsReady) return;
+export async function loadMediaPipeLandmarker({ onProgress } = {}) {
+  const unsubscribe = subscribeProgress(onProgress);
+  try {
+    if (mediaPipeLandmarkerPromise) return await mediaPipeLandmarkerPromise;
+    mediaPipeLoading = true;
+    mediaPipeLandmarkerPromise = (async () => {
+      try {
+        // Nạp song song: package JS + model .task (truyền buffer) + warm cache wasm/js
+        const [visionPkg, taskRes] = await Promise.all([
+          import('@mediapipe/tasks-vision'),
+          cachedModelFetch(MEDIAPIPE_TASK_URL),
+          cachedModelFetch(MEDIAPIPE_WASM_URL).catch(() => null),
+          cachedModelFetch(MEDIAPIPE_JS_URL).catch(() => null)
+        ]);
+        if (!taskRes.ok) {
+          throw new Error(`MediaPipe task HTTP ${taskRes.status}`);
+        }
+        const taskBuffer = new Uint8Array(await taskRes.arrayBuffer());
+        const { FilesetResolver, FaceLandmarker } = visionPkg;
+        const vision = await FilesetResolver.forVisionTasks('/models/mediapipe_wasm');
+        try {
+          return await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetBuffer: taskBuffer,
+              delegate: 'GPU'
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+            outputFaceBlendshapes: true
+          });
+        } catch {
+          return await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetBuffer: taskBuffer.slice(0),
+              delegate: 'CPU'
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+            outputFaceBlendshapes: true
+          });
+        }
+      } catch {
+        mediaPipeLandmarkerPromise = null;
+        return null;
+      } finally {
+        mediaPipeLoading = false;
+      }
+    })();
+    return await mediaPipeLandmarkerPromise;
+  } finally {
+    unsubscribe();
+  }
+}
+
+/**
+ * Nạp SONG SONG trọn bộ MediaPipe (bộ dò chính) + face-api (định danh 128-D)
+ * với thanh tiến độ "Đang tải: 0% → 100%" chính xác theo tổng dung lượng thật.
+ */
+export async function loadFullFaceLoginModels({ onProgress } = {}) {
+  activeTotalBytes = COMBINED_TOTAL_BYTES;
+  const unsubscribe = subscribeProgress(onProgress);
+  try {
+    const [, landmarker] = await Promise.all([
+      loadFaceApi({ skipWarmup: true }),
+      loadMediaPipeLandmarker()
+    ]);
+    emitProgress({
+      percent: 100,
+      loadedBytes: COMBINED_TOTAL_BYTES,
+      totalBytes: COMBINED_TOTAL_BYTES,
+      cached: lastProgressPayload.cached
+    });
+    return { landmarker };
+  } finally {
+    unsubscribe();
+  }
+}
+
+/**
+ * Tải trước âm thầm trong nền khi người dùng mở tab "Khuôn mặt AI" hoặc hộp thoại Tài khoản.
+ * Bỏ qua nếu máy bật Tiết kiệm dữ liệu (Save-Data) hoặc mạng quá chậm (2g).
+ */
+export function preloadFaceModels({ includeMediaPipe = false } = {}) {
+  if (typeof window === 'undefined' || !isCameraSupported()) return;
+  if (!includeMediaPipe && faceApiModelsReady) return;
   try {
     const conn = navigator.connection;
     if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
@@ -405,25 +497,27 @@ export function preloadFaceModels() {
     }
   } catch {}
   const kick = () => {
-    loadFaceApi({ skipWarmup: false }).catch(() => {});
+    if (includeMediaPipe) {
+      activeTotalBytes = COMBINED_TOTAL_BYTES;
+      void loadFullFaceLoginModels().catch(() => {});
+    } else {
+      void loadFaceApi({ skipWarmup: true }).catch(() => {});
+    }
   };
   if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(kick, { timeout: 600 });
+    window.requestIdleCallback(kick, { timeout: 500 });
   } else {
     setTimeout(kick, 80);
   }
 }
 
-/**
- * Kiểm tra xem mô hình MediaPipe đã được lưu sẵn trên thiết bị chưa (0 tốn băng thông).
- */
 export async function isMediaPipeCached() {
   const cache = await openFaceModelsCache();
   if (!cache) return false;
   try {
     const [taskHit, wasmHit] = await Promise.all([
-      cache.match('/models/mediapipe/face_landmarker.task'),
-      cache.match('/models/mediapipe_wasm/vision_wasm_internal.wasm')
+      cache.match(MEDIAPIPE_TASK_URL),
+      cache.match(MEDIAPIPE_WASM_URL)
     ]);
     return Boolean(taskHit && wasmHit);
   } catch {
@@ -433,49 +527,6 @@ export async function isMediaPipeCached() {
 
 export function isMediaPipeLoading() {
   return mediaPipeLoading;
-}
-
-/**
- * Nạp MediaPipe FaceLandmarker theo yêu cầu (tùy chọn hỗ trợ kính cận / nháy mắt tinh vi).
- * Không bao giờ chặn luồng khởi động camera chính vì gói WASM+Task nặng ~17 MB raw (~6.8 MB gzip).
- */
-export async function loadMediaPipeLandmarker() {
-  if (mediaPipeLandmarkerPromise) return mediaPipeLandmarkerPromise;
-  mediaPipeLoading = true;
-  mediaPipeLandmarkerPromise = (async () => {
-    try {
-      const visionPkg = await import('@mediapipe/tasks-vision');
-      const { FilesetResolver, FaceLandmarker } = visionPkg;
-      const vision = await FilesetResolver.forVisionTasks('/models/mediapipe_wasm');
-      try {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: '/models/mediapipe/face_landmarker.task',
-            delegate: 'GPU'
-          },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-          outputFaceBlendshapes: true
-        });
-      } catch {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: '/models/mediapipe/face_landmarker.task',
-            delegate: 'CPU'
-          },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-          outputFaceBlendshapes: true
-        });
-      }
-    } catch {
-      mediaPipeLandmarkerPromise = null;
-      return null;
-    } finally {
-      mediaPipeLoading = false;
-    }
-  })();
-  return mediaPipeLandmarkerPromise;
 }
 
 export function getBlinkScoreFromMediaPipe(result) {
@@ -549,10 +600,6 @@ export function estimateBrightness(canvas, centerOnly = true) {
   }
 }
 
-/**
- * Phát hiện mặt & 68 điểm mắt sắc nét ở 224/256px (KHÔNG chạy ResNet-34).
- * Cân bằng tối ưu giữa tốc độ WebGL và độ chính xác mí mắt.
- */
 export async function detectFaceLandmarksFast(canvas, options = {}) {
   const faceapi = await loadFaceDetectorFast();
   const det = await faceapi
@@ -578,7 +625,7 @@ export async function extractFaceDescriptor128(canvas, options = {}) {
       canvas,
       new faceapi.TinyFaceDetectorOptions({
         inputSize: options.inputSize || 224,
-        scoreThreshold: options.scoreThreshold || 0.45
+        scoreThreshold: options.scoreThreshold ?? 0.38
       })
     )
     .withFaceLandmarks()

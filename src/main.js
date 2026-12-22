@@ -2666,7 +2666,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                     : 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700';
             }
             if (isFace && Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1) {
-                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.({ includeMediaPipe: true })).catch(() => {});
             }
         };
 

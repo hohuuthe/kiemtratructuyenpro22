@@ -1,10 +1,10 @@
 /**
- * Giao diện Modal Camera AI siêu tốc (Đăng ký & Đăng nhập khuôn mặt) cho hệ thống KTTT.
- * - Mở camera, tạo challenge và tải mô hình AI song song (không nối tiếp waterfall).
- * - Hiển thị tiến độ % tải thực tế ở lần đầu; các lần sau đọc từ Cache API <150ms.
- * - Mở nhận diện ngay khi tầng nhẹ (0.43 MB gzip) sẵn sàng; trích trước vector_1 trong lúc người dùng nháy mắt.
- * - MediaPipe (17 MB) KHÔNG chặn khởi động — chỉ nạp nếu đã có sẵn trong cache hoặc khi người dùng đeo kính bấm bật.
- * - Tương thích iOS Safari (playsinline muted autoplay), Android Chrome/WebView & PC; luôn tắt camera khi đóng.
+ * Giao diện Modal Camera AI chuyên nghiệp (Đăng ký & Đăng nhập khuôn mặt) cho hệ thống KTTT.
+ * - Khởi chạy SONG SONG: Camera trước + Challenge + trọn bộ MediaPipe (bộ dò chính) + face-api (định danh 128-D).
+ * - Hiển thị tiến trình siêu gọn `Đang tải: XX%`; lần sau mở từ Cache API `kttt-face-models-v3` gần như tức thì.
+ * - Chống kẹt trên Android Chrome / Capacitor WebView: tự retry play(), không khóa cứng theo `video.currentTime`,
+ *   MediaPipe chạy độc lập để không tranh chấp GPU với ResNet-34, fallback EAR tự hiệu chuẩn nếu máy cũ không hỗ trợ WASM.
+ * - Khung tròn lớn 256px (mobile) / 288px (desktop); luôn nổi trên cùng; tắt camera triệt để khi đóng.
  */
 import {
   BLINK_CLOSED_MIN,
@@ -21,12 +21,8 @@ import {
   getAverageEarFromLandmarks,
   getBlinkScoreFromMediaPipe,
   isCameraSupported,
-  isFaceRecognitionReady,
-  isMediaPipeCached,
-  isMediaPipeLoading,
   loadFaceApi,
-  loadFaceDetectorFast,
-  loadMediaPipeLandmarker,
+  loadFullFaceLoginModels,
   normalizedEuclidean,
   stopCameraStream
 } from './face-auth-client.js';
@@ -35,11 +31,9 @@ let activeModalEl = null;
 let activeStream = null;
 let activeRafId = 0;
 let activeTimeoutId = 0;
-let activeBoostTimerId = 0;
 let activeClosed = false;
 
 const MAX_SCAN_DURATION_MS = 45_000;
-const MEDIAPIPE_OFFER_DELAY_MS = 5_000;
 
 let activeVisibilityHandler = null;
 let activeKeydownHandler = null;
@@ -63,10 +57,6 @@ function cleanupActiveFaceModal() {
   if (activeTimeoutId) {
     clearTimeout(activeTimeoutId);
     activeTimeoutId = 0;
-  }
-  if (activeBoostTimerId) {
-    clearTimeout(activeBoostTimerId);
-    activeBoostTimerId = 0;
   }
   if (activeStream) {
     stopCameraStream(activeStream);
@@ -119,11 +109,6 @@ function createModalShell({ title, subtitle, mode }) {
         <div id="face-ai-status-box" class="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-center">
           <p id="face-ai-status-text" class="text-sm font-bold text-emerald-900">Vui lòng chờ giây lát...</p>
           <p id="face-ai-hint-text" class="text-xs text-emerald-700 mt-0.5">Đưa khuôn mặt vào chính giữa khung tròn, đủ ánh sáng.</p>
-          ${mode === 'login' ? `
-          <button type="button" id="face-ai-boost-btn" class="hidden mt-2 text-xs font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer">
-            Đeo kính / khó nháy mắt? Bật cảm biến mắt nâng cao
-          </button>
-          ` : ''}
         </div>
 
         <div id="face-ai-progress-wrap" class="${mode === 'enroll' ? '' : 'hidden'} space-y-1.5">
@@ -231,6 +216,8 @@ function createModalShell({ title, subtitle, mode }) {
     if (!visible) {
       const barWrap = overlay.querySelector('#face-ai-loader-bar-wrap');
       barWrap?.classList.add('hidden');
+      const mini = overlay.querySelector('#face-ai-mini-progress');
+      mini?.classList.add('hidden');
     }
   };
 
@@ -273,20 +260,33 @@ async function openFrontCamera(videoEl) {
     audio: false
   });
   activeStream = stream;
+  // Tương thích tuyệt đối Android Chrome, Capacitor WebView & iOS Safari
+  videoEl.setAttribute('playsinline', '');
+  videoEl.setAttribute('webkit-playsinline', '');
+  videoEl.muted = true;
+  videoEl.autoplay = true;
   videoEl.srcObject = stream;
+
   await new Promise((resolve, reject) => {
-    if (videoEl.readyState >= 2) {
+    if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
       resolve();
       return;
     }
     const timer = setTimeout(() => {
       reject(new Error('Camera phản hồi quá chậm. Vui lòng thử lại hoặc dùng mật khẩu.'));
     }, 10_000);
-    videoEl.onloadedmetadata = () => {
-      clearTimeout(timer);
-      resolve();
+    const done = () => {
+      if (videoEl.videoWidth > 0) {
+        clearTimeout(timer);
+        videoEl.onloadedmetadata = null;
+        videoEl.onloadeddata = null;
+        resolve();
+      }
     };
+    videoEl.onloadedmetadata = done;
+    videoEl.onloadeddata = done;
   });
+
   await videoEl.play().catch(() => {});
   return stream;
 }
@@ -323,6 +323,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     if (startBtn) startBtn.disabled = !consentCheckbox.checked;
   });
 
+  setLoaderVisible(true, 'Đang tải: 0%');
   setStatus('Đang chuẩn bị camera & mô hình AI...', 'Chỉ tải 1 lần đầu trên thiết bị này.');
 
   let challengePromise = fetch('/api/face/challenge', {
@@ -474,10 +475,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 }
 
 /**
- * Mở hộp thoại ĐĂNG NHẬP KHUÔN MẶT AI siêu tốc:
- * - Khởi chạy song song: Challenge + Camera + Detector nhẹ (0.43 MB gzip).
- * - Không bao giờ chặn chờ MediaPipe (17 MB).
- * - Tự trích trước `vector_1` trong lúc người dùng đang nháy mắt để xác thực gần như tức thì.
+ * Mở hộp thoại ĐĂNG NHẬP KHUÔN MẶT AI (MediaPipe Primary + Cache API v3 + chống kẹt Android)
  */
 export async function openFaceLoginModal({ username = '', persistent = true, onSuccess }) {
   if (!isCameraSupported()) {
@@ -499,52 +497,18 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
   const closeBtn = overlay.querySelector('#face-ai-close-btn');
   const cancelBtn = overlay.querySelector('#face-ai-cancel-btn');
   const retryBtn = overlay.querySelector('#face-ai-retry-btn');
-  const boostBtn = overlay.querySelector('#face-ai-boost-btn');
 
   closeBtn?.addEventListener('click', cleanupActiveFaceModal);
   cancelBtn?.addEventListener('click', cleanupActiveFaceModal);
 
-  let activeLandmarker = null;
-  let boostClicked = false;
-
-  const activateMediaPipeBoost = async (silent = false) => {
-    if (activeLandmarker || isMediaPipeLoading() || activeClosed) return;
-    if (!silent && boostBtn) {
-      boostBtn.disabled = true;
-      boostBtn.textContent = 'Đang bật cảm biến mắt nâng cao...';
-    }
-    const loaded = await loadMediaPipeLandmarker();
-    if (activeClosed) return;
-    if (loaded) {
-      activeLandmarker = loaded;
-      boostBtn?.classList.add('hidden');
-      if (!silent) {
-        setStatus('Đã bật cảm biến mắt nâng cao', 'Hãy nháy mắt tự nhiên 1 lần để đăng nhập.', 'emerald');
-      }
-    } else if (!silent && boostBtn) {
-      boostBtn.disabled = false;
-      boostBtn.textContent = 'Không bật được cảm biến nâng cao — tiếp tục quét';
-    }
-  };
-
-  boostBtn?.addEventListener('click', () => {
-    boostClicked = true;
-    void activateMediaPipeBoost(false);
-  });
-
   const runLoginScan = async () => {
     setError('');
     retryBtn?.classList.add('hidden');
-    boostBtn?.classList.add('hidden');
-    if (activeBoostTimerId) {
-      clearTimeout(activeBoostTimerId);
-      activeBoostTimerId = 0;
-    }
     setLoaderVisible(true, 'Đang tải: 0%');
     setStatus('Đang chuẩn bị camera...', 'Vui lòng giữ điện thoại / máy tính ổn định.');
 
     try {
-      // Khởi chạy SONG SONG cả 3 tác vụ để triệt tiêu độ trễ nối tiếp
+      // Khởi chạy SONG SONG: Challenge + Camera trước + Trọn bộ MediaPipe & face-api (Cache-First v3)
       const challengePromise = fetch('/api/face/challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -553,17 +517,17 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
 
       const cameraPromise = activeStream ? Promise.resolve(activeStream) : openFrontCamera(videoEl);
 
-      // Tải nền toàn bộ model (detector + ResNet-34); chờ tầng nhẹ (0.43 MB) xong là mở camera quét ngay
-      const fullModelPromise = loadFaceApi({
+      const modelsPromise = loadFullFaceLoginModels({
         onProgress: (info) => {
           if (!activeClosed) setLoaderProgress(info);
         }
       });
-      fullModelPromise.catch(() => {});
 
-      const detectorPromise = loadFaceDetectorFast();
-
-      const [challengeRes] = await Promise.all([challengePromise, cameraPromise, detectorPromise]);
+      const [challengeRes, , modelsResult] = await Promise.all([
+        challengePromise,
+        cameraPromise,
+        modelsPromise
+      ]);
       if (activeClosed) return;
 
       const challengeJson = challengeRes.json || {};
@@ -571,22 +535,8 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
         throw new Error(challengeJson.error || 'Tính năng đăng nhập khuôn mặt hiện chưa sẵn sàng.');
       }
 
-      // Nếu thiết bị đã cache sẵn MediaPipe thì gắn âm thầm (0 tốn băng thông)
-      void isMediaPipeCached().then((cached) => {
-        if (cached && !activeClosed && !activeLandmarker) {
-          void activateMediaPipeBoost(true);
-        }
-      });
-
+      const activeLandmarker = modelsResult?.landmarker || null;
       setLoaderVisible(false);
-      if (!isFaceRecognitionReady()) {
-        const mini = overlay.querySelector('#face-ai-mini-progress');
-        const currentLabel = overlay.querySelector('#face-ai-loader-text')?.textContent || 'Đang tải: 0%';
-        if (mini) {
-          mini.textContent = currentLabel;
-          mini.classList.remove('hidden');
-        }
-      }
 
       const canvas1 = document.createElement('canvas');
       const canvas2 = document.createElement('canvas');
@@ -595,6 +545,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       let step = 'wait_open_1'; // wait_open_1 -> wait_blink -> wait_open_2 -> done
       let blinkClosedSeenAt = 0;
       let lastVideoTime = -1;
+      let lastProcessedMs = 0;
       let lastMediaPipeTs = 0;
       const startedAt = Date.now();
       let processing = false;
@@ -605,36 +556,23 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       activeTimeoutId = setTimeout(() => {
         if (activeClosed || step === 'done') return;
         step = 'done';
-        boostBtn?.classList.add('hidden');
         setStatus('Hết thời gian chờ quét', 'Vui lòng bấm Thử lại hoặc đăng nhập bằng mật khẩu.', 'amber');
         setError('Chưa phát hiện thao tác nháy mắt trong 45 giây.');
         retryBtn?.classList.remove('hidden');
       }, MAX_SCAN_DURATION_MS);
 
-      activeBoostTimerId = setTimeout(() => {
-        if (activeClosed || step === 'done' || activeLandmarker || boostClicked) return;
-        boostBtn?.classList.remove('hidden');
-      }, MEDIAPIPE_OFFER_DELAY_MS);
-
-      setStatus('Nhìn thẳng vào camera', 'Giữ mắt mở bình thường trong khung tròn.', 'emerald');
+      setStatus('Nhìn thẳng vào camera', 'Đưa khuôn mặt vào chính giữa khung tròn.', 'emerald');
 
       const finishWithVectors = async () => {
         step = 'done';
-        boostBtn?.classList.add('hidden');
         if (activeTimeoutId) {
           clearTimeout(activeTimeoutId);
           activeTimeoutId = 0;
         }
-        if (activeBoostTimerId) {
-          clearTimeout(activeBoostTimerId);
-          activeBoostTimerId = 0;
-        }
         setLoaderVisible(true, 'Đang xác minh khuôn mặt...');
         setStatus('Đang kiểm tra bảo mật...', 'Vui lòng giữ nguyên trong giây lát.');
 
-        await fullModelPromise;
-
-        // Trích xuất tuần tự 2 vector sau khi nháy mắt xong để tuyệt đối không làm nghẽn GPU trong lúc quét
+        // Trích xuất tuần tự 2 vector sau khi nháy mắt xong để tuyệt đối không tranh chấp GPU
         const ext1 = await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.38 });
         const ext2 = await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.38 });
 
@@ -666,15 +604,26 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
 
       const tick = async () => {
         if (activeClosed || step === 'done') return;
-        if (!processing && videoEl.readyState >= 2) {
+
+        // Tự động đánh thức luồng video nếu Android WebView tạm dừng autoplay
+        if (videoEl.paused && videoEl.readyState >= 2) {
+          videoEl.play().catch(() => {});
+        }
+
+        if (!processing && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
           processing = true;
           try {
             const nowMs = performance.now();
-            if (videoEl.currentTime !== lastVideoTime) {
+            // Chống kẹt Android WebView khi video.currentTime không nhích kịp từng frame
+            const shouldProcessFrame =
+              videoEl.currentTime !== lastVideoTime || nowMs - lastProcessedMs >= 180;
+
+            if (shouldProcessFrame) {
               lastVideoTime = videoEl.currentTime;
+              lastProcessedMs = nowMs;
 
               if (activeLandmarker) {
-                const ts = Math.max(nowMs, lastMediaPipeTs + 1);
+                const ts = Math.max(Math.round(nowMs), lastMediaPipeTs + 1);
                 lastMediaPipeTs = ts;
                 const result = activeLandmarker.detectForVideo(videoEl, ts);
                 const hasFace = Boolean(result?.faceLandmarks?.length > 0);
@@ -682,20 +631,24 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                   setStatus('Đưa khuôn mặt vào khung tròn', 'Giữ mặt chính diện và đủ ánh sáng.', 'amber');
                 } else {
                   const blink = getBlinkScoreFromMediaPipe(result);
-                  if (step === 'wait_open_1' && blink < BLINK_OPEN_MAX && Date.now() - startedAt > 200) {
-                    if (captureCenterCropSquare(videoEl, canvas1, FACE_CROP_SIZE)) {
-                      if (estimateBrightness(canvas1, true) < 28) {
-                        setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nháy mắt.', 'amber');
-                      } else {
-                        step = 'wait_blink';
-                        setStatus('Hãy NHÁY MẮT 1 lần', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
+                  if (step === 'wait_open_1') {
+                    if (blink >= BLINK_OPEN_MAX) {
+                      setStatus('Hãy mở mắt tự nhiên nhìn thẳng', 'Giữ mặt rõ trong khung tròn.', 'amber');
+                    } else if (Date.now() - startedAt > 150) {
+                      if (captureCenterCropSquare(videoEl, canvas1, FACE_CROP_SIZE)) {
+                        if (estimateBrightness(canvas1, true) < 28) {
+                          setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nháy mắt.', 'amber');
+                        } else {
+                          step = 'wait_blink';
+                          setStatus('Hãy NHÁY MẮT 1 lần', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
+                        }
                       }
                     }
                   } else if (step === 'wait_blink' && blink >= BLINK_CLOSED_MIN) {
                     blinkClosedSeenAt = Date.now();
                     step = 'wait_open_2';
                     setStatus('Tốt lắm! Mở mắt ra...', 'Đang hoàn tất xác thực.', 'emerald');
-                  } else if (step === 'wait_open_2' && blink < BLINK_OPEN_MAX && Date.now() - blinkClosedSeenAt > 60) {
+                  } else if (step === 'wait_open_2' && blink < BLINK_OPEN_MAX && Date.now() - blinkClosedSeenAt >= 60) {
                     if (captureCenterCropSquare(videoEl, canvas2, FACE_CROP_SIZE)) {
                       await finishWithVectors();
                       return;
@@ -703,7 +656,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                   }
                 }
               } else {
-                // Nhận diện sắc nét ở 256×256 + tự hiệu chuẩn ngưỡng nháy mắt theo đúng mắt từng người (dynamic baseline EAR)
+                // Dự phòng khi thiết bị quá cũ không khởi tạo được MediaPipe WASM
                 if (captureCenterCropSquare(videoEl, probeCanvas, FACE_PROBE_SIZE)) {
                   const det = await detectFaceLandmarksFast(probeCanvas, { inputSize: 224, scoreThreshold: 0.38 });
                   if (!det) {
@@ -714,15 +667,17 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                       if (estimateBrightness(probeCanvas, true) < 28) {
                         setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nhìn thẳng.', 'amber');
                       } else {
-                        if (ear >= 0.16 && ear <= 0.45) {
+                        if (ear >= 0.14 && ear <= 0.45) {
                           baselineSamples.push(ear);
                         }
-                        if (baselineSamples.length >= 3 && Date.now() - startedAt > 200) {
+                        if (baselineSamples.length >= 3 && Date.now() - startedAt > 150) {
                           const sorted = [...baselineSamples].sort((a, b) => a - b);
                           adaptiveEar = computeAdaptiveEarThresholds(sorted[Math.floor(sorted.length / 2)]);
                           captureCenterCropSquare(videoEl, canvas1, FACE_CROP_SIZE);
                           step = 'wait_blink';
                           setStatus('Hãy NHÁY MẮT 1 lần', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
+                        } else {
+                          setStatus('Đang căn chỉnh khuôn mặt...', 'Giữ yên 1 giây trong khung tròn.', 'emerald');
                         }
                       }
                     } else if (step === 'wait_blink' && adaptiveEar) {
@@ -747,7 +702,6 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
             if (!activeClosed) {
               step = 'done';
               setLoaderVisible(false);
-              boostBtn?.classList.add('hidden');
               setError(loopErr?.message || 'Xác thực khuôn mặt thất bại.');
               setStatus('Chưa thể đăng nhập bằng khuôn mặt', 'Bạn có thể thử lại hoặc dùng mật khẩu.', 'rose');
               retryBtn?.classList.remove('hidden');
@@ -766,7 +720,6 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
     } catch (err) {
       if (activeClosed) return;
       setLoaderVisible(false);
-      boostBtn?.classList.add('hidden');
       setError(formatFriendlyCameraError(err));
       setStatus('Không thể đăng nhập bằng khuôn mặt', 'Vui lòng thử lại hoặc đăng nhập bằng mật khẩu.', 'rose');
       retryBtn?.classList.remove('hidden');

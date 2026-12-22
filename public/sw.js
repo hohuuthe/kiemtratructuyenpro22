@@ -1,7 +1,7 @@
 // Service Worker for HỆ THỐNG KIỂM TRA TRỰC TUYẾN
 // v5: Hỗ trợ đầy đủ PWA Android/iOS + Web Push Notification (push, notificationclick, pushsubscriptionchange, App Badge & Cold-Start recovery)
 const CACHE_NAME = 'online-exam-system-v5';
-const FACE_MODELS_CACHE = 'kttt-face-models-v2';
+const FACE_MODELS_CACHE = 'kttt-face-models-v3';
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
@@ -478,7 +478,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Mô hình AI bất biến (không precache trong install): Cache-First tuyệt đối để mở lại <150ms.
+  // Mô hình AI bất biến (không precache trong install): Cache-First tuyệt đối để mở lại <0.5s.
   if (url.origin === self.location.origin && url.pathname.startsWith('/models/')) {
     event.respondWith(
       caches.open(FACE_MODELS_CACHE).then(async (cache) => {
@@ -486,7 +486,14 @@ self.addEventListener('fetch', (event) => {
         if (cached && cached.ok) return cached;
         const networkResponse = await fetch(request, { cache: 'force-cache' });
         if (networkResponse && networkResponse.ok) {
-          cache.put(url.pathname, networkResponse.clone()).catch(() => {});
+          try {
+            const cleanHeaders = new Headers(networkResponse.headers);
+            cleanHeaders.delete('content-encoding');
+            cleanHeaders.delete('content-length');
+            const buf = await networkResponse.clone().arrayBuffer();
+            cleanHeaders.set('Content-Length', String(buf.byteLength));
+            await cache.put(url.pathname, new Response(buf, { status: 200, headers: cleanHeaders }));
+          } catch {}
         }
         return networkResponse;
       })

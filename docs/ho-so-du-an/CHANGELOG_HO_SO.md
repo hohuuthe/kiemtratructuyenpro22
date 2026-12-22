@@ -38,6 +38,21 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.19-FACE-MEDIAPIPE-RESTORED` (Khôi phục MediaPipe làm bộ dò chính & khắc phục kẹt Android Chrome/App)
+- **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Khôi phục kiến trúc MediaPipe chính + `face-api` định danh song song kèm Cache-First `v3` và chống kẹt video Android WebView; giữ nguyên 100% quy tắc bảo mật phía máy chủ)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Khôi phục MediaPipe FaceLandmarker làm bộ dò chính (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Nạp song song cả MediaPipe lẫn `face-api` qua `loadFullFaceLoginModels()`; nạp `face_landmarker.task` qua `cachedModelFetch` rồi truyền thẳng `modelAssetBuffer` (`Uint8Array` + `.slice(0)` khi fallback CPU) để tránh tải trùng 2 lần và hoạt động bền vững trên Android Capacitor WebView.
+  - **Thống nhất Cache API `kttt-face-models-v3` (`public/sw.js`, `src/face-auth-client.js`):** Tự động dọn sạch mọi bản cache `v1`/`v2` cũ khi Service Worker kích hoạt; xóa triệt để `content-encoding` / `content-length` trước khi lưu cả ở client lẫn SW; tiến trình **`Đang tải: XX%`** nay tính đúng theo tổng dung lượng thực của cả hai mô hình.
+  - **Chống kẹt bước "Nhìn thẳng vào camera" trên Android (`src/face-auth-ui.js`):** Bổ sung `playsinline` + `webkit-playsinline`, đợi `loadedmetadata`/`loadeddata` với `videoWidth > 0`, tự đánh thức `video.play()` khi Android WebView tạm dừng autoplay, và không khóa cứng theo `video.currentTime` (`nowMs - lastProcessedMs >= 180`). Giữ EAR 256px tự hiệu chuẩn làm dự phòng nếu máy quá cũ không chạy được MediaPipe WASM.
+  - **Preload thông minh (`src/main.js`):** Khi chuyển sang tab **Khuôn mặt AI** (nếu mạng tốt và không bật tiết kiệm dữ liệu), âm thầm tải trước trọn bộ MediaPipe + `face-api`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `public/sw.js`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.18-FACE-DETECT-FIX` (Khắc phục lỗi Camera AI nhận diện chậm / không bắt khuôn mặt sau bản v1.0.16–v1.0.17)
 - **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Khắc phục 4 nguyên nhân gốc trong client nhận diện khuôn mặt; giữ nguyên 100% logic xác thực/bảo mật phía server)

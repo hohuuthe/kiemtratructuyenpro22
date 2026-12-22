@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.18-FACE-DETECT-FIX` (Khắc phục triệt để lỗi nhận diện chậm/không bắt mặt: sửa header cache v2, bỏ nghẽn GPU khi quét, nâng khung dò 256px/224, tự hiệu chuẩn nháy mắt theo từng người) |
+| **Phiên bản hồ sơ** | `v1.0.19-FACE-MEDIAPIPE-RESTORED` (Khôi phục MediaPipe FaceLandmarker làm bộ dò chính song song với face-api qua Cache API `kttt-face-models-v3` và chống kẹt video trên Android) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |
