@@ -311,6 +311,12 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.equal(uiJs.includes('captureAlignedFaceFromMediaPipe'), false, 'UI must not reference removed MediaPipe crop helper');
   assert.equal(uiJs.includes('extractDescriptorFromAligned150'), false, 'UI must not reference removed MediaPipe aligned extractor');
   assert.ok(uiJs.includes('sampleCanvases'), 'Enroll must capture frames before running sequential ResNet-34');
+  assert.ok(uiJs.includes('preSample1Promise'), 'Enroll must speculatively pre-extract Sample 1 while waiting for blink');
+  assert.ok(uiJs.includes('preSample1CaptureId'), 'Enroll must invalidate stale pre-capture token on reset');
+  assert.ok(uiJs.includes('Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần'), 'Enroll must prompt natural blink instead of head turn');
+  assert.equal(uiJs.includes('xoay mặt sang trái'), false, 'Enroll must not require turning head left');
+  assert.equal(uiJs.includes('xoay mặt sang phải'), false, 'Enroll must not require turning head right');
+  assert.equal(uiJs.includes('xoay nhẹ đầu'), false, 'Enroll error messages must not tell user to turn head');
   assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/3...'), 'Enroll must show live per-sample analysis progress');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
@@ -327,6 +333,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('minValidBytes'));
   assert.ok(clientJs.includes("headers.delete('content-encoding')"));
   assert.ok(clientJs.includes('triggerWarmup'));
+  assert.ok(clientJs.includes('inputSize: FACE_TRACK_INPUT_SIZE'));
+  assert.ok(clientJs.includes('inputSize: FACE_EXTRACT_INPUT_SIZE'));
   assert.ok(clientJs.includes('analyzeFaceFrame'));
   assert.ok(clientJs.includes('createDualSignalBlinkTracker'));
   assert.ok(clientJs.includes('createEyeMotionAnalyzer'));
@@ -454,7 +462,7 @@ test('percentileValue & createDualSignalBlinkTracker: calibrates, triggers specu
   tracker2.update({ ear: 0.26, eyeContrast: 30, liveMotion: 1.6, nowMs: 180 });
   const cClose = tracker2.update({ ear: 0.255, eyeContrast: 20, liveMotion: 2.0, nowMs: 240 });
   assert.equal(cClose.state, 'closing');
-  const cOpen = tracker2.update({ ear: 0.258, eyeContrast: 29, liveMotion: 2.0, nowMs: 330 });
+  const cOpen = tracker2.update({ ear: 0.258, eyeContrast: 29, liveMotion: 2.0, nowMs: 295 });
   assert.equal(cOpen.blinked, true);
 });
 

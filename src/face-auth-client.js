@@ -343,39 +343,37 @@ function triggerWarmup(faceapi) {
   faceApiWarmupPromise = (async () => {
     try {
       const dummy = document.createElement('canvas');
-      dummy.width = FACE_TRACK_INPUT_SIZE;
-      dummy.height = FACE_TRACK_INPUT_SIZE;
+      dummy.width = FACE_EXTRACT_INPUT_SIZE;
+      dummy.height = FACE_EXTRACT_INPUT_SIZE;
       const ctx = dummy.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#808080';
         ctx.fillRect(0, 0, dummy.width, dummy.height);
       }
-      if (
-        faceapi.nets.tinyFaceDetector.isLoaded &&
-        faceapi.nets.faceLandmark68Net.isLoaded &&
-        faceapi.nets.faceRecognitionNet.isLoaded
-      ) {
-        await faceapi
-          .detectSingleFace(
-            dummy,
-            new faceapi.TinyFaceDetectorOptions({
-              inputSize: FACE_TRACK_INPUT_SIZE,
-              scoreThreshold: 0.9
-            })
-          )
-          .withFaceLandmarks()
-          .withFaceDescriptor()
-          .catch(() => {});
-      } else if (faceapi.nets.tinyFaceDetector.isLoaded) {
-        await faceapi
-          .detectSingleFace(
-            dummy,
-            new faceapi.TinyFaceDetectorOptions({
-              inputSize: FACE_TRACK_INPUT_SIZE,
-              scoreThreshold: 0.9
-            })
-          )
-          .catch(() => {});
+      if (faceapi.nets.tinyFaceDetector.isLoaded) {
+        // Làm nóng đồng thời cả 2 kích thước shader 128px (tracking) & 192px (trích xuất vector)
+        await withTimeout(
+          (async () => {
+            await faceapi.detectAllFaces(
+              dummy,
+              new faceapi.TinyFaceDetectorOptions({
+                inputSize: FACE_TRACK_INPUT_SIZE,
+                scoreThreshold: 0.9
+              })
+            );
+            if (faceapi.nets.faceRecognitionNet.isLoaded) {
+              await faceapi.detectSingleFace(
+                dummy,
+                new faceapi.TinyFaceDetectorOptions({
+                  inputSize: FACE_EXTRACT_INPUT_SIZE,
+                  scoreThreshold: 0.9
+                })
+              );
+            }
+          })(),
+          4500,
+          'WebGL warmup timeout'
+        ).catch(() => {});
       }
     } catch {}
   })();
@@ -549,8 +547,8 @@ export function percentileValue(values, q = 0.72) {
 }
 
 /**
- * Ước lượng góc xoay đầu ngang (yaw), tỷ lệ kích thước và căn giữa từ 68 điểm mốc face-api.
- * Chạy ~0ms, thay thế hoàn toàn MediaPipe cho bước đăng ký 3 góc mặt và kiểm tra khung hình.
+ * Ước lượng góc mặt ngang (yaw), tỷ lệ kích thước và căn giữa từ 68 điểm mốc face-api.
+ * Chạy ~0ms để đảm bảo người dùng nhìn thẳng và mặt nằm gọn trong khung tròn.
  */
 export function getHeadPoseFrom68Landmarks(landmarks, box, frameW, frameH) {
   if (!landmarks || !box || !frameW || !frameH) return null;
@@ -749,7 +747,7 @@ export function createDualSignalBlinkTracker() {
         const contrastDropped =
           baselineCon >= 8 &&
           eyeContrast > 0 &&
-          eyeContrast <= baselineCon * 0.80 &&
+          eyeContrast <= baselineCon * 0.83 &&
           liveMotionFrames >= 1;
 
         if (earDropped || contrastDropped) {
@@ -767,7 +765,7 @@ export function createDualSignalBlinkTracker() {
         minContrastDuringClose = eyeContrast;
       }
 
-      const minCloseElapsed = nowMs - closedAtMs >= 60;
+      const minCloseElapsed = nowMs - closedAtMs >= 50;
       const earReopened =
         ear >= baselineEar * 0.90 ||
         (ear >= minEarDuringClose + 0.022 && ear >= baselineEar * 0.85);
@@ -991,6 +989,15 @@ export async function analyzeFaceFrame(input, { withDescriptor = false, inputSiz
     return runWithWebglCpuFallback(exec, { onFallback });
   }
   const faceapi = await loadFaceDetectorFast();
+  if (faceapi?.tf?.getBackend?.() === 'webgl' && !faceApiForcedCpu) {
+    try {
+      return await withTimeout(exec(faceapi), 5000, 'WebGL theo dõi quá thời gian chờ.');
+    } catch {
+      onFallback?.('cpu');
+      const cpuApi = await switchFaceApiToCpu(faceapi);
+      return exec(cpuApi);
+    }
+  }
   return exec(faceapi);
 }
 

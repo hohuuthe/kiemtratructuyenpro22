@@ -38,6 +38,20 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.33-FACE-BLINK-FAST` (Camera AI nhận diện khuôn mặt chỉ cần nhìn thẳng & nháy mắt, bỏ yêu cầu xoay/lắc đầu, tăng tốc trích xuất)
+- **Phân loại:** `Cải tiến (Update)`
+- **Mức độ rủi ro:** `P1` (Luồng thu thập mẫu đăng ký và xác thực sống Face AI phía client; giữ nguyên 100% ngưỡng so khớp `0.45/0.48/0.46`, `FACE_CLONE_MIN_DISTANCE = 0.0002`, mã hóa `AES-256-GCM`, xác thực 1:1 cho Admin ở server)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Bỏ hoàn toàn yêu cầu xoay/lắc đầu khi đăng ký khuôn mặt (`src/face-auth-ui.js` — `openFaceEnrollModal`)**: Thay thế quy trình xoay trái/phải 3 góc mặt + hai khoảng nghỉ `450ms` bằng quy trình **Nhìn thẳng và nháy mắt 1 lần** dùng `createDualSignalBlinkTracker` + `createEyeMotionAnalyzer`. Chụp mẫu 1/3 ngay ở khung hình chính diện đầu tiên và trích xuất sẵn vector mẫu 1 (`preSample1Promise`) trong lúc chờ người dùng chớp mắt; sau khi xác nhận 1 lần nháy mắt tự nhiên, chụp tiếp mẫu 2/3 và mẫu 3/3 cách nhau `>= 140ms` (đảm bảo khung hình mới và mắt mở rõ), giữ nguyên kiểm tra ảnh tối và đa khuôn mặt.
+  - **Tăng tốc độ nhận diện & độ ổn định (`src/face-auth-client.js`, `src/face-auth-ui.js`)**:
+    - `triggerWarmup` làm nóng sẵn shader WebGL cho **cả `128px` (theo dõi chớp mắt) và `192px` (trích xuất vector 128-D)** ngay khi nạp mô hình (có giới hạn `4500ms` tránh treo), đồng thời bổ sung dự phòng chuyển CPU tự động (`5000ms`) cho luồng theo dõi `128px` nếu GPU WebGL bị treo.
+    - Tinh chỉnh độ nhạy `createDualSignalBlinkTracker` (`minCloseElapsed >= 50ms`, ngưỡng tương phản mắt khi đeo kính `0.83`) để nhận cú chớp mắt tự nhiên nhanh hơn nhưng vẫn chặn rung nhiễu `< 50ms`.
+    - Bỏ việc reset bộ đếm nháy mắt khi rớt nhận diện 1 khung hình thoáng qua ở `openFaceLoginModal` (chỉ reset khi mất mặt liên tiếp `>= 4` khung hình hoặc có từ 2 mặt trở lên).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/asset-cache-safety.test.ts tests/exam-critical-integrity.test.ts` đạt `33/33`; kiểm thử Chromium xác thực nạp mô hình, pipeline `128px`/`192px`, chuỗi nháy mắt `55ms`, giao diện modal đăng ký mới (`0` lỗi console/JS); `compile_applet` và `lint_applet` đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.32-MOBILE-NAV-BOTTOM-CLEARANCE` (Nâng chữ menu ngang điện thoại lên cao khỏi mép dưới)
 - **Phân loại:** `Cập nhật UI/UX (Update)`
 - **Mức độ rủi ro:** `P3` (Chống che lấp nhãn chữ và dấu tiếng Việt ở cạnh dưới trên màn hình điện thoại)
