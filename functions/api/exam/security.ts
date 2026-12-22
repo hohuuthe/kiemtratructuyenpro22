@@ -16,7 +16,7 @@ const publicFields = [
   'points_41','points_tf4','points_sq','points_tl',
   'points41','pointsTF4','pointsSQ','pointsTL',
   'tf4_scoring_mode','tf4_points','tf4ScoringMode','tf4Points',
-  'immediate_feedback','immediateFeedback','immediate_feedback_millionaire','immediateFeedbackMillionaire','show_score','show_details',
+  'immediate_feedback','immediateFeedback','immediate_feedback_millionaire','immediateFeedbackMillionaire','immediate_feedback_delay_sec','immediateFeedbackDelaySec','show_score','show_details',
   'is_shared_results','isSharedResults','max_cheat_warnings','max_attempts',
   'num_trac_nghiem','num_dung_sai','num_tra_loi_ngan','num_tuluan',
   'created_at','updated_at'

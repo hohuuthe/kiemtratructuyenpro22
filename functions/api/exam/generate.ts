@@ -172,7 +172,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                     ? (examFlagEnabled(mappedExam.immediate_feedback_millionaire, false) ? 1 : 0)
                     : 0,
                 immediateFeedbackMillionaire: examFlagEnabled(mappedExam.immediate_feedback, false)
-                    && examFlagEnabled(mappedExam.immediate_feedback_millionaire, false)
+                    && examFlagEnabled(mappedExam.immediate_feedback_millionaire, false),
+                immediate_feedback_delay_sec: (() => {
+                    const raw = mappedExam.immediate_feedback_delay_sec ?? mappedExam.immediateFeedbackDelaySec;
+                    if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return 2;
+                    const n = Number(raw);
+                    return Number.isFinite(n) ? Math.min(10, Math.max(0, Math.round(n))) : 2;
+                })(),
+                immediateFeedbackDelaySec: (() => {
+                    const raw = mappedExam.immediate_feedback_delay_sec ?? mappedExam.immediateFeedbackDelaySec;
+                    if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return 2;
+                    const n = Number(raw);
+                    return Number.isFinite(n) ? Math.min(10, Math.max(0, Math.round(n))) : 2;
+                })()
             };
         } else if (examConfig) {
             finalSelectedLessons = Array.isArray(examConfig.selectedLessons) ? examConfig.selectedLessons : (Array.isArray(examConfig.selected_lessons) ? examConfig.selected_lessons : []);
@@ -187,6 +199,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 examConfig.immediateFeedbackMillionaire ?? examConfig.immediate_feedback_millionaire,
                 false
             ) ? 1 : 0;
+            const rawDelaySec = examConfig.immediateFeedbackDelaySec ?? examConfig.immediate_feedback_delay_sec;
+            const parsedDelaySec = (rawDelaySec === null || rawDelaySec === undefined || rawDelaySec === '' || typeof rawDelaySec === 'boolean')
+                ? 2
+                : Number(rawDelaySec);
+            const normalizedDelaySec = Number.isFinite(parsedDelaySec)
+                ? Math.min(10, Math.max(0, Math.round(parsedDelaySec)))
+                : 2;
             activeExamConfig = { 
                 ...examConfig, 
                 count41: targetCount41,
@@ -201,6 +220,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
                 immediateFeedback: Boolean(immediateVal === 1),
                 immediate_feedback_millionaire: immediateMillionaireVal,
                 immediateFeedbackMillionaire: Boolean(immediateMillionaireVal === 1),
+                immediate_feedback_delay_sec: normalizedDelaySec,
+                immediateFeedbackDelaySec: normalizedDelaySec,
                 maxCheatWarnings: maxCheatWarningsFromDB 
             };
         } else {
@@ -721,6 +742,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             activeExamConfig.immediateFeedbackMillionaire ?? activeExamConfig.immediate_feedback_millionaire,
             false
         );
+        const rawEffectiveDelaySec = activeExamConfig.immediateFeedbackDelaySec ?? activeExamConfig.immediate_feedback_delay_sec;
+        const parsedEffectiveDelaySec = (rawEffectiveDelaySec === null || rawEffectiveDelaySec === undefined || rawEffectiveDelaySec === '' || typeof rawEffectiveDelaySec === 'boolean')
+            ? 2
+            : Number(rawEffectiveDelaySec);
+        const effectiveImmediateFeedbackDelaySec = isImmediateFeedbackMillionaire
+            ? (Number.isFinite(parsedEffectiveDelaySec) ? Math.min(10, Math.max(0, Math.round(parsedEffectiveDelaySec))) : 2)
+            : 0;
 
         // Bước generate chỉ chuẩn bị và kiểm tra đề trên server. Tuyệt đối chưa
         // gửi nội dung câu hỏi xuống trình duyệt trước khi server ghi started_at.
@@ -741,6 +769,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             // never derive Immediate Feedback from later exam configuration.
             immediateFeedback: isImmediateFeedback,
             immediateFeedbackMillionaire: isImmediateFeedbackMillionaire,
+            immediateFeedbackDelaySec: effectiveImmediateFeedbackDelaySec,
             maxCheatWarnings: maxCheatWarningsFromDB,
             examRevision: String(activeExamConfig.updated_at || activeExamConfig.examRevision || '')
         };
@@ -821,6 +850,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             timeLimitSeconds,
             immediateFeedback: isImmediateFeedback,
             immediateFeedbackMillionaire: isImmediateFeedbackMillionaire,
+            immediateFeedbackDelaySec: effectiveImmediateFeedbackDelaySec,
             teacherId: effectiveTeacherId,
             timestamp: Date.now(),
             exp: expiresAtEpoch
@@ -837,7 +867,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
             timeLimitMinutes,
             timeLimitSeconds,
             immediateFeedback: isImmediateFeedback,
-            immediateFeedbackMillionaire: isImmediateFeedbackMillionaire
+            immediateFeedbackMillionaire: isImmediateFeedbackMillionaire,
+            immediateFeedbackDelaySec: effectiveImmediateFeedbackDelaySec
         }), {
             status: 200,
             headers: corsHeaders

@@ -33,6 +33,7 @@ test('New blank draft defaults deny details while preserving current editor defa
  assert.equal(draft.showScore,true);
  assert.equal(draft.immediateFeedback,false);
  assert.equal(draft.immediateFeedbackMillionaire,false);
+ assert.equal(draft.immediateFeedbackDelaySec,2);
 });
 test('immediate_feedback_millionaire is enabled only when immediate_feedback is on and persists across partial updates',()=>{
  const off=normalizeExamConfigInput({...base,immediate_feedback:0,immediate_feedback_millionaire:1});
@@ -62,6 +63,19 @@ test('immediate_feedback_millionaire is enabled only when immediate_feedback is 
  const loadedOff=mapStoredExamToDraft({...onMillionaire,immediate_feedback:0,id:'e2',creator_id:'t1',updated_at:'r2'},{currentUser:{id:'t1'}});
  assert.equal(loadedOff.immediateFeedback,false);
  assert.equal(loadedOff.immediateFeedbackMillionaire,false);
+
+ assert.equal(onMillionaire.immediate_feedback_delay_sec,2);
+ assert.equal(loadedOn.immediateFeedbackDelaySec,2);
+
+ const zeroDelay=normalizeExamConfigInput({...base,immediate_feedback:1,immediate_feedback_millionaire:1,immediate_feedback_delay_sec:0});
+ assert.equal(zeroDelay.immediate_feedback_delay_sec,0);
+ const loadedZero=mapStoredExamToDraft({...zeroDelay,id:'e3',creator_id:'t1',updated_at:'r3'},{currentUser:{id:'t1'}});
+ assert.equal(loadedZero.immediateFeedbackDelaySec,0);
+
+ const tenDelay=normalizeExamConfigInput({...base,immediate_feedback:1,immediate_feedback_millionaire:1,immediate_feedback_delay_sec:10});
+ assert.equal(tenDelay.immediate_feedback_delay_sec,10);
+ const keptZero=normalizeExamConfigInput({name:'Keep zero delay'},zeroDelay);
+ assert.equal(keptZero.immediate_feedback_delay_sec,0);
 });
 test('Fail closed on invalid counts, dates, intervals, flags, passwords and lessons',()=>{
  const rejects=[
@@ -76,7 +90,10 @@ test('Fail closed on invalid counts, dates, intervals, flags, passwords and less
  {...base,selected_lessons:[]},
  {...base,counts_detail:{count41NB:3}},
  {...base,access_control:{enabled:true,startTime:'2026-10-24T09:00',endTime:'2026-10-24T08:00'}},
- {...base,chedodethi:'Đề có mã bảo mật',mabaomatdethi:''}
+ {...base,chedodethi:'Đề có mã bảo mật',mabaomatdethi:''},
+ {...base,immediate_feedback_delay_sec:-1},
+ {...base,immediate_feedback_delay_sec:11},
+ {...base,immediate_feedback_delay_sec:2.5}
  ];
  for(const invalid of rejects)assert.throws(()=>normalizeExamConfigInput(invalid),ExamConfigInputError,JSON.stringify(invalid));
 });

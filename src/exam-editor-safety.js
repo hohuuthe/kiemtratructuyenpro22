@@ -20,7 +20,7 @@ export function createEmptyExamDraft(user = null) {
     points41: 1, pointsTF4: 1, pointsSQ: 1, pointsTL: 1,
     tf4ScoringMode: false,
     tf4Points: {1: 0.25, 2: 0.5, 3: 0.75, 4: 1},
-    immediateFeedback: false, immediateFeedbackMillionaire: false, sqCaseSensitive: false, sqPunctuationSensitive: false,
+    immediateFeedback: false, immediateFeedbackMillionaire: false, immediateFeedbackDelaySec: 2, sqCaseSensitive: false, sqPunctuationSensitive: false,
     autoGradeEssay: false, showScore: true, showDetails: false,
     isSharedResults: false, sharedTeachers: [],
     accessControl: {enabled: false, startTime: '', endTime: ''},
@@ -45,6 +45,11 @@ export const examFlag = (input, fallback = false) => {
 const number = (value, fallback) =>
   value == null || value === '' || !Number.isFinite(Number(value)) ? fallback : Number(value);
 const nonNegative = (value, fallback = 0) => Math.max(0, number(value, fallback));
+const millionaireDelaySec = (value) => {
+  const n = number(value, 2);
+  if (!Number.isFinite(n)) return 2;
+  return Math.min(10, Math.max(0, Math.round(n)));
+};
 const text = value => value == null ? '' : String(value);
 const points = input => {
   const defaults = {1: 0.25, 2: 0.5, 3: 0.75, 4: 1};
@@ -117,6 +122,7 @@ export function mapStoredExamToDraft(row, {currentUser = null, accounts = [], ac
     immediateFeedback: examFlag(row.immediate_feedback ?? row.immediateFeedback),
     immediateFeedbackMillionaire: examFlag(row.immediate_feedback ?? row.immediateFeedback)
       && examFlag(row.immediate_feedback_millionaire ?? row.immediateFeedbackMillionaire, false),
+    immediateFeedbackDelaySec: millionaireDelaySec(row.immediate_feedback_delay_sec ?? row.immediateFeedbackDelaySec),
     sqCaseSensitive: examFlag(row.sq_case_sensitive ?? row.sqCaseSensitive),
     sqPunctuationSensitive: examFlag(row.sq_punctuation_sensitive ?? row.sqPunctuationSensitive),
     autoGradeEssay: examFlag(row.auto_grade_essay ?? row.autoGradeEssay),

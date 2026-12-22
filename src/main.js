@@ -18,6 +18,7 @@ import {
     getTrueFalseStatementFeedback,
     getShortAnswerFeedbackHtml,
     isMillionaireRevealPending,
+    normalizeMillionaireDelaySec,
     scheduleMillionaireReveal,
     cancelMillionaireReveal,
     clearAllMillionaireReveals,
@@ -1523,6 +1524,7 @@ window.ensureExcelJSReady = ensureExcelJSReady;
             },
             immediateFeedback: false,
             immediateFeedbackMillionaire: false,
+            immediateFeedbackDelaySec: 2,
             sqCaseSensitive: false,
             sqPunctuationSensitive: false,
             autoGradeEssay: false,
@@ -3555,13 +3557,29 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             );
         }
 
+        function getMillionaireRevealDelayMsForCurrentExam() {
+            if (!isMillionaireModeEnabledForCurrentExam()) return 0;
+            const sec = normalizeMillionaireDelaySec(
+                examConfig?.immediateFeedbackDelaySec ?? examConfig?.immediate_feedback_delay_sec,
+                2
+            );
+            return sec * 1000;
+        }
+
         window.toggleImmediateFeedbackOptions = function toggleImmediateFeedbackOptions() {
             const cbImmediate = document.getElementById('exam-config-immediate-feedback');
             const container = document.getElementById('exam-config-millionaire-container');
             const cbMillionaire = document.getElementById('exam-config-immediate-feedback-millionaire');
+            const delayContainer = document.getElementById('exam-config-millionaire-delay-container');
+            const delayInput = document.getElementById('exam-config-immediate-feedback-delay-sec');
             const enabled = Boolean(cbImmediate && cbImmediate.checked);
             if (container) container.classList.toggle('hidden', !enabled);
             if (!enabled && cbMillionaire) cbMillionaire.checked = false;
+            const millionaireEnabled = Boolean(enabled && cbMillionaire && cbMillionaire.checked);
+            if (delayContainer) delayContainer.classList.toggle('hidden', !millionaireEnabled);
+            if (delayInput && String(delayInput.value ?? '').trim() === '') {
+                delayInput.value = '2';
+            }
         };
 
         function applyDefaultExamSoundMode({ resetManualOverride = true } = {}) {
@@ -4718,6 +4736,7 @@ if (contentType && contentType.includes("application/json")) {
                     is_shared_results: draft.isSharedResults ? 1 : 0,
                     immediate_feedback: draft.immediateFeedback ? 1 : 0,
                     immediate_feedback_millionaire: (draft.immediateFeedback && draft.immediateFeedbackMillionaire) ? 1 : 0,
+                    immediate_feedback_delay_sec: normalizeMillionaireDelaySec(draft.immediateFeedbackDelaySec, 2),
                     show_score: draft.showScore === false || draft.showScore === 0 ? 0 : 1,
                     show_details: draft.showDetails === false || draft.showDetails === 0 ? 0 : 1,
                     sq_case_sensitive: draft.sqCaseSensitive ? 1 : 0,
@@ -6524,6 +6543,7 @@ if (contentType && contentType.includes("application/json")) {
             if (document.getElementById('exam-config-sq-punctuation-sensitive')) document.getElementById('exam-config-sq-punctuation-sensitive').checked = false;
             if (document.getElementById('exam-config-immediate-feedback')) document.getElementById('exam-config-immediate-feedback').checked = false;
             if (document.getElementById('exam-config-immediate-feedback-millionaire')) document.getElementById('exam-config-immediate-feedback-millionaire').checked = false;
+            if (document.getElementById('exam-config-immediate-feedback-delay-sec')) document.getElementById('exam-config-immediate-feedback-delay-sec').value = '2';
             window.toggleImmediateFeedbackOptions?.();
             if (document.getElementById('exam-config-auto-grade-essay')) document.getElementById('exam-config-auto-grade-essay').checked = false;
             if (document.getElementById('exam-config-show-score')) document.getElementById('exam-config-show-score').checked = true;
@@ -8326,6 +8346,18 @@ if (contentType && contentType.includes("application/json")) {
                     'Chế độ Ai là triệu phú'
                 );
             }
+            const millionaireDelayContainer = document.getElementById('exam-config-millionaire-delay-container');
+            const shouldShowMillionaireDelay = Boolean(draft.immediateFeedback && draft.immediateFeedbackMillionaire);
+            if (millionaireDelayContainer && millionaireDelayContainer.classList.contains('hidden') === shouldShowMillionaireDelay) {
+                mismatches.push('Hiển thị ô thời gian chờ Ai là triệu phú không khớp');
+            }
+            if (document.getElementById('exam-config-immediate-feedback-delay-sec')) {
+                eqText(
+                    'exam-config-immediate-feedback-delay-sec',
+                    String(normalizeMillionaireDelaySec(draft.immediateFeedbackDelaySec, 2)),
+                    'Thời gian chờ công bố đáp án'
+                );
+            }
             eqCheck('exam-config-show-score', draft.showScore, 'Cho xem điểm');
             eqCheck('exam-config-show-details', draft.showDetails, 'Cho xem chi tiết');
             eqCheck('exam-config-shared-results', draft.isSharedResults, 'Chia sẻ kết quả');
@@ -8504,6 +8536,13 @@ if (contentType && contentType.includes("application/json")) {
             const elImmediateFeedbackMillionaire = document.getElementById('exam-config-immediate-feedback-millionaire');
             if (elImmediateFeedbackMillionaire) {
                 elImmediateFeedbackMillionaire.checked = Boolean(examConfig.immediateFeedback && examConfig.immediateFeedbackMillionaire);
+            }
+            const elImmediateFeedbackDelay = document.getElementById('exam-config-immediate-feedback-delay-sec');
+            if (elImmediateFeedbackDelay) {
+                elImmediateFeedbackDelay.value = String(normalizeMillionaireDelaySec(
+                    examConfig.immediateFeedbackDelaySec ?? examConfig.immediate_feedback_delay_sec,
+                    2
+                ));
             }
             window.toggleImmediateFeedbackOptions?.();
 
@@ -8803,6 +8842,7 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.tg_kt = null;
                 examConfig.immediateFeedback = false;
                 examConfig.immediateFeedbackMillionaire = false;
+                examConfig.immediateFeedbackDelaySec = 2;
             }
             applyDefaultExamSoundMode({ resetManualOverride: true });
             if (!(isAdminLoggedIn || isTeacherLoggedIn)) {
@@ -9718,6 +9758,13 @@ if (contentType && contentType.includes("application/json")) {
                 } else if (!examConfig.immediateFeedback) {
                     examConfig.immediateFeedbackMillionaire = false;
                 }
+                if (result.immediateFeedbackDelaySec !== undefined) {
+                    examConfig.immediateFeedbackDelaySec = examConfig.immediateFeedbackMillionaire
+                        ? normalizeMillionaireDelaySec(result.immediateFeedbackDelaySec, 2)
+                        : 0;
+                } else if (!examConfig.immediateFeedbackMillionaire) {
+                    examConfig.immediateFeedbackDelaySec = 0;
+                }
                 applyDefaultExamSoundMode({ resetManualOverride: true });
 
                 // Lấy số lần rời màn hình trực tiếp từ CSDL phản hồi bởi máy chủ (bảo mật, không cho tự ý can thiệp)
@@ -9834,6 +9881,13 @@ if (contentType && contentType.includes("application/json")) {
                             examConfig.immediateFeedbackMillionaire = Boolean(examConfig.immediateFeedback && startResult.immediateFeedbackMillionaire);
                         } else if (!examConfig.immediateFeedback) {
                             examConfig.immediateFeedbackMillionaire = false;
+                        }
+                        if (startResult.immediateFeedbackDelaySec !== undefined) {
+                            examConfig.immediateFeedbackDelaySec = examConfig.immediateFeedbackMillionaire
+                                ? normalizeMillionaireDelaySec(startResult.immediateFeedbackDelaySec, 2)
+                                : 0;
+                        } else if (!examConfig.immediateFeedbackMillionaire) {
+                            examConfig.immediateFeedbackDelaySec = 0;
                         }
                         applyDefaultExamSoundMode({ resetManualOverride: true });
                         currentExam.serverStartedAtMs = Number(startResult.startedAtMs) || Date.now();
@@ -10851,13 +10905,19 @@ if (contentType && contentType.includes("application/json")) {
             };
 
             if (isMillionaireModeEnabledForCurrentExam()) {
-                markShortAnswerRevealed(index, false);
-                playMillionaireSuspenseSound();
-                scheduleMillionaireReveal(`sq:${index}`, () => revealSQNow(true));
-                renderQuestionNav();
-                if (typeof updateQuestionOptions === 'function') {
-                    updateQuestionOptions(index);
+                const delayMs = getMillionaireRevealDelayMsForCurrentExam();
+                if (delayMs > 0) {
+                    markShortAnswerRevealed(index, false);
+                    playMillionaireSuspenseSound();
+                    scheduleMillionaireReveal(`sq:${index}`, () => revealSQNow(true), delayMs);
+                    renderQuestionNav();
+                    if (typeof updateQuestionOptions === 'function') {
+                        updateQuestionOptions(index);
+                    }
+                    return;
                 }
+                cancelMillionaireReveal(`sq:${index}`);
+                revealSQNow(true);
                 return;
             }
 
@@ -11112,8 +11172,15 @@ if (contentType && contentType.includes("application/json")) {
                     updateQuestionOptions(index);
                 };
                 if (isMillionaireModeEnabledForCurrentExam()) {
-                    playMillionaireSuspenseSound();
-                    scheduleMillionaireReveal(`mc:${index}`, () => revealMC(true));
+                    const delayMs = getMillionaireRevealDelayMsForCurrentExam();
+                    if (delayMs > 0) {
+                        playMillionaireSuspenseSound();
+                        scheduleMillionaireReveal(`mc:${index}`, () => revealMC(true), delayMs);
+                    } else {
+                        cancelMillionaireReveal(`mc:${index}`);
+                        revealMC(true);
+                        return;
+                    }
                 } else {
                     cancelMillionaireReveal(`mc:${index}`);
                     revealMC(false);
@@ -11150,8 +11217,15 @@ if (contentType && contentType.includes("application/json")) {
                     updateQuestionOptions(index);
                 };
                 if (isMillionaireModeEnabledForCurrentExam()) {
-                    playMillionaireSuspenseSound();
-                    scheduleMillionaireReveal(`tf:${index}:${option}`, () => revealTF(true));
+                    const delayMs = getMillionaireRevealDelayMsForCurrentExam();
+                    if (delayMs > 0) {
+                        playMillionaireSuspenseSound();
+                        scheduleMillionaireReveal(`tf:${index}:${option}`, () => revealTF(true), delayMs);
+                    } else {
+                        cancelMillionaireReveal(`tf:${index}:${option}`);
+                        revealTF(true);
+                        return;
+                    }
                 } else {
                     cancelMillionaireReveal(`tf:${index}:${option}`);
                     revealTF(false);
@@ -19472,6 +19546,29 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.immediateFeedbackMillionaire = examConfig.immediateFeedback
                     ? getChecked('exam-config-immediate-feedback-millionaire')
                     : false;
+                const readValidatedMillionaireDelaySec = () => {
+                    const input = document.getElementById('exam-config-immediate-feedback-delay-sec');
+                    const raw = input ? String(input.value ?? '').trim() : '';
+                    if (raw === '') return 2;
+                    const parsed = Number(raw);
+                    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0 || parsed > 10) {
+                        return null;
+                    }
+                    return parsed;
+                };
+                const delaySecFirst = readValidatedMillionaireDelaySec();
+                if (examConfig.immediateFeedbackMillionaire && delaySecFirst === null) {
+                    if (!silent) {
+                        showToast('🛑 Thời gian chờ công bố đáp án phải là số nguyên từ 0 đến 10 giây!', 'warning');
+                        const delayEl = document.getElementById('exam-config-immediate-feedback-delay-sec');
+                        if (delayEl) {
+                            delayEl.focus();
+                            delayEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                    }
+                    return;
+                }
+                examConfig.immediateFeedbackDelaySec = delaySecFirst === null ? 2 : delaySecFirst;
                 examConfig.showScore = getChecked('exam-config-show-score');
                 examConfig.showDetails = getChecked('exam-config-show-details');
                 examConfig.isSharedResults = getChecked('exam-config-shared-results');
@@ -19546,6 +19643,16 @@ if (contentType && contentType.includes("application/json")) {
                 examConfig.immediateFeedbackMillionaire = examConfig.immediateFeedback
                     ? getChecked('exam-config-immediate-feedback-millionaire')
                     : false;
+                const delaySecFinal = readValidatedMillionaireDelaySec();
+                if (examConfig.immediateFeedbackMillionaire && delaySecFinal === null) {
+                    if (!silent) {
+                        showToast('🛑 Thời gian chờ công bố đáp án phải là số nguyên từ 0 đến 10 giây!', 'warning');
+                        const delayEl = document.getElementById('exam-config-immediate-feedback-delay-sec');
+                        if (delayEl) delayEl.focus();
+                    }
+                    return;
+                }
+                examConfig.immediateFeedbackDelaySec = delaySecFinal === null ? 2 : delaySecFinal;
                 examConfig.showScore = getChecked('exam-config-show-score');
                 examConfig.showDetails = getChecked('exam-config-show-details');
                 examConfig.isSharedResults = getChecked('exam-config-shared-results');

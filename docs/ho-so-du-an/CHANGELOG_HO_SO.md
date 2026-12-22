@@ -38,6 +38,24 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.8-EXAM-MILLIONAIRE-DELAY` (Cấu hình thời gian chờ công bố đáp án 0–10 giây, mặc định 2 giây, cho chế độ Ai là triệu phú)
+- **Phân loại:** `Bổ sung (Feat) + CSDL (DB/Migration)`
+- **Mức độ rủi ro:** `P1` (Thêm cột số nguyên `immediate_feedback_delay_sec` đồng bộ qua dual-runtime Edge/Express, contract chuẩn hóa, JWT phiên thi và thời gian chờ công bố đáp án phía học sinh)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung cột `immediate_feedback_delay_sec INTEGER DEFAULT 2` trên bảng `exam_configs` (migration idempotent `ADD COLUMN IF NOT EXISTS` ở cả `functions/api/exams.ts` và `server.ts`, cập nhật probe `LIMIT 0` và truy vấn SELECT/INSERT/UPDATE).
+  - Bổ sung chuẩn hóa và kiểm tra nghiêm ngặt số nguyên `0..10` (mặc định `2`, giữ nguyên giá trị `0` tường minh) trong `src/exam-config-contract.ts`, `src/exam-editor-safety.js`, `src/student-immediate-feedback.js` (`DEFAULT_MILLIONAIRE_DELAY_SEC = 2`, `normalizeMillionaireDelaySec`) và `server.ts`.
+  - Bổ sung ô nhập số `#exam-config-immediate-feedback-delay-sec` (0–10 giây, mặc định 2 giây) trong khối lồng `#exam-config-millionaire-delay-container` — chỉ hiển thị khi bật đồng thời **Công bố đáp án ngay lập tức** và **Ai là triệu phú** (`public/components/tab-exam-editor.html`).
+  - Đồng bộ `immediateFeedbackDelaySec` qua `/api/exam/security.ts`, `/api/exam/generate.ts` (snapshot/JWT/response) và `/api/exam/start.ts`.
+  - Cập nhật `src/main.js` (`getMillionaireRevealDelayMsForCurrentExam`): nếu bật Ai là triệu phú với thời gian chờ `> 0` giây thì phát nhạc hồi hộp và chờ đúng số giây đã cấu hình; nếu đặt `0` giây thì công bố ngay lập tức kèm âm thanh đúng/sai (không chờ hồi hộp); nếu tắt Ai là triệu phú thì công bố ngay và không phát âm thanh.
+- **Tệp / Module mã nguồn chính liên quan:** `public/components/tab-exam-editor.html`, `src/student-immediate-feedback.js`, `src/exam-config-contract.ts`, `src/exam-editor-safety.js`, `src/main.js`, `functions/api/exams.ts`, `functions/api/exam/security.ts`, `functions/api/exam/generate.ts`, `functions/api/exam/start.ts`, `server.ts`, `tests/student-immediate-feedback.test.mjs`, `tests/exam-config-integrity.test.ts`, `tests/exam-critical-integrity.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.8-EXAM-MILLIONAIRE-DELAY`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/exam-config-integrity.test.ts tests/student-immediate-feedback.test.mjs tests/exam-grading-integrity.test.mjs tests/student-exam-auto-submit-guard.test.mjs tests/exam-critical-integrity.test.ts`, `compile_applet` và `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-20] — Phiên bản / Mốc: `v1.0.7-EXAM-MILLIONAIRE-OPTION` (Tùy chọn chế độ Ai là triệu phú chờ 3 giây & âm thanh theo từng đề thi)
 - **Phân loại:** `Bổ sung (Feat) + CSDL (DB/Migration)`
 - **Mức độ rủi ro:** `P1` (Thêm cột cấu hình đề thi `immediate_feedback_millionaire` đồng bộ qua dual-runtime Edge/Express, contract chuẩn hóa, luồng phát/bắt đầu đề thi và hành vi công bố đáp án/âm thanh phía học sinh)

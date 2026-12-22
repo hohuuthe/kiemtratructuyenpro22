@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.7-EXAM-MILLIONAIRE-OPTION` (Thêm tùy chọn bật/tắt trò chơi Ai là triệu phú — chờ 3 giây & âm thanh — theo từng đề thi có công bố đáp án ngay) |
+| **Phiên bản hồ sơ** | `v1.0.8-EXAM-MILLIONAIRE-DELAY` (Cho phép cấu hình thời gian chờ công bố đáp án từ 0 đến 10 giây, mặc định 2 giây, khi bật chế độ Ai là triệu phú) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |

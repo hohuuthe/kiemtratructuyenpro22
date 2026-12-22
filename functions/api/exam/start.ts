@@ -544,7 +544,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       remainingSeconds: remainingExamSecondsFromDeadline(deadlineAtMs, responseNowMs),
       questions: clientQuestions,
       immediateFeedback,
-      immediateFeedbackMillionaire: Boolean(immediateFeedback && decoded.immediateFeedbackMillionaire)
+      immediateFeedbackMillionaire: Boolean(immediateFeedback && decoded.immediateFeedbackMillionaire),
+      immediateFeedbackDelaySec: (immediateFeedback && decoded.immediateFeedbackMillionaire)
+        ? (() => {
+            const raw = decoded.immediateFeedbackDelaySec ?? decoded.examConfig?.immediateFeedbackDelaySec;
+            if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return 2;
+            const n = Number(raw);
+            return Number.isFinite(n) ? Math.min(10, Math.max(0, Math.round(n))) : 2;
+          })()
+        : 0
     }), { status: 200, headers: corsHeaders });
   } catch (error: any) {
     console.error('POST /api/exam/start error:', error);

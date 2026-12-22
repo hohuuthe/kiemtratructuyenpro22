@@ -209,7 +209,7 @@ test('student exam detail bypasses teacher editor and returns server time', () =
   assert.match(api, /server_now_ms: Date\.now\(\)/);
   assert.match(local, /server_now_ms: Date\.now\(\)/);
   assert.match(api, /isStudentTeacherPicker/);
-  assert.match(api, /SELECT target_lop, lop, max_attempts, keep_raw_score, tieu_de_bai_thi, immediate_feedback_millionaire FROM exam_configs LIMIT 0/);
+  assert.match(api, /SELECT target_lop, lop, max_attempts, keep_raw_score, tieu_de_bai_thi, immediate_feedback_millionaire, immediate_feedback_delay_sec FROM exam_configs LIMIT 0/);
 });
 
 

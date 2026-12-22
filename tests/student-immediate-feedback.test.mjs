@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import {
+    DEFAULT_MILLIONAIRE_DELAY_SEC,
+    MIN_MILLIONAIRE_DELAY_SEC,
+    MAX_MILLIONAIRE_DELAY_SEC,
     MILLIONAIRE_REVEAL_DELAY_MS,
     MILLIONAIRE_SOUND_URLS,
+    normalizeMillionaireDelaySec,
     resolveDefaultExamSoundEnabled,
     isMillionaireSoundEnabled,
     setMillionaireSoundEnabled,
@@ -22,7 +26,10 @@ import {
 } from '../src/student-immediate-feedback.js';
 
 test('Ai là triệu phú constants and bundled MP3 sound files (including question background music) exist and are non-empty', () => {
-    assert.equal(MILLIONAIRE_REVEAL_DELAY_MS, 3000);
+    assert.equal(DEFAULT_MILLIONAIRE_DELAY_SEC, 2);
+    assert.equal(MIN_MILLIONAIRE_DELAY_SEC, 0);
+    assert.equal(MAX_MILLIONAIRE_DELAY_SEC, 10);
+    assert.equal(MILLIONAIRE_REVEAL_DELAY_MS, 2000);
     assert.equal(MILLIONAIRE_SOUND_URLS.questionBg, '/sounds/millionaire-question-bg.mp3');
     assert.equal(MILLIONAIRE_SOUND_URLS.suspense, '/sounds/millionaire-suspense.mp3');
     assert.equal(MILLIONAIRE_SOUND_URLS.correct, '/sounds/millionaire-correct.mp3');
@@ -242,15 +249,35 @@ test('Cấu hình cỡ chữ & hiển thị đề thi modal includes Bật nhạ
     assert.doesNotMatch(millionaireCss, /scale\(/);
 });
 
-test('Exam editor shows conditional Ai là triệu phú toggle only when immediate feedback is enabled and gates 3s wait + audio', () => {
+test('normalizeMillionaireDelaySec preserves explicit 0, clamps integer range 0..10, and defaults empty/invalid to 2', () => {
+    assert.equal(normalizeMillionaireDelaySec(0), 0);
+    assert.equal(normalizeMillionaireDelaySec('0'), 0);
+    assert.equal(normalizeMillionaireDelaySec(2), 2);
+    assert.equal(normalizeMillionaireDelaySec(10), 10);
+    assert.equal(normalizeMillionaireDelaySec(-3), 0);
+    assert.equal(normalizeMillionaireDelaySec(15), 10);
+    assert.equal(normalizeMillionaireDelaySec(2.6), 3);
+    assert.equal(normalizeMillionaireDelaySec(null), 2);
+    assert.equal(normalizeMillionaireDelaySec(undefined), 2);
+    assert.equal(normalizeMillionaireDelaySec(''), 2);
+    assert.equal(normalizeMillionaireDelaySec(true), 2);
+    assert.equal(normalizeMillionaireDelaySec('abc'), 2);
+});
+
+test('Exam editor shows conditional Ai là triệu phú toggle and configurable 0..10s delay input (default 2s)', () => {
     const editorHtml = readFileSync('public/components/tab-exam-editor.html', 'utf8');
     assert.match(editorHtml, /id="exam-config-immediate-feedback"[^>]*onchange="window\.toggleImmediateFeedbackOptions\?\.\(\)"/);
     assert.match(editorHtml, /id="exam-config-millionaire-container"/);
-    assert.match(editorHtml, /id="exam-config-immediate-feedback-millionaire"/);
+    assert.match(editorHtml, /id="exam-config-immediate-feedback-millionaire"[^>]*onchange="window\.toggleImmediateFeedbackOptions\?\.\(\)"/);
+    assert.match(editorHtml, /id="exam-config-millionaire-delay-container"/);
+    assert.match(editorHtml, /id="exam-config-immediate-feedback-delay-sec"[^>]*min="0"[^>]*max="10"[^>]*value="2"/);
 
     const main = readFileSync('src/main.js', 'utf8');
     assert.match(main, /function isMillionaireModeEnabledForCurrentExam\(\)/);
+    assert.match(main, /function getMillionaireRevealDelayMsForCurrentExam\(\)/);
     assert.match(main, /window\.toggleImmediateFeedbackOptions = function toggleImmediateFeedbackOptions\(\)/);
     assert.match(main, /immediate_feedback_millionaire: \(draft\.immediateFeedback && draft\.immediateFeedbackMillionaire\) \? 1 : 0/);
+    assert.match(main, /immediate_feedback_delay_sec: normalizeMillionaireDelaySec\(draft\.immediateFeedbackDelaySec, 2\)/);
     assert.match(main, /if \(!isMillionaireModeEnabledForCurrentExam\(\)\) return;/);
+    assert.match(main, /if \(delayMs > 0\)/);
 });

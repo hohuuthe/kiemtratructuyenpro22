@@ -11,7 +11,19 @@
  *    the correct answer when the student is wrong.
  */
 
-export const MILLIONAIRE_REVEAL_DELAY_MS = 3000;
+export const DEFAULT_MILLIONAIRE_DELAY_SEC = 2;
+export const MIN_MILLIONAIRE_DELAY_SEC = 0;
+export const MAX_MILLIONAIRE_DELAY_SEC = 10;
+export const MILLIONAIRE_REVEAL_DELAY_MS = DEFAULT_MILLIONAIRE_DELAY_SEC * 1000;
+
+export function normalizeMillionaireDelaySec(value, fallback = DEFAULT_MILLIONAIRE_DELAY_SEC) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+        return fallback;
+    }
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(MAX_MILLIONAIRE_DELAY_SEC, Math.max(MIN_MILLIONAIRE_DELAY_SEC, Math.round(parsed)));
+}
 
 export const MILLIONAIRE_SOUND_URLS = Object.freeze({
     questionBg: '/sounds/millionaire-question-bg.mp3',

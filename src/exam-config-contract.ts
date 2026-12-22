@@ -132,6 +132,12 @@ export function normalizeExamConfigInput(body: Row, old: Row | null = null) {
   const immediate_feedback_millionaire=immediate_feedback
     ? examConfigFlag(value('immediate_feedback_millionaire','immediateFeedbackMillionaire',0),'Chế độ Ai là triệu phú')
     : 0;
+  const immediate_feedback_delay_sec=integer(
+    from(body,old,['immediate_feedback_delay_sec','immediateFeedbackDelaySec'],2),
+    'Thời gian chờ công bố đáp án',
+    0,
+    10
+  );
   const auto_grade_essay=examConfigFlag(value('auto_grade_essay','autoGradeEssay',0),'Chấm tự luận');
   const mabaomatdethi=mode === 'Đề có mã bảo mật'
       ? string(value('mabaomatdethi',null,''),'Mã bảo mật',200) : '';
@@ -182,7 +188,7 @@ export function normalizeExamConfigInput(body: Row, old: Row | null = null) {
     tf4_points,
     access_control:access,
     push_notification_config,
-    immediate_feedback,immediate_feedback_millionaire,show_score,show_details,
+    immediate_feedback,immediate_feedback_millionaire,immediate_feedback_delay_sec,show_score,show_details,
     sq_case_sensitive:examConfigFlag(value('sq_case_sensitive','sqCaseSensitive',0),'Phân biệt hoa thường'),
     sq_punctuation_sensitive:examConfigFlag(value('sq_punctuation_sensitive','sqPunctuationSensitive',0),'Phân biệt dấu câu'),
     auto_grade_essay,
