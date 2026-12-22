@@ -411,7 +411,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
   const trimmedUsername = String(username || '').trim();
   const modeLabel = trimmedUsername
     ? `Xác thực 1:1 cho @${trimmedUsername}`
-    : 'Học sinh quét trực tiếp (GV/Admin nhập tên đăng nhập trước)';
+    : 'Học sinh / Giáo viên quét trực tiếp (Admin nhập tên đăng nhập trước)';
 
   const { overlay, setStatus, setError, setLoaderVisible } = createModalShell({
     title: 'Đăng nhập bằng khuôn mặt AI',

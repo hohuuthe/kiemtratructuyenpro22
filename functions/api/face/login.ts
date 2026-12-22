@@ -151,7 +151,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     let candidates: FaceCandidate[] = [];
 
     if (isOneToOne) {
-      // Chế độ 1:1 (dành cho Admin/Giáo viên và mọi tài khoản nhập username trước)
+      // Chế độ 1:1 (dành cho Admin và mọi tài khoản nhập username trước)
       const targetRow: any = await db
         .prepare(
           `SELECT a.id, a.role, fb.vectors_json
@@ -189,7 +189,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }];
       }
     } else {
-      // Chế độ 1:N (chỉ dành cho HỌC SINH; tài khoản Admin/GV bị loại khỏi tập ứng viên ngay phía server)
+      // Chế độ 1:N (dành cho Học sinh & Giáo viên; tài khoản Admin luôn bị loại khỏi tập ứng viên ngay phía server)
       const cached = getCachedFaceCandidates(tenantKey);
       if (cached) {
         candidates = cached;
@@ -223,7 +223,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         return faceJson(
           request,
           {
-            error: 'Chưa có học sinh nào đăng ký khuôn mặt. Nếu bạn là Giáo viên hoặc Quản trị viên, vui lòng nhập tên đăng nhập trước khi quét.'
+            error: 'Chưa có học sinh hoặc giáo viên nào đăng ký khuôn mặt. Nếu bạn là Quản trị viên, vui lòng nhập tên đăng nhập trước khi quét.'
           },
           401,
           'POST, OPTIONS'
@@ -246,7 +246,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       });
       const message =
         !isOneToOne && verification.reasonCode === 'FACE_NOT_MATCHED'
-          ? 'Không nhận diện được khuôn mặt học sinh khớp. Nếu bạn là Giáo viên hoặc Quản trị viên, vui lòng nhập tên đăng nhập trước khi quét.'
+          ? 'Không nhận diện được khuôn mặt khớp. Nếu bạn là Quản trị viên, vui lòng nhập tên đăng nhập trước khi quét.'
           : verification.error || 'Không nhận diện được khuôn mặt khớp.';
       return faceJson(
         request,
@@ -293,7 +293,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return faceJson(
         request,
         {
-          error: 'Tài khoản Giáo viên/Quản trị viên bắt buộc nhập tên đăng nhập trước khi quét khuôn mặt.',
+          error: 'Tài khoản Quản trị viên bắt buộc nhập tên đăng nhập trước khi quét khuôn mặt.',
           code: 'USERNAME_REQUIRED_FOR_ROLE'
         },
         403,

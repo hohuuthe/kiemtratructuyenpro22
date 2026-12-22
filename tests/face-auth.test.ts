@@ -42,14 +42,17 @@ function perturbVector(base: number[], amplitude: number, seed: number): number[
   return normalizeFaceVectorL2(noisy, 5);
 }
 
-test('isPrivilegedFaceRole: classifies admin & teacher roles strictly', () => {
+test('isPrivilegedFaceRole: restricts only admin roles to 1:1 and allows teachers & students 1:N', () => {
   assert.equal(isPrivilegedFaceRole('admin'), true);
   assert.equal(isPrivilegedFaceRole('superadmin'), true);
-  assert.equal(isPrivilegedFaceRole('teacher'), true);
-  assert.equal(isPrivilegedFaceRole('Giáo viên'), true);
-  assert.equal(isPrivilegedFaceRole('user', 'Giáo viên'), true);
+  assert.equal(isPrivilegedFaceRole('Quản trị viên'), true);
+  assert.equal(isPrivilegedFaceRole('quan tri vien'), true);
   assert.equal(isPrivilegedFaceRole('user', 'Quản trị viên'), true);
 
+  assert.equal(isPrivilegedFaceRole('teacher'), false);
+  assert.equal(isPrivilegedFaceRole('Giáo viên'), false);
+  assert.equal(isPrivilegedFaceRole('giao vien'), false);
+  assert.equal(isPrivilegedFaceRole('user', 'Giáo viên'), false);
   assert.equal(isPrivilegedFaceRole('user'), false);
   assert.equal(isPrivilegedFaceRole('user', 'Học sinh'), false);
   assert.equal(isPrivilegedFaceRole('student', 'Học sinh'), false);

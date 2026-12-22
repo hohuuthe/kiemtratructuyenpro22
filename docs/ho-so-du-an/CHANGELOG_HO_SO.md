@@ -38,6 +38,31 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.15-FACE-LOGIN-COMPACT` (Rút gọn giao diện đăng nhập khuôn mặt AI)
+- **Phân loại:** `Cập nhật (Update) / UX`
+- **Mức độ rủi ro:** `P3` (Chỉnh sửa hiển thị văn bản/icon trong hộp thoại đăng nhập; không đổi logic xác thực)
+- **Tóm tắt thay đổi kỹ thuật:** Bỏ dòng `Quản trị viên (Admin): Nhập tên đăng nhập phía trên trước khi quét.` và bỏ biểu tượng `📷` ở tab, khung hướng dẫn và nút quét trong `#login-face-section` của `showAdminLoginModal` (`src/main.js`) để hộp thoại gọn hơn. Quy tắc xác thực phía server (Admin 1:1, Học sinh/Giáo viên 1:N) giữ nguyên.
+- **Tệp / Module mã nguồn chính liên quan:** `src/main.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.14-FACE-TEACHER-1N` (Cho phép tài khoản Giáo viên đăng nhập khuôn mặt AI 1:N không cần tên đăng nhập)
+- **Phân loại:** `Cập nhật (Update) / Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Mở rộng tập ứng viên 1:N phía server sang vai trò Giáo viên; giữ nguyên yêu cầu bắt buộc nhập tên đăng nhập 1:1 đối với Admin/Superadmin)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Cập nhật `isPrivilegedFaceRole` (`src/face-auth-core.ts`) để chỉ phân loại `admin`, `superadmin`, `quản trị viên`, `quan tri vien` là bắt buộc 1:1 (nhập tên đăng nhập trước khi quét). Vai trò `teacher` / `giáo viên` / `giao vien` trả về `false` để được quét 1:N trực tiếp như học sinh, đồng bộ trên Cloudflare Pages Edge, đa tenant `/:slug/api/face/*`, `status.ts` (`requires_username_for_login`), và Express `server.ts`.
+  - Cập nhật toàn bộ thông báo lỗi API (`functions/api/face/login.ts`), phụ đề modal (`src/face-auth-ui.js`), nhãn/gợi ý/placeholder/trạng thái hồ sơ (`src/main.js`) và mô tả thẻ cài đặt Admin (`public/components/tab-settings.html`) cho đúng chính sách mới.
+  - Cập nhật unit test `isPrivilegedFaceRole` trong `tests/face-auth.test.ts` (Admin → `true`, Giáo viên & Học sinh → `false`).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-core.ts`, `functions/api/face/login.ts`, `src/face-auth-ui.js`, `src/main.js`, `public/components/tab-settings.html`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts tests/exam-config-integrity.test.ts tests/student-immediate-feedback.test.mjs`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.13-FACE-LOGIN-SWITCHER` (Thêm bộ chuyển rõ ràng giữa Đăng nhập Tài khoản & mật khẩu và Khuôn mặt AI)
 - **Phân loại:** `Cập nhật (Update) / UX`
 - **Mức độ rủi ro:** `P2` (Cải tiến giao diện hộp thoại Đăng nhập hệ thống khi `face_login_enabled = 1`; giữ nguyên 100% luồng mật khẩu mặc định)

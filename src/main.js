@@ -1996,14 +1996,14 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                             🔑 Tài khoản &amp; mật khẩu
                         </button>
                         <button type="button" id="login-mode-tab-face" role="tab" aria-selected="false" onclick="window.switchLoginAuthMode?.('face')" class="py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700">
-                            📷 Khuôn mặt AI
+                            Khuôn mặt AI
                         </button>
                     </div>
                     ` : ''}
                     
                     <form onsubmit="event.preventDefault(); if (window.__activeLoginAuthMode === 'face') { window.startFaceAILogin?.(); } else { adminLogin(); }" class="space-y-4 text-left">
                         <div>
-                            <label for="login-username" id="login-username-label" class="hidden text-xs font-semibold text-gray-600 mb-1">Tên đăng nhập (bắt buộc cho GV/Admin, học sinh có thể để trống)</label>
+                            <label for="login-username" id="login-username-label" class="hidden text-xs font-semibold text-gray-600 mb-1">Tên đăng nhập (bắt buộc cho Admin, học sinh/giáo viên có thể để trống)</label>
                             <input type="text" id="login-username" name="username" autocomplete="username" value="${escapeHTML(savedUsername)}" placeholder="Tên đăng nhập" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
                         </div>
 
@@ -2018,13 +2018,11 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
 
                         ${faceEnabled ? `
                         <div id="login-face-section" class="hidden rounded-2xl bg-indigo-50/80 border border-indigo-200 p-4 text-center space-y-3">
-                            <div class="text-4xl">📷</div>
                             <p class="text-xs sm:text-sm font-semibold text-indigo-950 leading-relaxed">
-                                <strong>Học sinh:</strong> Có thể để trống tên đăng nhập và bấm quét ngay.<br>
-                                <strong>Giáo viên &amp; Quản trị viên:</strong> Nhập tên đăng nhập phía trên trước khi quét.
+                                <strong>Học sinh &amp; Giáo viên:</strong> Có thể để trống tên đăng nhập và bấm quét ngay.
                             </p>
                             <button type="button" id="login-face-ai-btn" onclick="window.startFaceAILogin?.()" class="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-sm sm:text-base">
-                                <span>📷</span> Quét khuôn mặt AI để đăng nhập
+                                Quét khuôn mặt AI để đăng nhập
                             </button>
                         </div>
                         ` : ''}
@@ -2651,7 +2649,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             usernameLabel?.classList.toggle('hidden', !isFace);
             if (usernameInput) {
                 usernameInput.placeholder = isFace
-                    ? 'Tên đăng nhập (GV/Admin bắt buộc, HS để trống)'
+                    ? 'Tên đăng nhập (Admin bắt buộc, HS/GV để trống)'
                     : 'Tên đăng nhập';
             }
             if (pwTab) {
@@ -2737,7 +2735,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                     removeBtn?.classList.remove('hidden');
                 } else {
                     statusEl.textContent = json.requires_username_for_login
-                        ? 'Chưa đăng ký (GV/Admin dùng 1:1 với tên đăng nhập).'
+                        ? 'Chưa đăng ký (Admin dùng 1:1 với tên đăng nhập).'
                         : 'Chưa đăng ký khuôn mặt.';
                     removeBtn?.classList.add('hidden');
                 }

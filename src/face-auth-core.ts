@@ -50,16 +50,16 @@ export interface FaceEnrollmentValidationResult {
 }
 
 /**
- * Tài khoản đặc quyền (Admin / Giáo viên) BẮT BUỘC nhập tên đăng nhập + quét mặt (1:1).
- * Học sinh được phép đăng nhập không cần nhập tên đăng nhập (1:N).
+ * Tài khoản Quản trị viên (Admin / Superadmin) BẮT BUỘC nhập tên đăng nhập + quét mặt (1:1).
+ * Học sinh và Giáo viên được phép đăng nhập không cần nhập tên đăng nhập (1:N).
  */
 export function isPrivilegedFaceRole(role: unknown, targetAudience?: unknown): boolean {
   const r = String(role ?? '').trim().toLowerCase();
   const a = String(targetAudience ?? '').trim().toLowerCase();
-  if (r === 'admin' || r === 'superadmin' || r === 'teacher' || r === 'giáo viên' || r === 'giao vien' || r === 'quản trị viên') {
+  if (r === 'admin' || r === 'superadmin' || r === 'quản trị viên' || r === 'quan tri vien') {
     return true;
   }
-  if (a === 'quản trị viên' || a === 'quan tri vien' || a === 'giáo viên' || a === 'giao vien') {
+  if (a === 'quản trị viên' || a === 'quan tri vien') {
     return true;
   }
   return false;
