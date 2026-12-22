@@ -20,7 +20,10 @@ import {
   validateEnrollmentVectors,
   verifyFaceVectorPair
 } from '../src/face-auth-core.ts';
-import { computeAdaptiveEarThresholds } from '../src/face-auth-client.js';
+import {
+  computeAdaptiveEarThresholds,
+  getHeadPoseFromMediaPipe
+} from '../src/face-auth-client.js';
 
 function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -280,7 +283,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('nowMs - lastProcessedMs >= 180'));
   assert.ok(uiJs.includes('10_000'));
   assert.ok(uiJs.includes('loadFullFaceLoginModels'));
+  assert.ok(uiJs.includes('getHeadPoseFromMediaPipe'));
   assert.ok(uiJs.includes('computeAdaptiveEarThresholds'));
+  // Ensure BOTH Enroll and Login share loadFullFaceLoginModels (zero standalone loadFaceApi regression)
+  assert.equal((uiJs.match(/loadFullFaceLoginModels\(/g) || []).length >= 2, true, 'Both enroll and login must use loadFullFaceLoginModels');
+  assert.equal(uiJs.includes('loadFaceApi('), false, 'UI must load combined MediaPipe + face-api models consistently');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
@@ -302,6 +309,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(mainJs.includes('login-mode-tab-password'));
   assert.ok(mainJs.includes('login-mode-tab-face'));
   assert.ok(mainJs.includes('window.switchLoginAuthMode'));
+  assert.ok(mainJs.includes('preloadFaceModels?.({ includeMediaPipe: true })'));
   assert.ok(mainJs.includes('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?'));
   assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');
   assert.equal(mainJs.includes('@mediapipe/tasks-vision'), false, 'src/main.js must not statically import mediapipe');
@@ -331,4 +339,39 @@ test('computeAdaptiveEarThresholds: calibrates reliably across narrow, normal, a
   const wide = computeAdaptiveEarThresholds(0.36);
   assert.equal(wide.closedMax, 0.24, 'wide eye closed threshold should cap at 0.24');
   assert.ok(wide.openMin < 0.36);
+});
+
+test('getHeadPoseFromMediaPipe: computes yaw and framing safely for centered, turned, and off-frame faces', () => {
+  assert.equal(getHeadPoseFromMediaPipe(null), null);
+  assert.equal(getHeadPoseFromMediaPipe({ faceLandmarks: [[]] }), null);
+
+  const makeLandmarks = ({ noseX, leftX, rightX, topY, bottomY }) => {
+    const arr = new Array(468).fill(null).map(() => ({ x: 0.5, y: 0.5 }));
+    arr[1] = { x: noseX, y: 0.52 };
+    arr[234] = { x: leftX, y: 0.5 };
+    arr[454] = { x: rightX, y: 0.5 };
+    arr[10] = { x: 0.5, y: topY };
+    arr[152] = { x: 0.5, y: bottomY };
+    return arr;
+  };
+
+  const front = getHeadPoseFromMediaPipe({
+    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.35, rightX: 0.65, topY: 0.25, bottomY: 0.75 })]
+  });
+  assert.ok(front);
+  assert.equal(front.centered, true);
+  assert.ok(Math.abs(front.yaw) < 0.01);
+
+  const turned = getHeadPoseFromMediaPipe({
+    faceLandmarks: [makeLandmarks({ noseX: 0.56, leftX: 0.35, rightX: 0.65, topY: 0.25, bottomY: 0.75 })]
+  });
+  assert.ok(turned);
+  assert.equal(turned.centered, true);
+  assert.ok(turned.yaw > 0.15);
+
+  const tooFar = getHeadPoseFromMediaPipe({
+    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.45, rightX: 0.55, topY: 0.45, bottomY: 0.55 })]
+  });
+  assert.ok(tooFar);
+  assert.equal(tooFar.centered, false);
 });

@@ -2169,7 +2169,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             }
             if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 || currentUser?.role === 'admin') {
                 void window.refreshMyFaceStatus?.();
-                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.({ includeMediaPipe: true })).catch(() => {});
             }
         }
 

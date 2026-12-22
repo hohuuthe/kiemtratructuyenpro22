@@ -38,6 +38,21 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.20-FACE-ENROLL-MEDIAPIPE` (Nâng cấp Đăng ký khuôn mặt AI đồng bộ tốc độ với Đăng nhập)
+- **Phân loại:** `Cập nhật (Update) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Nâng cấp luồng client đăng ký khuôn mặt sang MediaPipe + Cache API `v3`; giữ nguyên 100% kiểm tra sinh trắc 1-1 và bảo mật phía máy chủ)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Đồng bộ `loadFullFaceLoginModels` cho luồng Đăng ký (`src/face-auth-ui.js`, `src/face-auth-client.js`):** Nạp song song cả MediaPipe + `face-api` qua Cache API `kttt-face-models-v3`, khắc phục lỗi thanh **`Đang tải: XX%`** có thể bị lệch khi chuyển qua từ tab đăng nhập; bổ sung cờ nội bộ `_combined` để lời gọi `loadFaceApi()` độc lập luôn đặt lại đúng `FACE_API_TOTAL_BYTES`.
+  - **MediaPipe dẫn hướng 3 góc quay siêu nhanh (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Thêm `getHeadPoseFromMediaPipe()` kiểm tra độ căn giữa, độ rộng khung mặt và góc xoay đầu (yaw) trước khi gọi ResNet-34 (`extractFaceDescriptor128`), chỉ trích xuất vector 128-D **đúng 1 lần mỗi góc đạt chuẩn** thay vì chạy nặng trên mọi khung hình; có fallback tự động sau `1.8s–2.2s` để không kẹt do gương camera trước và giữ nguyên vòng lặp dự phòng nếu máy cũ không hỗ trợ MediaPipe WASM.
+  - **Dùng chung timestamp MediaPipe đơn điệu & chống kẹt Android (`src/face-auth-ui.js`):** Đưa `lastMediaPipeTs` lên phạm vi module để không bao giờ xung đột khi dùng chung 1 instance `FaceLandmarker` giữa Đăng ký và Đăng nhập; bổ sung tự đánh thức `video.play()` và `nowMs - lastProcessedMs >= 180` cho vòng lặp đăng ký.
+  - **Tải trước cả MediaPipe khi mở Tài khoản (`src/main.js`):** Cập nhật `showUserInfoModal()` gọi `preloadFaceModels({ includeMediaPipe: true })` (vẫn bỏ qua khi bật tiết kiệm dữ liệu / mạng `2g`).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.19-FACE-MEDIAPIPE-RESTORED` (Khôi phục MediaPipe làm bộ dò chính & khắc phục kẹt Android Chrome/App)
 - **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Khôi phục kiến trúc MediaPipe chính + `face-api` định danh song song kèm Cache-First `v3` và chống kẹt video Android WebView; giữ nguyên 100% quy tắc bảo mật phía máy chủ)

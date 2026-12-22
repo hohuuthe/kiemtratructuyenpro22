@@ -336,7 +336,10 @@ export async function loadFaceDetectorFast({ onProgress } = {}) {
   }
 }
 
-export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
+export async function loadFaceApi({ onProgress, skipWarmup = false, _combined = false } = {}) {
+  if (!_combined && !mediaPipeLoading && !faceApiModelsReady) {
+    activeTotalBytes = FACE_API_TOTAL_BYTES;
+  }
   const unsubscribe = subscribeProgress(onProgress);
   try {
     const faceapi = await ensureFaceApiInstance();
@@ -468,7 +471,7 @@ export async function loadFullFaceLoginModels({ onProgress } = {}) {
   const unsubscribe = subscribeProgress(onProgress);
   try {
     const [, landmarker] = await Promise.all([
-      loadFaceApi({ skipWarmup: true }),
+      loadFaceApi({ skipWarmup: true, _combined: true }),
       loadMediaPipeLandmarker()
     ]);
     emitProgress({
@@ -534,6 +537,38 @@ export function getBlinkScoreFromMediaPipe(result) {
   const left = cats.find((c) => c.categoryName === 'eyeBlinkLeft')?.score ?? 0;
   const right = cats.find((c) => c.categoryName === 'eyeBlinkRight')?.score ?? 0;
   return (left + right) / 2;
+}
+
+/**
+ * Ước lượng góc xoay đầu ngang (yaw) và độ căn giữa khuôn mặt từ 478 điểm MediaPipe.
+ * Chạy siêu nhanh (~0ms), dùng để dẫn hướng 3 góc đăng ký mà không gọi ResNet-34 thừa.
+ */
+export function getHeadPoseFromMediaPipe(result) {
+  const lm = result?.faceLandmarks?.[0];
+  if (!Array.isArray(lm) || lm.length <= 454) return null;
+  const nose = lm[1];
+  const leftCheek = lm[234];
+  const rightCheek = lm[454];
+  const forehead = lm[10];
+  const chin = lm[152];
+  if (!nose || !leftCheek || !rightCheek || !forehead || !chin) return null;
+
+  const spanX = Math.abs(rightCheek.x - leftCheek.x);
+  const spanY = Math.abs(chin.y - forehead.y);
+  const midX = (leftCheek.x + rightCheek.x) / 2;
+  const midY = (forehead.y + chin.y) / 2;
+  const yaw = (nose.x - midX) / Math.max(0.08, spanX);
+  const faceWidthRatio = spanX;
+  const faceHeightRatio = spanY;
+  const centered =
+    midX >= 0.22 &&
+    midX <= 0.78 &&
+    midY >= 0.18 &&
+    midY <= 0.82 &&
+    faceWidthRatio >= 0.18 &&
+    faceHeightRatio >= 0.22;
+
+  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, centered };
 }
 
 function pointDist(p1, p2) {
