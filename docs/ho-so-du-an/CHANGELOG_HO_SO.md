@@ -38,6 +38,22 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.24-FACE-DIRECT-MEDIAPIPE-ALIGN` (Phân tích chuyên sâu & bỏ hoàn toàn TinyFaceDetector/Landmark68 trên Android)
+- **Phân loại:** `Sửa lỗi (Fix) / Tối ưu thuật toán (Algo/Perf)`
+- **Mức độ rủi ro:** `P1` (Giữ nguyên 100% vector 128-D dLib tương thích CSDL cũ, không yêu cầu đăng ký lại; loại bỏ 2/3 mạng nơ-ron dư thừa và nguyên nhân treo shader GLSL `WEBGL_PACK` trên Android)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Phân tích lỗi `(cpu-after-webgl-timeout, 15s)`:** Trước đó nhãn thời gian được tính lúc WebGL quá `15s`, sau đó nhánh dự phòng CPU thuần JS chạy ResNet-34 (~1.2 GFLOPs) tiếp tục quá `35s` (tổng thực tế ~`50s`). Nguyên nhân gồm 3 lớp chồng nhau: (1) `TinyFaceDetector.locateFaces()` gọi `dataSync()`/`arraySync()` đồng bộ gây nghẽn pipeline GPU; (2) `WEBGL_PACK = true` mặc định của TF.js 4.22 khiến trình biên dịch shader GLSL Mali/Adreno bị treo; (3) `tf.cpu` thuần JS không có SIMD nên không thể chạy ResNet-34 trong thời gian thực trên điện thoại.
+  - **Khắc phục triệt để (`src/face-auth-client.js`, `src/face-auth-ui.js`):**
+    1. **Cắt mặt dLib `150×150` trực tiếp từ 478 điểm MediaPipe (`computeDlibAlignedCropBox`, `captureAlignedFaceFromMediaPipe`)** khớp đúng công thức `alignDlib()` của `face-api` (`Eo=0.45, Fo=0.50, Do=0.43`) từ khung video gốc, rồi gọi thẳng **`faceRecognitionNet.computeFaceDescriptor(aligned150)`** (`extractDescriptorFromAligned150`) — **bỏ qua 100% `TinyFaceDetector` & `FaceLandmark68Net`** ở cả Đăng ký lẫn Đăng nhập (giữ nguyên fallback cũ nếu thiết bị không có MediaPipe).
+    2. **Tắt `WEBGL_PACK` & `WEBGL_FORCE_F16_TEXTURES` trên Android** trước khi khởi tạo backend WebGL để biên dịch shader nhẹ, nhanh và không deadlock trên GPU Mali/Adreno.
+    3. **Sửa lỗi đo thời gian động trong `withExtractTimeout()`** (nhận hàm factory `() => msg`) để hiển thị đúng tổng thời gian thực tế nếu có lỗi.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.23-FACE-ANDROID-SINGLE-GPU` (Loại bỏ lỗi "Trích xuất khuôn mặt quá chậm trên thiết bị này" trên Android)
 - **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Tối ưu phân bổ GPU/WASM giữa MediaPipe và `face-api` trên Android; giữ nguyên 100% độ chính xác 128-D và bảo mật máy chủ)

@@ -9,13 +9,16 @@
 import {
   BLINK_CLOSED_MIN,
   BLINK_OPEN_MAX,
+  FACE_ALIGNED_SIZE,
   FACE_CROP_SIZE,
   FACE_PROBE_SIZE,
+  captureAlignedFaceFromMediaPipe,
   captureCenterCropSquare,
   computeAdaptiveEarThresholds,
   detectFaceLandmarksFast,
   detectFriendlyDeviceLabel,
   estimateBrightness,
+  extractDescriptorFromAligned150,
   extractFaceDescriptor128,
   formatFriendlyCameraError,
   getAverageEarFromLandmarks,
@@ -404,6 +407,12 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         document.createElement('canvas'),
         document.createElement('canvas')
       ];
+      const alignedCanvases = [
+        document.createElement('canvas'),
+        document.createElement('canvas'),
+        document.createElement('canvas')
+      ];
+      const alignedReady = [false, false, false];
       const probeCanvas = document.createElement('canvas');
       let capturedCount = 0;
 
@@ -526,8 +535,17 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           stableFrames = 0;
                           setStatus('Ánh sáng hơi yếu', 'Vui lòng tăng độ sáng màn hình hoặc đứng nơi sáng hơn.', 'amber');
                           cooldownUntilMs = performance.now() + 240;
-                        } else if (commitCapturedCanvas(pose.yaw)) {
-                          return;
+                        } else {
+                          // Cắt sẵn ảnh dLib 150×150 từ 478 điểm MediaPipe để pha 2 bỏ qua hoàn toàn TinyFaceDetector + Landmark68
+                          alignedReady[idx] = captureAlignedFaceFromMediaPipe(
+                            videoEl,
+                            result.faceLandmarks[0],
+                            alignedCanvases[idx],
+                            FACE_ALIGNED_SIZE
+                          );
+                          if (commitCapturedCanvas(pose.yaw)) {
+                            return;
+                          }
                         }
                       }
                     }
@@ -584,11 +602,18 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
           }
         };
-        let extracted = await extractFaceDescriptor128(sampleCanvases[i], {
-          inputSize: 224,
-          scoreThreshold: 0.38,
-          onFallback
-        });
+        let extracted = null;
+        if (alignedReady[i]) {
+          // Đường dẫn NHANH: chỉ chạy ResNet-34 trực tiếp trên ảnh 150×150 đã căn chỉnh dLib từ MediaPipe
+          extracted = await extractDescriptorFromAligned150(alignedCanvases[i], { onFallback });
+        }
+        if (!extracted) {
+          extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+            inputSize: 224,
+            scoreThreshold: 0.38,
+            onFallback
+          });
+        }
         if (!extracted) {
           // Dự phòng 1 lần với độ phân giải 320 cho góc nghiêng nhẹ
           extracted = await extractFaceDescriptor128(sampleCanvases[i], {
@@ -713,6 +738,10 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
 
       const canvas1 = document.createElement('canvas');
       const canvas2 = document.createElement('canvas');
+      const aligned1 = document.createElement('canvas');
+      const aligned2 = document.createElement('canvas');
+      let aligned1Ready = false;
+      let aligned2Ready = false;
       const probeCanvas = document.createElement('canvas');
 
       let step = 'wait_open_1'; // wait_open_1 -> wait_blink -> wait_open_2 -> done
@@ -752,8 +781,12 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
             setLoaderVisible(true, 'Đang xác minh khuôn mặt (tối ưu)...');
           }
         };
-        const ext1 = await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.38, onFallback });
-        const ext2 = await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.38, onFallback });
+        const ext1 = aligned1Ready
+          ? await extractDescriptorFromAligned150(aligned1, { onFallback })
+          : await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.38, onFallback });
+        const ext2 = aligned2Ready
+          ? await extractDescriptorFromAligned150(aligned2, { onFallback })
+          : await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.38, onFallback });
 
         if (!ext1 || !ext2) {
           throw new Error('Không trích xuất đủ nét khuôn mặt. Vui lòng tăng ánh sáng và thử lại.');
@@ -818,6 +851,12 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                         if (estimateBrightness(canvas1, true) < 28) {
                           setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nháy mắt.', 'amber');
                         } else {
+                          aligned1Ready = captureAlignedFaceFromMediaPipe(
+                            videoEl,
+                            result.faceLandmarks[0],
+                            aligned1,
+                            FACE_ALIGNED_SIZE
+                          );
                           step = 'wait_blink';
                           setStatus('Hãy NHÁY MẮT 1 lần', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
                         }
@@ -829,6 +868,12 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                     setStatus('Tốt lắm! Mở mắt ra...', 'Đang hoàn tất xác thực.', 'emerald');
                   } else if (step === 'wait_open_2' && blink < BLINK_OPEN_MAX && Date.now() - blinkClosedSeenAt >= 60) {
                     if (captureCenterCropSquare(videoEl, canvas2, FACE_CROP_SIZE)) {
+                      aligned2Ready = captureAlignedFaceFromMediaPipe(
+                        videoEl,
+                        result.faceLandmarks[0],
+                        aligned2,
+                        FACE_ALIGNED_SIZE
+                      );
                       await finishWithVectors();
                       return;
                     }

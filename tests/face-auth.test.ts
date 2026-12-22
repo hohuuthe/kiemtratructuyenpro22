@@ -22,6 +22,7 @@ import {
 } from '../src/face-auth-core.ts';
 import {
   computeAdaptiveEarThresholds,
+  computeDlibAlignedCropBox,
   getHeadPoseFromMediaPipe
 } from '../src/face-auth-client.js';
 
@@ -309,6 +310,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('switchFaceApiToCpu'));
   assert.ok(clientJs.includes('EXTRACT_WEBGL_TIMEOUT_MS'));
   assert.ok(clientJs.includes('isAndroidDevice'));
+  assert.ok(clientJs.includes("set('WEBGL_PACK', false)"));
+  assert.ok(clientJs.includes('computeDlibAlignedCropBox'));
+  assert.ok(clientJs.includes('extractDescriptorFromAligned150'));
+  assert.ok(uiJs.includes('captureAlignedFaceFromMediaPipe'));
+  assert.ok(uiJs.includes('extractDescriptorFromAligned150'));
 
   // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');
@@ -389,4 +395,23 @@ test('getHeadPoseFromMediaPipe: computes yaw and framing safely for centered, tu
   assert.ok(portraitOk);
   assert.equal(portraitOk.centered, true);
   assert.equal(portraitOk.tooFar, false);
+});
+
+test('computeDlibAlignedCropBox: matches dLib Eo=0.45 / Fo=0.50 / Do=0.43 crop math from MediaPipe landmarks', () => {
+  assert.equal(computeDlibAlignedCropBox(null, 640, 480), null);
+  assert.equal(computeDlibAlignedCropBox([], 640, 480), null);
+
+  const lm = new Array(468).fill(null).map(() => ({ x: 0.5, y: 0.5 }));
+  // Left eye around (0.4, 0.4) -> (256, 192)
+  for (const idx of [33, 133, 159, 145]) lm[idx] = { x: 0.4, y: 0.4 };
+  // Right eye around (0.6, 0.4) -> (384, 192)
+  for (const idx of [362, 263, 386, 374]) lm[idx] = { x: 0.6, y: 0.4 };
+  // Mouth around (0.5, 0.65) -> (320, 312)
+  for (const idx of [61, 291, 0, 13, 14, 17]) lm[idx] = { x: 0.5, y: 0.65 };
+
+  const box = computeDlibAlignedCropBox(lm, 640, 480);
+  assert.ok(box);
+  assert.ok(box.size >= 290 && box.size <= 310, `expected dLib size ~302, got ${box.size}`);
+  assert.ok(box.x >= 160 && box.x <= 180, `expected x ~169, got ${box.x}`);
+  assert.ok(box.y >= 90 && box.y <= 115, `expected y ~102, got ${box.y}`);
 });

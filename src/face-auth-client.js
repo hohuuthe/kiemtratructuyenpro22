@@ -12,6 +12,7 @@
 export const FACE_MODELS_CACHE = 'kttt-face-models-v3';
 export const FACE_CROP_SIZE = 256;
 export const FACE_PROBE_SIZE = 256;
+export const FACE_ALIGNED_SIZE = 150;
 export const BLINK_OPEN_MAX = 0.30;
 export const BLINK_CLOSED_MIN = 0.42;
 export const EAR_CLOSED_MAX = 0.22;
@@ -262,6 +263,13 @@ async function ensureFaceApiInstance() {
 
   if (!faceApiBackendReady && faceapi?.tf) {
     try {
+      if (isAndroidDevice() && typeof faceapi.tf.env === 'function') {
+        try {
+          // Tắt WEBGL_PACK trên Android để tránh trình biên dịch GLSL bị treo/compile cực chậm trên Mali & Adreno
+          faceapi.tf.env().set('WEBGL_PACK', false);
+          faceapi.tf.env().set('WEBGL_FORCE_F16_TEXTURES', false);
+        } catch {}
+      }
       if (faceApiForcedCpu) {
         if (typeof faceapi.tf.setBackend === 'function') {
           await faceapi.tf.setBackend('cpu');
@@ -644,6 +652,80 @@ export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SI
   return true;
 }
 
+function meanLandmarkPoint(lm, indices, width, height) {
+  let sx = 0;
+  let sy = 0;
+  let count = 0;
+  for (const idx of indices) {
+    const pt = lm[idx];
+    if (!pt) continue;
+    sx += pt.x * width;
+    sy += pt.y * height;
+    count += 1;
+  }
+  if (count === 0) return null;
+  return { x: sx / count, y: sy / count };
+}
+
+/**
+ * Tính khung cắt vuông chuẩn dLib (Eo=0.45, Fo=0.50, Do=0.43 — khớp chính xác công thức alignDlib của face-api)
+ * từ 478 điểm MediaPipe để truyền thẳng vào ResNet-34, bỏ qua hoàn toàn TinyFaceDetector & Landmark68.
+ */
+export function computeDlibAlignedCropBox(landmarks, width, height) {
+  if (!Array.isArray(landmarks) || landmarks.length <= 386 || !width || !height) return null;
+  const leftEye = meanLandmarkPoint(landmarks, [33, 133, 159, 145], width, height);
+  const rightEye = meanLandmarkPoint(landmarks, [362, 263, 386, 374], width, height);
+  const mouth = meanLandmarkPoint(landmarks, [61, 291, 0, 13, 14, 17], width, height);
+  if (!leftEye || !rightEye || !mouth) return null;
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const avgEyeToMouth = (dist(mouth, leftEye) + dist(mouth, rightEye)) / 2;
+  if (avgEyeToMouth < 6) return null;
+
+  const size = Math.max(48, Math.floor(avgEyeToMouth / 0.45));
+  const centerX = (leftEye.x + rightEye.x + mouth.x) / 3;
+  const centerY = (leftEye.y + rightEye.y + mouth.y) / 3;
+  const x = Math.floor(centerX - 0.50 * size);
+  const y = Math.floor(centerY - 0.43 * size);
+  return { x, y, size };
+}
+
+/**
+ * Cắt thẳng khuôn mặt đã căn chỉnh dLib 150×150 từ khung video gốc (không làm méo tỷ lệ ở biên).
+ */
+export function captureAlignedFaceFromMediaPipe(source, landmarks, targetCanvas, size = FACE_ALIGNED_SIZE) {
+  const sw = source?.videoWidth || source?.width || 0;
+  const sh = source?.videoHeight || source?.height || 0;
+  if (!source || !targetCanvas || !sw || !sh) return false;
+
+  const box = computeDlibAlignedCropBox(landmarks, sw, sh);
+  if (!box) return false;
+
+  if (targetCanvas.width !== size) targetCanvas.width = size;
+  if (targetCanvas.height !== size) targetCanvas.height = size;
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return false;
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+
+  const srcX = Math.max(0, box.x);
+  const srcY = Math.max(0, box.y);
+  const srcRight = Math.min(sw, box.x + box.size);
+  const srcBottom = Math.min(sh, box.y + box.size);
+  const srcW = srcRight - srcX;
+  const srcH = srcBottom - srcY;
+  if (srcW <= 4 || srcH <= 4) return false;
+
+  const scale = size / box.size;
+  const dstX = (srcX - box.x) * scale;
+  const dstY = (srcY - box.y) * scale;
+  const dstW = srcW * scale;
+  const dstH = srcH * scale;
+  ctx.drawImage(source, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+  return true;
+}
+
 export function estimateBrightness(canvas, centerOnly = true) {
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -711,11 +793,15 @@ function copyToCleanCanvas(sourceCanvas) {
   }
 }
 
-function withExtractTimeout(promise, ms, label) {
+function withExtractTimeout(promise, ms, labelOrFactory) {
   let timer = 0;
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(label || 'Phân tích khuôn mặt quá thời gian chờ.'));
+      const msg =
+        typeof labelOrFactory === 'function'
+          ? labelOrFactory()
+          : labelOrFactory || 'Phân tích khuôn mặt quá thời gian chờ.';
+      reject(new Error(msg));
     }, ms);
   });
   return Promise.race([promise, timeoutPromise]).finally(() => {
@@ -756,41 +842,29 @@ async function switchFaceApiToCpu(faceapi) {
   return loadFaceApi({ skipWarmup: true, _combined: true });
 }
 
-export async function extractFaceDescriptor128(canvas, options = {}) {
+async function runWithWebglCpuFallback(runOnce, options = {}) {
   let faceapi = await loadFaceApi({ skipWarmup: true, _combined: true });
-  const inputCanvas = copyToCleanCanvas(canvas);
-  const runOnce = (api) =>
-    api
-      .detectSingleFace(
-        inputCanvas,
-        new api.TinyFaceDetectorOptions({
-          inputSize: options.inputSize || 224,
-          scoreThreshold: options.scoreThreshold ?? 0.38
-        })
-      )
-      .withFaceLandmarks()
-      .withFaceDescriptor();
-
   const onCpuFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
   const usingWebgl = faceapi?.tf?.getBackend?.() === 'webgl' && !faceApiForcedCpu;
   const startedAt = Date.now();
-  const buildSlowMsg = (mode) => {
+  const makeSlowMsg = (mode) => () => {
     const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
     return `Trích xuất khuôn mặt quá chậm trên thiết bị này (${mode}, ${secs}s). Vui lòng thử lại.`;
   };
 
-  let det = null;
   if (usingWebgl && isWebglContextLost(faceapi)) {
     onCpuFallback?.('cpu');
     faceapi = await switchFaceApiToCpu(faceapi);
-    det = await withExtractTimeout(
+    return withExtractTimeout(
       runOnce(faceapi),
       EXTRACT_CPU_TIMEOUT_MS,
-      buildSlowMsg('cpu-lost')
+      makeSlowMsg('cpu-lost')
     );
-  } else if (usingWebgl) {
+  }
+
+  if (usingWebgl) {
     try {
-      det = await withExtractTimeout(
+      return await withExtractTimeout(
         runOnce(faceapi),
         EXTRACT_WEBGL_TIMEOUT_MS,
         'WebGL phân tích quá thời gian chờ.'
@@ -798,20 +872,59 @@ export async function extractFaceDescriptor128(canvas, options = {}) {
     } catch (webglErr) {
       onCpuFallback?.('cpu');
       faceapi = await switchFaceApiToCpu(faceapi);
-      det = await withExtractTimeout(
+      const tag = webglErr?.message?.includes('thời gian')
+        ? 'cpu-after-webgl-timeout'
+        : 'cpu-after-webgl-err';
+      return withExtractTimeout(
         runOnce(faceapi),
         EXTRACT_CPU_TIMEOUT_MS,
-        buildSlowMsg(webglErr?.message?.includes('thời gian') ? 'cpu-after-webgl-timeout' : 'cpu-after-webgl-err')
+        makeSlowMsg(tag)
       );
     }
-  } else {
-    det = await withExtractTimeout(
-      runOnce(faceapi),
-      EXTRACT_CPU_TIMEOUT_MS,
-      buildSlowMsg('cpu')
-    );
   }
 
+  return withExtractTimeout(
+    runOnce(faceapi),
+    EXTRACT_CPU_TIMEOUT_MS,
+    makeSlowMsg('cpu')
+  );
+}
+
+/**
+ * Đường dẫn NHANH NHẤT: nhận khung mặt đã căn chỉnh dLib 150×150 từ MediaPipe,
+ * gọi THẲNG ResNet-34 (bỏ qua hoàn toàn TinyFaceDetector + Landmark68 + dataSync/arraySync gây treo trên Android).
+ * Vẫn xuất đúng vector 128 chiều tương thích 100% với dữ liệu đã đăng ký trong CSDL.
+ */
+export async function extractDescriptorFromAligned150(alignedCanvas, options = {}) {
+  const inputCanvas = copyToCleanCanvas(alignedCanvas);
+  const raw = await runWithWebglCpuFallback(
+    (api) => api.nets.faceRecognitionNet.computeFaceDescriptor(inputCanvas),
+    options
+  );
+  const vec = Array.isArray(raw) ? raw[0] : raw;
+  if (!vec || vec.length !== 128) return null;
+  return {
+    descriptor: Array.from(vec),
+    score: 1
+  };
+}
+
+export async function extractFaceDescriptor128(canvas, options = {}) {
+  const inputCanvas = copyToCleanCanvas(canvas);
+  const det = await runWithWebglCpuFallback(
+    (api) =>
+      api
+        .detectSingleFace(
+          inputCanvas,
+          new api.TinyFaceDetectorOptions({
+            inputSize: options.inputSize || 224,
+            scoreThreshold: options.scoreThreshold ?? 0.38
+          })
+        )
+        .withFaceLandmarks()
+        .withFaceDescriptor(),
+    options
+  );
   if (!det || !det.descriptor) return null;
   return {
     descriptor: Array.from(det.descriptor),
