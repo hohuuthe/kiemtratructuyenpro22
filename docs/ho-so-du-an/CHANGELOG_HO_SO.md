@@ -38,6 +38,19 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.13-FACE-LOGIN-SWITCHER` (Thêm bộ chuyển rõ ràng giữa Đăng nhập Tài khoản & mật khẩu và Khuôn mặt AI)
+- **Phân loại:** `Cập nhật (Update) / UX`
+- **Mức độ rủi ro:** `P2` (Cải tiến giao diện hộp thoại Đăng nhập hệ thống khi `face_login_enabled = 1`; giữ nguyên 100% luồng mật khẩu mặc định)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Nâng cấp `showAdminLoginModal` (`src/main.js`) với 2 tab lựa chọn rõ ràng khi Admin bật `face_login_enabled`: **`🔑 Tài khoản & mật khẩu`** (mặc định) và **`📷 Khuôn mặt AI`**.
+  - Bổ sung hàm `window.switchLoginAuthMode(mode)` chia sẻ cùng ô tên đăng nhập và tùy chọn **Ghi nhớ phiên đăng nhập**, ẩn/hiện phần mật khẩu hoặc nút quét Camera AI tương ứng kèm hướng dẫn phân vai rõ ràng (Học sinh để trống quét trực tiếp 1:N, GV/Admin nhập tên đăng nhập 1:1).
+- **Tệp / Module mã nguồn chính liên quan:** `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.12-FACE-BIJECTION-GUARD` (Siết chặt quy tắc 1 tài khoản ↔ 1 khuôn mặt & chống đăng ký trùng đồng thời)
 - **Phân loại:** `Bảo mật (Security) + Sửa lỗi (Fix)`
 - **Mức độ rủi ro:** `P0` (Đảm bảo bất biến 1 tài khoản chỉ giữ 1 khuôn mặt và 1 khuôn mặt không thể đăng ký lên 2 tài khoản, kể cả khi đổi ánh sáng nhẹ hoặc bấm đăng ký cùng lúc)

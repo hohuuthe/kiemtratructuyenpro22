@@ -1982,23 +1982,53 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             const savedUsername = localStorage.getItem(window.tenantStorageKey('remember_username')) || '';
             const savedPassword = '';
             const isRemembered = (isNativeAndroidApk() || localStorage.getItem(window.tenantStorageKey('is_auto_login')) !== 'false') ? 'checked' : '';
+            const faceEnabled = Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1;
 
             const modalContent = `
-                <div class="p-8 text-center w-full mx-auto">
-                    <div class="text-5xl mb-4">🔐</div>
-                    <h3 class="text-2xl font-bold text-gray-800 mb-2">Đăng nhập hệ thống</h3>
-                    <p class="text-gray-600 mb-6">Nhập tài khoản để truy cập</p>
+                <div class="p-6 sm:p-8 text-center w-full mx-auto">
+                    <div class="text-5xl mb-3">🔐</div>
+                    <h3 class="text-2xl font-bold text-gray-800 mb-1.5">Đăng nhập hệ thống</h3>
+                    <p class="text-gray-600 mb-4 text-sm">${faceEnabled ? 'Chọn phương thức đăng nhập phù hợp' : 'Nhập tài khoản để truy cập'}</p>
+
+                    ${faceEnabled ? `
+                    <div role="tablist" aria-label="Phương thức đăng nhập" class="grid grid-cols-2 gap-1.5 p-1 mb-5 rounded-xl bg-gray-100 border border-gray-200">
+                        <button type="button" id="login-mode-tab-password" role="tab" aria-selected="true" onclick="window.switchLoginAuthMode?.('password')" class="py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer bg-white text-emerald-700 shadow-sm">
+                            🔑 Tài khoản &amp; mật khẩu
+                        </button>
+                        <button type="button" id="login-mode-tab-face" role="tab" aria-selected="false" onclick="window.switchLoginAuthMode?.('face')" class="py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700">
+                            📷 Khuôn mặt AI
+                        </button>
+                    </div>
+                    ` : ''}
                     
-                    <form onsubmit="event.preventDefault(); adminLogin();" class="space-y-4 text-left">
+                    <form onsubmit="event.preventDefault(); if (window.__activeLoginAuthMode === 'face') { window.startFaceAILogin?.(); } else { adminLogin(); }" class="space-y-4 text-left">
                         <div>
+                            <label for="login-username" id="login-username-label" class="hidden text-xs font-semibold text-gray-600 mb-1">Tên đăng nhập (bắt buộc cho GV/Admin, học sinh có thể để trống)</label>
                             <input type="text" id="login-username" name="username" autocomplete="username" value="${escapeHTML(savedUsername)}" placeholder="Tên đăng nhập" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
                         </div>
-                        <div class="relative">
-                            <input type="password" id="global-admin-password" name="password" autocomplete="current-password" value="${savedPassword}" placeholder="Nhập mật khẩu" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg pr-12">
-                            <button type="button" onclick="togglePasswordVisibility('global-admin-password', this)" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-500 hover:text-gray-700">
-                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+
+                        <div id="login-password-section" class="space-y-4">
+                            <div class="relative">
+                                <input type="password" id="global-admin-password" name="password" autocomplete="current-password" value="${savedPassword}" placeholder="Nhập mật khẩu" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg pr-12">
+                                <button type="button" onclick="togglePasswordVisibility('global-admin-password', this)" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-500 hover:text-gray-700">
+                                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        ${faceEnabled ? `
+                        <div id="login-face-section" class="hidden rounded-2xl bg-indigo-50/80 border border-indigo-200 p-4 text-center space-y-3">
+                            <div class="text-4xl">📷</div>
+                            <p class="text-xs sm:text-sm font-semibold text-indigo-950 leading-relaxed">
+                                <strong>Học sinh:</strong> Có thể để trống tên đăng nhập và bấm quét ngay.<br>
+                                <strong>Giáo viên &amp; Quản trị viên:</strong> Nhập tên đăng nhập phía trên trước khi quét.
+                            </p>
+                            <button type="button" id="login-face-ai-btn" onclick="window.startFaceAILogin?.()" class="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-sm sm:text-base">
+                                <span>📷</span> Quét khuôn mặt AI để đăng nhập
                             </button>
                         </div>
+                        ` : ''}
+
                         <div class="flex items-center mt-2">
                             <input type="checkbox" id="login-remember" ${isRemembered} class="w-4 h-4 text-purple-600 bg-gray-100 border-gray-300 rounded focus:ring-purple-500">
                             <label for="login-remember" class="ml-2 text-sm font-medium text-gray-700">Ghi nhớ phiên đăng nhập đến khi đăng xuất</label>
@@ -2008,19 +2038,10 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                             <button type="button" onclick="closeModal()" class="px-4 py-2.5 bg-gray-200 text-gray-700 rounded-xl hover:bg-gray-300 transition font-semibold cursor-pointer active:scale-95">Hủy</button>
                             <button type="submit" id="login-submit-btn" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95">Đăng nhập</button>
                         </div>
-                        ${Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 ? `
-                        <div class="pt-3 mt-3 border-t border-gray-100">
-                            <button type="button" id="login-face-ai-btn" onclick="window.startFaceAILogin?.()" class="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 rounded-xl transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-sm">
-                                <span>📷</span> Đăng nhập bằng khuôn mặt AI
-                            </button>
-                            <p class="text-[11px] text-gray-500 mt-1.5 text-center leading-snug">
-                                Học sinh quét trực tiếp. Giáo viên / Quản trị viên nhập tên đăng nhập trước khi quét.
-                            </p>
-                        </div>
-                        ` : ''}
                     </form>
                 </div>
             `;
+            window.__activeLoginAuthMode = 'password';
             showModal(modalContent);
             const modalEl = document.getElementById('modal-content');
             if (modalEl) {
@@ -2611,6 +2632,41 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 if (!isAutoLogin) showToast('❌ Lỗi kết nối máy chủ!', 'error');
             }
         }
+
+        window.switchLoginAuthMode = function switchLoginAuthMode(mode) {
+            const nextMode = mode === 'face' ? 'face' : 'password';
+            window.__activeLoginAuthMode = nextMode;
+            const pwTab = document.getElementById('login-mode-tab-password');
+            const faceTab = document.getElementById('login-mode-tab-face');
+            const pwSection = document.getElementById('login-password-section');
+            const faceSection = document.getElementById('login-face-section');
+            const submitBtn = document.getElementById('login-submit-btn');
+            const usernameLabel = document.getElementById('login-username-label');
+            const usernameInput = document.getElementById('login-username');
+
+            const isFace = nextMode === 'face';
+            pwSection?.classList.toggle('hidden', isFace);
+            faceSection?.classList.toggle('hidden', !isFace);
+            submitBtn?.classList.toggle('hidden', isFace);
+            usernameLabel?.classList.toggle('hidden', !isFace);
+            if (usernameInput) {
+                usernameInput.placeholder = isFace
+                    ? 'Tên đăng nhập (GV/Admin bắt buộc, HS để trống)'
+                    : 'Tên đăng nhập';
+            }
+            if (pwTab) {
+                pwTab.setAttribute('aria-selected', String(!isFace));
+                pwTab.className = !isFace
+                    ? 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer bg-white text-emerald-700 shadow-sm'
+                    : 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-emerald-700';
+            }
+            if (faceTab) {
+                faceTab.setAttribute('aria-selected', String(isFace));
+                faceTab.className = isFace
+                    ? 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer bg-white text-indigo-700 shadow-sm'
+                    : 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700';
+            }
+        };
 
         window.startFaceAILogin = async function startFaceAILogin() {
             if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) !== 1) {

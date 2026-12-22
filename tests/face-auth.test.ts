@@ -278,9 +278,12 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('faceApiModulePromise = null'));
   assert.ok(clientJs.includes('mediaPipeLandmarkerPromise = null'));
 
-  // Main bundle lazy-loads face-auth-ui.js, confirms before deleting face biometrics, and keeps password login intact
+  // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');
   assert.ok(mainJs.includes("import('./face-auth-ui.js')"));
+  assert.ok(mainJs.includes('login-mode-tab-password'));
+  assert.ok(mainJs.includes('login-mode-tab-face'));
+  assert.ok(mainJs.includes('window.switchLoginAuthMode'));
   assert.ok(mainJs.includes('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?'));
   assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');
   assert.equal(mainJs.includes('@mediapipe/tasks-vision'), false, 'src/main.js must not statically import mediapipe');
