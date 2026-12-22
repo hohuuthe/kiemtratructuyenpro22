@@ -1,7 +1,7 @@
 import {
+  decodeStoredFaceVectors,
   ensureFaceAuthSchema,
-  isPrivilegedFaceRole,
-  parseStoredFaceVectors
+  isPrivilegedFaceRole
 } from '../../../src/face-auth-core';
 import {
   verifyAuthSession,
@@ -77,7 +77,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       .bind(targetAccountId)
       .first();
 
-    const vectors = row ? parseStoredFaceVectors(row.vectors_json) : [];
+    const vectors = row ? await decodeStoredFaceVectors(row.vectors_json, secret) : [];
     return faceJson(
       request,
       {

@@ -38,6 +38,47 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.28-FACE-ZERO-BLINDSPOT` (Rà soát vòng 3 & loại bỏ 4 góc khuất cuối cùng trước triển khai Camera AI)
+- **Phân loại:** `Sửa lỗi (Fix) / Bảo mật (Security) / Độ ổn định (Reliability)`
+- **Mức độ rủi ro:** `P1` (Bảo vệ tính toàn vẹn cache mô hình AI, phiên challenge đăng ký, trạng thái `pre-blink` khi đổi người và đồng bộ quyền JWT local)
+- **Tóm tắt thay đổi kỹ thuật (Round 3 Audit & Fix):**
+  1. **Chống đầu độc cache mô hình AI hai tầng (`src/face-auth-client.js`, `public/sw.js`):** Bổ sung `isPoisonedModelResponse()` và kiểm tra `minValidBytes` (`1000` byte cho `.bin`, `10` byte cho `.json`) trên cả nhánh đọc và ghi của `cachedModelFetch()` cũng như Service Worker `/models/*` (tự động xóa bản ghi `text/html` lỗi đã lỡ lưu và từ chối ghi phản hồi HTML/cụt byte vào `kttt-face-models-v3`).
+  2. **Tự làm mới challenge đăng ký hết hạn (`src/face-auth-ui.js`):** Ghi nhận `challengeFetchedAtMs` trong `openFaceEnrollModal`; nếu người dùng đọc thông báo đồng ý quá `60_000ms` mới bấm `"Bắt đầu quét"`, hệ thống tự lấy challenge mới thay vì lỗi hết hạn TTL 2 phút.
+  3. **Chống lẫn vector khi đổi người hoặc mất mặt giữa chừng (`src/face-auth-ui.js`):** Trong `resetBlinkFlow()`, luôn tăng `preBlinkCaptureId` và xóa `preBlinkPromise`/`preBlinkReady`/`preBlinkFatalError`/`hasCanvas1` kể cả khi `extractBusy === true` (vẫn giữ cờ khóa GPU nhưng loại bỏ sạch kết quả trích xuất cũ nếu có người thứ hai lọt vào khung hoặc mất mặt).
+  4. **Đồng bộ JWT Express cục bộ với Edge (`server.ts`):** Bổ sung `is_vip: Boolean(Number(acct.is_vip || 0))` vào payload JWT khi ký lại phiên đăng nhập `/api/face/login` trên máy chủ local để khớp 100% với `functions/api/face/login.ts`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `public/sw.js`, `src/face-auth-ui.js`, `server.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `33/33` test tự động (`tests/face-auth.test.ts`, `tests/asset-cache-safety.test.ts`, `tests/exam-critical-integrity.test.ts`), Chromium headless chạy trọn chuỗi `loadFaceApi` + warmup + tự chữa cache bị đầu độc `text/html` (`recoveredCt: application/json`, `recoveredIsJson: true`, `loadAndWarmupMs: 1631`) + `analyzeFaceFrame` + `extractFaceDescriptor128` + `createEyeMotionAnalyzer` + `captureFaceCropSquare` (`256×256`, `CANVAS/IMG/VIDEO`, `ERRORS_COUNT: 0`), `compile_applet`, `lint_applet`. *(Chưa kiểm thử trên camera vật lý & Production sau deploy.)*
+- **Tác nhân thực hiện:** AI Coding Agent
+
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.27-FACE-DEEP-AUDIT-FIX` (Rà soát chuyên sâu & gia cố cuối cùng trước triển khai Camera AI)
+- **Phân loại:** `Sửa lỗi (Fix) / Độ chính xác (Accuracy) / Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Hoàn thiện chống va chạm GPU, độ chính xác cắt khung mặt, lọc nhiễu nháy mắt và bảo vệ cache `/models/*`)
+- **Tóm tắt thay đổi kỹ thuật (Audit & Fix):**
+  1. **Chống va chạm shader WebGL (`src/face-auth-client.js`):** Đợi `triggerWarmup(faceapi)` hoàn tất trong `loadFaceApi`, nuốt lỗi muộn trong `withTimeout()` để tránh `unhandledRejection` sau timeout, và gọi `net.dispose(false)` an toàn khi mất ngữ cảnh WebGL.
+  2. **Tăng độ chính xác nhận diện (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Thêm `captureFaceCropSquare()` cắt vuông `1.9×` xoay quanh đúng hộp mặt đã dò (kẹp biên video, không méo, không cụt tai/cằm trên cả điện thoại dọc lẫn webcam laptop ngang); hạ `tooFar` (`0.17 / 0.19`) để không kẹt trên webcam máy tính; chặn chụp khi `|yaw| > 0.28`; dùng ngưỡng dò `0.38` ổn định cho cả `v1` và `v2`.
+  3. **Chống nháy mắt giả & trộn người (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Siết ngưỡng giảm/mở EAR (`0.84` / `0.032` / `60ms`) và lọc nhiễu trước khi cập nhật baseline để tránh chụp `v2` lúc mắt mờ/đang nheo; tự reset trạng thái khi mất mặt ≥4 khung hình liên tiếp; không lặp timeout kép khi `preBlink` lỗi nghiêm trọng.
+  4. **Chống đầu độc cache mô hình (`functions/_middleware.ts`):** Thêm `isStaticModelAssetPath()` trả `404 no-store` nếu Cloudflare trả `text/html` hoặc `status >= 400` cho tài nguyên dưới `/models/*`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `functions/_middleware.ts`, `tests/face-auth.test.ts`, `tests/asset-cache-safety.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** 33/33 test tự động (`tests/face-auth.test.ts`, `tests/asset-cache-safety.test.ts`, `tests/exam-critical-integrity.test.ts`), kiểm thử tương thích ngược `AES-256-GCM` + JSON cũ (`DEEP_CRYPTO_COEXISTENCE_OK`), Chromium headless chạy trọn `loadFaceApi` + warmup + `analyzeFaceFrame` + `extractFaceDescriptor128` + `createEyeMotionAnalyzer` với `0` lỗi, `compile_applet`, `lint_applet`. *(Chưa kiểm thử bằng webcam thật trên thiết bị vật lý & Production sau deploy.)*
+- **Tác nhân thực hiện:** AI Coding Agent
+
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.26-FACE-HYBRID-FAST-VAULT` (Kiến trúc lai Camera AI: thuần `face-api` ~6.8 MB, sửa `Illegal constructor`, Pre-Blink & mã hóa `AES-256-GCM`)
+- **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf) / Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Giữ nguyên 100% vector L2 128-D, ngưỡng `0.45`/`0.48`/`0.46`/`margin 0.05`, Admin 1:1 bắt buộc, tách tenant và tương thích ngược dữ liệu JSON cũ trong CSDL)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Sửa triệt để lỗi `TypeError: Failed to construct 'HTMLCanvasElement': Illegal constructor`:** Nguyên nhân do `faceapi.env.monkeyPatch({ fetch })` không truyền tường minh `createCanvasElement`/`createImageElement`/`createVideoElement`, khiến `@vladmandic/face-api` ghi đè thành `() => new HTMLCanvasElement()`. Đã thay bằng `buildSafeFaceApiEnvPatch()` giữ nguyên `document.createElement(...)`.
+  - **Thuần `@vladmandic/face-api` (~6.8 MB raw), bỏ runtime MediaPipe (~17.6 MB):** Triệt tiêu hoàn toàn xung đột 2 engine WebGL/WASM trên Android Chrome/WebView và giảm ~72% dung lượng tải mô hình lần đầu (vẫn giữ file tĩnh `/public/models/mediapipe*` để đảm bảo rollback an toàn).
+  - **Tăng tốc & chống giả mạo kép (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Bổ sung WebGL Warmup (`128×128`), Dual-Resolution (`128px` theo dõi / `192px` trích xuất), **Speculative Pre-Blink Capture** (có khóa `extractBusy` chống đụng độ WebGL) và **Dual-Signal Blink Liveness** (EAR phân vị 72%/12 mẫu + `eyeContrast` & lưới luma `8×8` trên canvas `80×60`).
+  - **Gia cố backend (`src/face-auth-core.ts`, `functions/api/face/enroll.ts`, `functions/api/face/login.ts`, `functions/api/face/status.ts`):** Bổ sung `computeFaceCentroid128` + `centroidDistance` để phân xử hòa mà không nới ngưỡng gốc, và mã hóa **`AES-256-GCM`** (`v1.<iv>.<cipher>`) khi lưu mẫu mới (`encryptFacePayload`), đồng thời giải mã tương thích ngược cả bản ghi JSON cũ (`decodeStoredFaceVectors`, fail-closed `[]` nếu sai khóa/hỏng).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `src/face-auth-core.ts`, `functions/api/face/enroll.ts`, `functions/api/face/login.ts`, `functions/api/face/status.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Cập nhật phiên bản hồ sơ `v1.0.26-FACE-HYBRID-FAST-VAULT`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận nguyên nhân gốc, giải pháp và bằng chứng kiểm chứng.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/asset-cache-safety.test.ts tests/exam-critical-integrity.test.ts`, kiểm tra Chromium headless `monkeyPatch`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.25-CLOUDFLARE-ASSET-CACHE-GUARD` (Khắc phục sự cố trắng nội dung Production `testpro.id.vn` do Edge cache HTML fallback cho `/assets/*.js`)
 - **Phân loại:** `Sửa lỗi (Fix) / Hạ tầng (Ops)`
 - **Mức độ rủi ro:** `P0` (Khắc phục lỗi không tải được JS chính trên Production do Cloudflare Edge cache `200 text/html` dưới khóa `immutable` 1 năm)

@@ -480,20 +480,33 @@ self.addEventListener('fetch', (event) => {
 
   // Mô hình AI bất biến (không precache trong install): Cache-First tuyệt đối để mở lại <0.5s.
   if (url.origin === self.location.origin && url.pathname.startsWith('/models/')) {
+    const minValidBytes = url.pathname.endsWith('.bin') ? 1000 : 10;
     event.respondWith(
       caches.open(FACE_MODELS_CACHE).then(async (cache) => {
         const cached = await cache.match(url.pathname);
-        if (cached && cached.ok) return cached;
+        if (cached && cached.ok) {
+          const cachedCt = String(cached.headers.get('content-type') || '').toLowerCase();
+          if (cachedCt.includes('text/html')) {
+            await cache.delete(url.pathname).catch(() => {});
+          } else {
+            return cached;
+          }
+        }
         const networkResponse = await fetch(request, { cache: 'force-cache' });
         if (networkResponse && networkResponse.ok) {
-          try {
-            const cleanHeaders = new Headers(networkResponse.headers);
-            cleanHeaders.delete('content-encoding');
-            cleanHeaders.delete('content-length');
-            const buf = await networkResponse.clone().arrayBuffer();
-            cleanHeaders.set('Content-Length', String(buf.byteLength));
-            await cache.put(url.pathname, new Response(buf, { status: 200, headers: cleanHeaders }));
-          } catch {}
+          const netCt = String(networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (!netCt.includes('text/html')) {
+            try {
+              const cleanHeaders = new Headers(networkResponse.headers);
+              cleanHeaders.delete('content-encoding');
+              cleanHeaders.delete('content-length');
+              const buf = await networkResponse.clone().arrayBuffer();
+              if (buf.byteLength >= minValidBytes) {
+                cleanHeaders.set('Content-Length', String(buf.byteLength));
+                await cache.put(url.pathname, new Response(buf, { status: 200, headers: cleanHeaders }));
+              }
+            } catch {}
+          }
         }
         return networkResponse;
       })

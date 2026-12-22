@@ -7,6 +7,9 @@ import {
   FACE_DIM,
   FACE_ENROLL_DUPLICATE_ACCOUNT_MAX,
   FACE_MATCH_THRESHOLD_PRIMARY,
+  computeFaceCentroid128,
+  decodeStoredFaceVectors,
+  encryptFacePayload,
   euclideanDistance128,
   findDuplicateFaceOwner,
   getCachedFaceCandidates,
@@ -21,9 +24,14 @@ import {
   verifyFaceVectorPair
 } from '../src/face-auth-core.ts';
 import {
+  FACE_EXTRACT_INPUT_SIZE,
+  FACE_TRACK_INPUT_SIZE,
+  buildSafeFaceApiEnvPatch,
+  captureFaceCropSquare,
   computeAdaptiveEarThresholds,
-  computeDlibAlignedCropBox,
-  getHeadPoseFromMediaPipe
+  createDualSignalBlinkTracker,
+  getHeadPoseFrom68Landmarks,
+  percentileValue
 } from '../src/face-auth-client.js';
 
 function readRepoFile(relPath: string): string {
@@ -156,10 +164,12 @@ test('verifyFaceVectorPair: verifies 5-layer checks, 1:N margin, and 1:1 bypass 
     { accountId: 'acc-b', role: 'user', vectors: [studentB] }
   ];
 
-  // Valid live match in 1:N
+  // Valid live match in 1:N (includes centroidDistance telemetry)
   const match = verifyFaceVectorPair(probe1, probe2, candidates, { requireSeparation: true });
   assert.equal(match.valid, true);
   assert.equal(match.accountId, 'acc-a');
+  assert.equal(typeof match.centroidDistance, 'number');
+  assert.ok((match.centroidDistance ?? 1) < FACE_MATCH_THRESHOLD_PRIMARY);
 
   // Static replay frame rejected
   const staticRes = verifyFaceVectorPair(probe1, probe1, candidates);
@@ -236,6 +246,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.equal(precacheBlock.includes('/models/'), false, 'public/sw.js STATIC_PRECACHE must NOT precache AI models');
   assert.ok(sw.includes("FACE_MODELS_CACHE = 'kttt-face-models-v3'"));
   assert.ok(sw.includes('name !== FACE_MODELS_CACHE'), 'sw.js activate must preserve cached AI models');
+  assert.ok(sw.includes("cachedCt.includes('text/html')"), 'sw.js must evict poisoned text/html model cache entries');
+  assert.ok(sw.includes("!netCt.includes('text/html')"), 'sw.js must refuse to cache text/html responses for /models/*');
 
   // Login API enforces feature flag, single-use challenge, active-only 1:N candidates, and excludes privileged roles from 1:N
   const loginFn = readRepoFile('functions/api/face/login.ts');
@@ -257,10 +269,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
   assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
 
-  // Express server re-signs /api/face/login tokens with auth_state and checks profile_active/profile_expiry_date
+  // Express server re-signs /api/face/login tokens with auth_state, is_vip parity, and checks profile_active/profile_expiry_date
   assert.ok(serverTs.includes('auth_state: crypto.createHash'));
   assert.ok(serverTs.includes('profile_expiry_date'));
   assert.ok(serverTs.includes('login_method: \'face_ai\''));
+  assert.ok(serverTs.includes('is_vip: Boolean(Number(acct.is_vip || 0))'));
 
   // Origin-allowlisted CORS helper (never wildcard *) & feature-flag delegation
   const httpHelper = readRepoFile('functions/api/face/_http.ts');
@@ -268,7 +281,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(httpHelper.includes('isFaceLoginFeatureEnabled'));
   assert.equal(httpHelper.includes("'*'"), false, '_http.ts must not use wildcard CORS');
 
-  // UI modal floats above all app modals, restores MediaPipe primary via loadFullFaceLoginModels, prevents Android WebView video stalls, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, and guards MediaPipe timestamps
+  // UI modal floats above all app modals, runs pure @vladmandic/face-api with Dual-Resolution, Speculative Pre-Blink, Dual-Signal Blink Liveness, prevents Android WebView video stalls, safely assigns title/subtitle via textContent, and cleans up on tab hide/Escape
   const uiJs = readRepoFile('src/face-auth-ui.js');
   assert.ok(uiJs.includes("z-[20000000]"));
   assert.ok(uiJs.includes("overlay.style.zIndex = '20000000'"));
@@ -280,41 +293,61 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('titleEl.textContent'));
   assert.ok(uiJs.includes('subtitleEl.textContent'));
   assert.ok(uiJs.includes('visibilitychange'));
-  assert.ok(uiJs.includes('lastMediaPipeTs + 1'));
   assert.ok(uiJs.includes('nowMs - lastProcessedMs >= 180'));
   assert.ok(uiJs.includes('10_000'));
-  assert.ok(uiJs.includes('loadFullFaceLoginModels'));
-  assert.ok(uiJs.includes('getHeadPoseFromMediaPipe'));
-  assert.ok(uiJs.includes('computeAdaptiveEarThresholds'));
-  // Ensure BOTH Enroll and Login share loadFullFaceLoginModels (zero standalone loadFaceApi regression)
-  assert.equal((uiJs.match(/loadFullFaceLoginModels\(/g) || []).length >= 2, true, 'Both enroll and login must use loadFullFaceLoginModels');
-  assert.equal(uiJs.includes('loadFaceApi('), false, 'UI must load combined MediaPipe + face-api models consistently');
+  assert.ok(uiJs.includes('loadFaceApi'));
+  assert.ok(uiJs.includes('analyzeFaceFrame'));
+  assert.ok(uiJs.includes('getHeadPoseFrom68Landmarks'));
+  assert.ok(uiJs.includes('createDualSignalBlinkTracker'));
+  assert.ok(uiJs.includes('createEyeMotionAnalyzer'));
+  assert.ok(uiJs.includes('startSpeculativePreBlink'));
+  assert.ok(uiJs.includes('extractBusy'));
+  assert.ok(uiJs.includes('challengeFetchedAtMs'));
+  assert.ok(uiJs.includes('Date.now() - challengeFetchedAtMs < 60_000'));
+  assert.ok(uiJs.includes('preBlinkCaptureId'));
+  assert.ok(uiJs.includes('FACE_TRACK_INPUT_SIZE'));
+  assert.ok(uiJs.includes('FACE_EXTRACT_INPUT_SIZE'));
+  assert.equal(uiJs.includes('loadFullFaceLoginModels'), false, 'UI must not pull MediaPipe runtime');
+  assert.equal(uiJs.includes('captureAlignedFaceFromMediaPipe'), false, 'UI must not reference removed MediaPipe crop helper');
+  assert.equal(uiJs.includes('extractDescriptorFromAligned150'), false, 'UI must not reference removed MediaPipe aligned extractor');
   assert.ok(uiJs.includes('sampleCanvases'), 'Enroll must capture frames before running sequential ResNet-34');
   assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/3...'), 'Enroll must show live per-sample analysis progress');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
-  // AI client restores MediaPipe modelAssetBuffer, strips content-encoding before caching, and persists models in Cache API v3
+  // AI client uses pure @vladmandic/face-api (~6.8 MB), safe monkeyPatch, WebGL warmup, Dual-Resolution, and Cache API v3
   const clientJs = readRepoFile('src/face-auth-client.js');
   assert.ok(clientJs.includes('faceApiModulePromise = null'));
-  assert.ok(clientJs.includes('mediaPipeLandmarkerPromise = null'));
+  assert.ok(clientJs.includes('buildSafeFaceApiEnvPatch'));
+  assert.ok(clientJs.includes('createCanvasElement = () => document.createElement'));
+  assert.ok(clientJs.includes('createImageElement = () => document.createElement'));
+  assert.ok(clientJs.includes('createVideoElement = () => document.createElement'));
   assert.ok(clientJs.includes("FACE_MODELS_CACHE = 'kttt-face-models-v3'"));
+  assert.ok(clientJs.includes('isPoisonedModelResponse'));
+  assert.ok(clientJs.includes('minValidBytes'));
   assert.ok(clientJs.includes("headers.delete('content-encoding')"));
-  assert.ok(clientJs.includes('modelAssetBuffer'));
-  assert.ok(clientJs.includes('loadFullFaceLoginModels'));
-  assert.ok(clientJs.includes('FACE_PROBE_SIZE = 256'));
+  assert.ok(clientJs.includes('triggerWarmup'));
+  assert.ok(clientJs.includes('analyzeFaceFrame'));
+  assert.ok(clientJs.includes('createDualSignalBlinkTracker'));
+  assert.ok(clientJs.includes('createEyeMotionAnalyzer'));
   assert.ok(clientJs.includes('preloadFaceModels'));
   assert.ok(clientJs.includes('cachedModelFetch'));
   assert.ok(clientJs.includes('isWebglContextLost'));
-  assert.ok(clientJs.includes('copyToCleanCanvas'));
   assert.ok(clientJs.includes('switchFaceApiToCpu'));
   assert.ok(clientJs.includes('EXTRACT_WEBGL_TIMEOUT_MS'));
   assert.ok(clientJs.includes('isAndroidDevice'));
   assert.ok(clientJs.includes("set('WEBGL_PACK', false)"));
-  assert.ok(clientJs.includes('computeDlibAlignedCropBox'));
-  assert.ok(clientJs.includes('extractDescriptorFromAligned150'));
-  assert.ok(uiJs.includes('captureAlignedFaceFromMediaPipe'));
-  assert.ok(uiJs.includes('extractDescriptorFromAligned150'));
+  assert.equal(clientJs.includes('@mediapipe/tasks-vision'), false, 'Client must drop MediaPipe runtime import');
+  assert.equal(FACE_TRACK_INPUT_SIZE, 128);
+  assert.equal(FACE_EXTRACT_INPUT_SIZE, 192);
+
+  // Backend uses AES-256-GCM payload vault with backward-compatible decoding across enroll, login & status
+  const statusFn = readRepoFile('functions/api/face/status.ts');
+  assert.ok(enrollFn.includes('encryptFacePayload'));
+  assert.ok(enrollFn.includes('decodeStoredFaceVectors'));
+  assert.ok(loginFn.includes('decodeStoredFaceVectors'));
+  assert.ok(statusFn.includes('decodeStoredFaceVectors'));
+  assert.equal(statusFn.includes('parseStoredFaceVectors'), false, 'status.ts must decode AES-256-GCM payloads asynchronously');
 
   // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');
@@ -354,64 +387,176 @@ test('computeAdaptiveEarThresholds: calibrates reliably across narrow, normal, a
   assert.ok(wide.openMin < 0.36);
 });
 
-test('getHeadPoseFromMediaPipe: computes yaw and framing safely for centered, turned, and off-frame faces', () => {
-  assert.equal(getHeadPoseFromMediaPipe(null), null);
-  assert.equal(getHeadPoseFromMediaPipe({ faceLandmarks: [[]] }), null);
+test('buildSafeFaceApiEnvPatch: preserves document.createElement wrappers to prevent Illegal constructor', () => {
+  const prevDoc = (globalThis as any).document;
+  const created: string[] = [];
+  (globalThis as any).document = {
+    createElement(tag: string) {
+      created.push(tag);
+      return { tagName: tag.toUpperCase() };
+    }
+  };
+  try {
+    const customFetch = async () => new Response('ok');
+    const patch = buildSafeFaceApiEnvPatch(customFetch);
+    assert.equal(patch.fetch, customFetch);
+    assert.equal(typeof patch.createCanvasElement, 'function');
+    assert.equal(typeof patch.createImageElement, 'function');
+    assert.equal(typeof patch.createVideoElement, 'function');
+    assert.equal(patch.createCanvasElement().tagName, 'CANVAS');
+    assert.equal(patch.createImageElement().tagName, 'IMG');
+    assert.equal(patch.createVideoElement().tagName, 'VIDEO');
+    assert.deepEqual(created, ['canvas', 'img', 'video']);
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+  }
+});
 
-  const makeLandmarks = ({ noseX, leftX, rightX, topY, bottomY }) => {
-    const arr = new Array(468).fill(null).map(() => ({ x: 0.5, y: 0.5 }));
-    arr[1] = { x: noseX, y: 0.52 };
-    arr[234] = { x: leftX, y: 0.5 };
-    arr[454] = { x: rightX, y: 0.5 };
-    arr[10] = { x: 0.5, y: topY };
-    arr[152] = { x: 0.5, y: bottomY };
+test('percentileValue & createDualSignalBlinkTracker: calibrates, triggers speculative pre-capture, and detects EAR/contrast blinks', () => {
+  assert.equal(percentileValue([], 0.72), 0);
+  assert.equal(percentileValue([0.31, 0.25, 0.28, 0.30, 0.29], 0.72), 0.29);
+
+  // EAR-based blink sequence
+  const tracker = createDualSignalBlinkTracker();
+  const s1 = tracker.update({ ear: 0.30, eyeContrast: 24, liveMotion: 0.5, nowMs: 100 });
+  assert.equal(s1.state, 'calibrating');
+  assert.equal(s1.shouldPreCapture, true);
+  assert.equal(s1.blinked, false);
+
+  const s2 = tracker.update({ ear: 0.29, eyeContrast: 25, liveMotion: 1.5, nowMs: 160 });
+  assert.equal(s2.state, 'wait_blink');
+  assert.equal(s2.shouldPreCapture, false);
+
+  const s3 = tracker.update({ ear: 0.20, eyeContrast: 22, liveMotion: 2.0, nowMs: 220 });
+  assert.equal(s3.state, 'closing');
+  assert.equal(s3.blinked, false);
+
+  // Too soon (< 50ms) does not prematurely complete
+  const tooSoon = tracker.update({ ear: 0.30, eyeContrast: 25, liveMotion: 2.0, nowMs: 250 });
+  assert.equal(tooSoon.blinked, false);
+
+  const done = tracker.update({ ear: 0.30, eyeContrast: 25, liveMotion: 2.1, nowMs: 310 });
+  assert.equal(done.state, 'done');
+  assert.equal(done.blinked, true);
+
+  // Tiny jitter / noise (-0.018) must NOT trigger a false blink or blurry v2 capture
+  const noisy = createDualSignalBlinkTracker();
+  noisy.update({ ear: 0.30, eyeContrast: 25, liveMotion: 1.5, nowMs: 100 });
+  noisy.update({ ear: 0.295, eyeContrast: 25, liveMotion: 1.5, nowMs: 160 });
+  const jitter = noisy.update({ ear: 0.282, eyeContrast: 24, liveMotion: 1.6, nowMs: 220 });
+  assert.equal(jitter.state, 'wait_blink');
+  assert.equal(jitter.blinked, false);
+
+  // Contrast-drop + live motion blink sequence (for narrow eyes / glasses)
+  const tracker2 = createDualSignalBlinkTracker();
+  tracker2.update({ ear: 0.26, eyeContrast: 30, liveMotion: 1.6, nowMs: 100 });
+  tracker2.update({ ear: 0.26, eyeContrast: 30, liveMotion: 1.6, nowMs: 180 });
+  const cClose = tracker2.update({ ear: 0.255, eyeContrast: 20, liveMotion: 2.0, nowMs: 240 });
+  assert.equal(cClose.state, 'closing');
+  const cOpen = tracker2.update({ ear: 0.258, eyeContrast: 29, liveMotion: 2.0, nowMs: 330 });
+  assert.equal(cOpen.blinked, true);
+});
+
+test('captureFaceCropSquare: centers unclipped square crop on face box and clamps cleanly to video bounds', () => {
+  const draws: number[][] = [];
+  const fakeCanvas = {
+    width: 0,
+    height: 0,
+    getContext() {
+      return {
+        drawImage(_v: any, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number) {
+          draws.push([sx, sy, sw, sh, dx, dy, dw, dh]);
+        }
+      };
+    }
+  };
+  const landscapeVideo = { videoWidth: 640, videoHeight: 480 };
+  assert.equal(captureFaceCropSquare(landscapeVideo, { x: 20, y: 140, width: 160, height: 180 }, fakeCanvas, 256), true);
+  assert.equal(fakeCanvas.width, 256);
+  assert.equal(fakeCanvas.height, 256);
+  const [sx, sy, sw, sh, dx, dy, dw, dh] = draws[0];
+  assert.equal(sw, sh, 'crop must be strictly square to avoid distortion');
+  assert.ok(sx >= 0 && sx + sw <= 640, `sx=${sx}, sw=${sw} out of bounds`);
+  assert.ok(sy >= 0 && sy + sh <= 480, `sy=${sy}, sh=${sh} out of bounds`);
+  assert.equal(dx, 0);
+  assert.equal(dy, 0);
+  assert.equal(dw, 256);
+  assert.equal(dh, 256);
+});
+
+test('getHeadPoseFrom68Landmarks: computes yaw and framing safely for centered, turned, and distant faces', () => {
+  assert.equal(getHeadPoseFrom68Landmarks(null, null, 640, 480), null);
+
+  const makePositions = (noseX: number, leftX: number, rightX: number) => {
+    const arr = new Array(68).fill(null).map(() => ({ x: 320, y: 240 }));
+    arr[0] = { x: leftX, y: 240 };
+    arr[16] = { x: rightX, y: 240 };
+    arr[30] = { x: noseX, y: 250 };
     return arr;
   };
 
-  const front = getHeadPoseFromMediaPipe({
-    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.35, rightX: 0.65, topY: 0.25, bottomY: 0.75 })]
-  });
+  const front = getHeadPoseFrom68Landmarks(
+    { positions: makePositions(320, 220, 420) },
+    { x: 220, y: 120, width: 200, height: 240 },
+    640,
+    480
+  );
   assert.ok(front);
   assert.equal(front.centered, true);
+  assert.equal(front.tooFar, false);
   assert.ok(Math.abs(front.yaw) < 0.01);
 
-  const turned = getHeadPoseFromMediaPipe({
-    faceLandmarks: [makeLandmarks({ noseX: 0.56, leftX: 0.35, rightX: 0.65, topY: 0.25, bottomY: 0.75 })]
-  });
-  assert.ok(turned);
-  assert.equal(turned.centered, true);
-  assert.ok(turned.yaw > 0.15);
+  const turnedFn = getHeadPoseFrom68Landmarks(
+    { positions: () => makePositions(355, 220, 420) },
+    { x: 220, y: 120, width: 200, height: 240 },
+    640,
+    480
+  );
+  assert.ok(turnedFn);
+  assert.ok(turnedFn.yaw > 0.15);
 
-  const tooFar = getHeadPoseFromMediaPipe({
-    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.45, rightX: 0.55, topY: 0.45, bottomY: 0.55 })]
-  });
-  assert.ok(tooFar);
-  assert.equal(tooFar.centered, false);
-  assert.equal(tooFar.tooFar, true);
-
-  const portraitOk = getHeadPoseFromMediaPipe({
-    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.42, rightX: 0.58, topY: 0.40, bottomY: 0.60 })]
-  });
-  assert.ok(portraitOk);
-  assert.equal(portraitOk.centered, true);
-  assert.equal(portraitOk.tooFar, false);
+  const far = getHeadPoseFrom68Landmarks(
+    { positions: makePositions(320, 290, 350) },
+    { x: 290, y: 200, width: 60, height: 70 },
+    640,
+    480
+  );
+  assert.ok(far);
+  assert.equal(far.tooFar, true);
+  assert.equal(far.centered, false);
 });
 
-test('computeDlibAlignedCropBox: matches dLib Eo=0.45 / Fo=0.50 / Do=0.43 crop math from MediaPipe landmarks', () => {
-  assert.equal(computeDlibAlignedCropBox(null, 640, 480), null);
-  assert.equal(computeDlibAlignedCropBox([], 640, 480), null);
+test('computeFaceCentroid128 & AES-256-GCM vault: roundtrips securely, preserves legacy JSON, and fails closed', async () => {
+  const v1 = makeUnitVector(11);
+  const v2 = perturbVector(v1, 0.01, 2);
+  const v3 = perturbVector(v1, 0.015, 3);
 
-  const lm = new Array(468).fill(null).map(() => ({ x: 0.5, y: 0.5 }));
-  // Left eye around (0.4, 0.4) -> (256, 192)
-  for (const idx of [33, 133, 159, 145]) lm[idx] = { x: 0.4, y: 0.4 };
-  // Right eye around (0.6, 0.4) -> (384, 192)
-  for (const idx of [362, 263, 386, 374]) lm[idx] = { x: 0.6, y: 0.4 };
-  // Mouth around (0.5, 0.65) -> (320, 312)
-  for (const idx of [61, 291, 0, 13, 14, 17]) lm[idx] = { x: 0.5, y: 0.65 };
+  const centroid = computeFaceCentroid128([v1, v2, v3], 5);
+  assert.equal(centroid.length, FACE_DIM);
+  const cNorm = Math.sqrt(centroid.reduce((s, x) => s + x * x, 0));
+  assert.ok(Math.abs(cNorm - 1) < 0.001, `expected unit centroid norm, got ${cNorm}`);
+  assert.ok(euclideanDistance128(centroid, v1) < 0.05);
 
-  const box = computeDlibAlignedCropBox(lm, 640, 480);
-  assert.ok(box);
-  assert.ok(box.size >= 290 && box.size <= 310, `expected dLib size ~302, got ${box.size}`);
-  assert.ok(box.x >= 160 && box.x <= 180, `expected x ~169, got ${box.x}`);
-  assert.ok(box.y >= 90 && box.y <= 115, `expected y ~102, got ${box.y}`);
+  const secret = 'unit-test-face-vault-secret-2026';
+  const encrypted = await encryptFacePayload([v1, v2, v3], secret);
+  assert.ok(encrypted.startsWith('v1.'));
+  assert.equal(encrypted.split('.').length, 3);
+  assert.equal(parseStoredFaceVectors(encrypted).length, 0, 'sync parser must not interpret encrypted payload as JSON');
+
+  const decrypted = await decodeStoredFaceVectors(encrypted, secret);
+  assert.equal(decrypted.length, 3);
+  assert.ok(euclideanDistance128(decrypted[0], v1) < 1e-4);
+
+  // Wrong secret / missing secret / tampered ciphertext all fail closed
+  assert.deepEqual(await decodeStoredFaceVectors(encrypted, 'wrong-secret'), []);
+  assert.deepEqual(await decodeStoredFaceVectors(encrypted, ''), []);
+  const tampered = encrypted.slice(0, -4) + (encrypted.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+  assert.deepEqual(await decodeStoredFaceVectors(tampered, secret), []);
+
+  // Legacy plaintext JSON array remains 100% readable
+  const legacyJson = JSON.stringify([v1, v2, v3]);
+  const legacyDecoded = await decodeStoredFaceVectors(legacyJson, secret);
+  assert.equal(legacyDecoded.length, 3);
+  assert.ok(euclideanDistance128(legacyDecoded[2], v3) < 1e-4);
 });

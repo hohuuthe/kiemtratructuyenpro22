@@ -2,11 +2,12 @@ import { consumeSecurityAttempt } from '../../../src/security-rate-limit';
 import {
   FACE_MODEL_VERSION,
   FaceCandidate,
+  decodeStoredFaceVectors,
+  encryptFacePayload,
   ensureFaceAuthSchema,
   findDuplicateFaceOwner,
   hashClientIp,
   invalidateFaceCandidatesCache,
-  parseStoredFaceVectors,
   validateEnrollmentVectors
 } from '../../../src/face-auth-core';
 import {
@@ -139,13 +140,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       .bind(String(user.id))
       .all();
 
-    const otherCandidates: FaceCandidate[] = (existingOthersRes?.results || [])
-      .map((row: any) => ({
-        accountId: String(row.account_id),
-        role: String(row.role || 'user'),
-        vectors: parseStoredFaceVectors(row.vectors_json)
-      }))
-      .filter((c: FaceCandidate) => c.vectors.length > 0);
+    const otherCandidates: FaceCandidate[] = (
+      await Promise.all(
+        (existingOthersRes?.results || []).map(async (row: any) => ({
+          accountId: String(row.account_id),
+          role: String(row.role || 'user'),
+          vectors: await decodeStoredFaceVectors(row.vectors_json, secret)
+        }))
+      )
+    ).filter((c: FaceCandidate) => c.vectors.length > 0);
 
     const validation = validateEnrollmentVectors(rawVectors, otherCandidates);
     if (!validation.valid || !validation.vectors) {
@@ -168,7 +171,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       );
     }
 
-    const vectorsJson = JSON.stringify(validation.vectors);
+    const vectorsJson = await encryptFacePayload(validation.vectors, secret);
 
     // Lưu bản ghi trước đó (nếu đang cập nhật lại) để khôi phục an toàn nếu phát sinh tranh chấp đồng thời
     const previousOwnRow: any = await db
@@ -217,18 +220,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       .bind(String(user.id))
       .all();
 
-    const concurrentWinner = (postCheckRes?.results || []).find((row: any) => {
-      const otherVecs = parseStoredFaceVectors(row.vectors_json);
-      if (otherVecs.length === 0) return false;
+    let concurrentWinner: any = null;
+    for (const row of postCheckRes?.results || []) {
+      const otherVecs = await decodeStoredFaceVectors(row.vectors_json, secret);
+      if (otherVecs.length === 0) continue;
       const dup = findDuplicateFaceOwner(validation.vectors!, [
         { accountId: String(row.account_id), role: String(row.role || 'user'), vectors: otherVecs }
       ]);
-      if (!dup) return false;
+      if (!dup) continue;
       const otherTs = String(row.updated_at || '');
       const myId = String(user.id);
       const otherId = String(row.account_id);
-      return otherTs < nowIso || (otherTs === nowIso && otherId < myId);
-    });
+      if (otherTs < nowIso || (otherTs === nowIso && otherId < myId)) {
+        concurrentWinner = row;
+        break;
+      }
+    }
 
     if (concurrentWinner) {
       if (previousOwnRow?.vectors_json) {

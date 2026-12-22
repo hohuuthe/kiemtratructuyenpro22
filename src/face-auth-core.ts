@@ -38,6 +38,7 @@ export interface FaceVerificationResult {
   accountId?: string;
   distance?: number;
   secondaryDistance?: number;
+  centroidDistance?: number;
   reasonCode?: string;
   error?: string;
 }
@@ -127,13 +128,90 @@ export function hasNaturalCameraVariation(a: number[], b: number[]): boolean {
 }
 
 /**
- * Giải mã mảng vectors_json đã lưu trong CSDL một cách an toàn.
+ * Tính tâm cụm (centroid) đã chuẩn hóa L2 từ tập mẫu khuôn mặt của 1 tài khoản.
+ * Giúp ổn định xếp hạng/phân xử hòa mà không nới lỏng các ngưỡng chống giả mạo gốc.
+ */
+export function computeFaceCentroid128(vectors: number[][], decimals = 5): number[] {
+  if (!Array.isArray(vectors) || vectors.length === 0) return [];
+  if (vectors.length === 1) return normalizeFaceVectorL2(vectors[0], decimals);
+  const sum = new Array<number>(FACE_DIM).fill(0);
+  let validCount = 0;
+  for (const vec of vectors) {
+    if (!Array.isArray(vec) || vec.length !== FACE_DIM) continue;
+    for (let i = 0; i < FACE_DIM; i++) sum[i] += vec[i];
+    validCount += 1;
+  }
+  if (validCount === 0) return [];
+  const avg = sum.map((x) => x / validCount);
+  return normalizeFaceVectorL2(avg, decimals);
+}
+
+const FACE_VAULT_PREFIX = 'v1.';
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(input: string): Uint8Array | null {
+  try {
+    const clean = input.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function deriveFaceVaultKey(secret: string): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`kttt-face-vault-v1:${secret}`)
+  );
+  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+/**
+ * Mã hóa AES-256-GCM gói vector khuôn mặt + centroid để lưu an toàn trong CSDL (`v1.<iv>.<cipher>`).
+ * Tương thích ngược: nếu chưa truyền secret thì rơi về JSON chuẩn.
+ */
+export async function encryptFacePayload(vectors: number[][], secret?: string): Promise<string> {
+  const cleanSecret = String(secret ?? '').trim();
+  if (!cleanSecret) {
+    return JSON.stringify(vectors);
+  }
+  const key = await deriveFaceVaultKey(cleanSecret);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const payload = JSON.stringify({
+    v: 1,
+    vectors,
+    centroid: computeFaceCentroid128(vectors, 5)
+  });
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(payload)
+  );
+  return `${FACE_VAULT_PREFIX}${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuf))}`;
+}
+
+/**
+ * Giải mã mảng vectors_json đã lưu trong CSDL một cách an toàn (đồng bộ cho JSON cũ).
  */
 export function parseStoredFaceVectors(raw: unknown): number[][] {
   let parsed: unknown = raw;
   if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith(FACE_VAULT_PREFIX)) {
+      return [];
+    }
     try {
-      parsed = JSON.parse(raw);
+      parsed = JSON.parse(trimmed);
     } catch {
       return [];
     }
@@ -146,6 +224,41 @@ export function parseStoredFaceVectors(raw: unknown): number[][] {
     }
   }
   return valid;
+}
+
+/**
+ * Giải mã tương thích ngược cả 2 định dạng:
+ * - Bản ghi mới mã hóa `v1.<iv>.<cipher>` (AES-256-GCM bằng secret phía server).
+ * - Bản ghi cũ lưu mảng JSON thuần (giữ 100% tài khoản đã đăng ký hoạt động bình thường).
+ * Fail-safe: nếu giải mã lỗi hoặc thiếu secret thì trả về `[]`.
+ */
+export async function decodeStoredFaceVectors(raw: unknown, secret?: string): Promise<number[][]> {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith(FACE_VAULT_PREFIX)) {
+      const cleanSecret = String(secret ?? '').trim();
+      if (!cleanSecret) return [];
+      const parts = trimmed.split('.');
+      if (parts.length !== 3 || !parts[1] || !parts[2]) return [];
+      const iv = base64UrlToBytes(parts[1]);
+      const cipher = base64UrlToBytes(parts[2]);
+      if (!iv || iv.length !== 12 || !cipher || cipher.length === 0) return [];
+      try {
+        const key = await deriveFaceVaultKey(cleanSecret);
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: iv as BufferSource },
+          key,
+          cipher as BufferSource
+        );
+        const decoded = JSON.parse(new TextDecoder().decode(plainBuf));
+        const vectorsRaw = Array.isArray(decoded) ? decoded : decoded?.vectors;
+        return parseStoredFaceVectors(vectorsRaw);
+      } catch {
+        return [];
+      }
+    }
+  }
+  return parseStoredFaceVectors(raw);
 }
 
 /**
@@ -278,15 +391,27 @@ export function verifyFaceVectorPair(
         if (d1 < min1) min1 = d1;
         if (d2 < min2) min2 = d2;
       }
+      const best = Math.min(min1, min2);
+      let centroidDist = best;
+      if (candidate.vectors.length >= 2) {
+        const centroid = computeFaceCentroid128(candidate.vectors, 0);
+        if (centroid.length === FACE_DIM) {
+          centroidDist = Math.min(
+            euclideanDistance128(v1, centroid),
+            euclideanDistance128(v2, centroid)
+          );
+        }
+      }
       return {
         accountId: candidate.accountId,
-        best: Math.min(min1, min2),
+        best,
         min1,
-        min2
+        min2,
+        centroidDist
       };
     })
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
-    .sort((a, b) => a.best - b.best);
+    .sort((a, b) => a.best - b.best || a.centroidDist - b.centroidDist);
 
   const bestMatch = scored[0];
   if (
@@ -297,6 +422,7 @@ export function verifyFaceVectorPair(
     return {
       valid: false,
       distance: bestMatch?.best,
+      centroidDistance: bestMatch ? Math.round(bestMatch.centroidDist * 10000) / 10000 : undefined,
       reasonCode: 'FACE_NOT_MATCHED',
       error: 'Không nhận diện được khuôn mặt khớp với tài khoản đã đăng ký.'
     };
@@ -308,6 +434,7 @@ export function verifyFaceVectorPair(
     return {
       valid: false,
       distance: bestMatch.best,
+      centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
       reasonCode: 'AMBIGUOUS_MATCH',
       error: 'Độ tương đồng giữa nhiều khuôn mặt quá gần. Vui lòng nhập tên đăng nhập rồi quét lại.'
     };
@@ -317,7 +444,8 @@ export function verifyFaceVectorPair(
     valid: true,
     accountId: bestMatch.accountId,
     distance: Math.round(bestMatch.best * 10000) / 10000,
-    secondaryDistance: Math.round(Math.max(bestMatch.min1, bestMatch.min2) * 10000) / 10000
+    secondaryDistance: Math.round(Math.max(bestMatch.min1, bestMatch.min2) * 10000) / 10000,
+    centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000
   };
 }
 

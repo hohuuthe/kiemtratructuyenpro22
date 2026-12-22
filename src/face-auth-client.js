@@ -1,55 +1,59 @@
 /**
- * Client Camera AI chuyên nghiệp (MediaPipe Primary + face-api ResNet-34 + Cache API v3)
+ * Client Camera AI tốc độ cao (Thuần @vladmandic/face-api + WebGL Warmup + Dual-Resolution + Cache API v3)
  * cho hệ thống KTTT:
- * - Bộ dò chính: MediaPipe FaceLandmarker (GPU -> tự fallback CPU), nạp qua `modelAssetBuffer`
- *   từ Cache API `kttt-face-models-v3` để không tải trùng và chạy mượt trên Android Chrome / WebView.
- * - Bộ định danh: @vladmandic/face-api (ResNet-34) trích vector 128 chiều sau khi nháy mắt xong.
- * - Bộ dò dự phòng: EAR 68 điểm (256px + tự hiệu chuẩn baseline) chỉ dùng nếu máy cũ không chạy được MediaPipe.
- * - Chỉ nạp khi người dùng mở tab/mục khuôn mặt -> 0 ms ảnh hưởng tốc độ tải trang bình thường.
+ * - Chỉ 1 runtime duy nhất (~6.8 MB: TinyFaceDetector + Landmark68 + ResNet-34), bỏ hoàn toàn MediaPipe (~17.6 MB)
+ *   để triệt tiêu xung đột 2 engine WebGL/WASM và tải nhanh vượt trội trên điện thoại Android Chrome / WebView.
+ * - Vá an toàn `faceapi.env.monkeyPatch` (truyền tường minh `createCanvasElement`/`createImageElement`/`createVideoElement`)
+ *   để sửa triệt để lỗi `TypeError: Failed to construct 'HTMLCanvasElement': Illegal constructor`.
+ * - Warmup WebGL 1 lần trên canvas 128×128 để biên dịch shader trước khi quét.
+ * - Dual-Resolution: `128px` cho theo dõi chớp mắt (~60fps) và `192px` cho trích xuất vector 128-D.
+ * - Dual-Signal Blink Liveness: EAR thích ứng (phân vị 72% / 12 mẫu) + độ tương phản vùng mắt & chuyển động sống lưới 8×8 (canvas 80×60).
  * - Không lưu ảnh mặt thô; luôn tắt track camera triệt để khi đóng modal.
  */
 
 export const FACE_MODELS_CACHE = 'kttt-face-models-v3';
+export const FACE_TRACK_INPUT_SIZE = 128;
+export const FACE_EXTRACT_INPUT_SIZE = 192;
+export const FACE_SCORE_THRESHOLD = 0.45;
+export const FACE_MOTION_W = 80;
+export const FACE_MOTION_H = 60;
 export const FACE_CROP_SIZE = 256;
-export const FACE_PROBE_SIZE = 256;
-export const FACE_ALIGNED_SIZE = 150;
+export const FACE_PROBE_SIZE = 192;
+
+// Tương thích ngược với các hằng cũ (nếu test/module khác tham chiếu)
 export const BLINK_OPEN_MAX = 0.30;
 export const BLINK_CLOSED_MIN = 0.42;
 export const EAR_CLOSED_MAX = 0.22;
 export const EAR_OPEN_MIN = 0.25;
 
-// Kích thước thật (bytes) của các file model để hiển thị tiến trình "Đang tải: XX%" chính xác
+// Kích thước thật (bytes) của 3 file trọng số face-api để hiển thị tiến trình "Đang tải: XX%" chính xác
 const FACE_API_TOTAL_BYTES = 193321 + 356840 + 6444032; // ~6.67 MB raw (~4.29 MB gzip)
-const MEDIAPIPE_TOTAL_BYTES = 3758596 + 13793926 + 345233; // ~17.07 MB raw (~6.85 MB gzip)
-const COMBINED_TOTAL_BYTES = FACE_API_TOTAL_BYTES + MEDIAPIPE_TOTAL_BYTES;
-
-const MEDIAPIPE_TASK_URL = '/models/mediapipe/face_landmarker.task';
-const MEDIAPIPE_WASM_URL = '/models/mediapipe_wasm/vision_wasm_internal.wasm';
-const MEDIAPIPE_JS_URL = '/models/mediapipe_wasm/vision_wasm_internal.js';
 
 let faceApiModulePromise = null;
 let faceApiBackendReady = false;
-let faceApiPatchedFetch = false;
+let faceApiPatchedEnv = false;
 let faceApiDetectorPromise = null;
 let faceApiDetectorReady = false;
 let faceApiRecognitionPromise = null;
 let faceApiModelsReady = false;
 let faceApiWarmupPromise = null;
 let faceApiForcedCpu = false;
-let mediaPipeLandmarkerPromise = null;
-let mediaPipeLoading = false;
 
-const EXTRACT_WEBGL_TIMEOUT_MS = 15_000;
-const EXTRACT_CPU_TIMEOUT_MS = 35_000;
+const EXTRACT_WEBGL_TIMEOUT_MS = 12_000;
+const EXTRACT_CPU_TIMEOUT_MS = 30_000;
 
 function isAndroidDevice() {
   return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
 }
 
-let activeTotalBytes = FACE_API_TOTAL_BYTES;
 const progressListeners = new Set();
 const loadedBytesByUrl = new Map();
-let lastProgressPayload = { percent: 0, loadedBytes: 0, totalBytes: FACE_API_TOTAL_BYTES, cached: false };
+let lastProgressPayload = {
+  percent: 0,
+  loadedBytes: 0,
+  totalBytes: FACE_API_TOTAL_BYTES,
+  cached: false
+};
 
 function emitProgress(payload) {
   lastProgressPayload = payload;
@@ -80,15 +84,7 @@ function getModelTotalLoaded() {
 }
 
 function isTrackedBinary(cacheKey) {
-  if (cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin')) return true;
-  if (
-    cacheKey === MEDIAPIPE_TASK_URL ||
-    cacheKey === MEDIAPIPE_WASM_URL ||
-    cacheKey === MEDIAPIPE_JS_URL
-  ) {
-    return true;
-  }
-  return false;
+  return cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin');
 }
 
 function normalizeModelCacheKey(input) {
@@ -103,8 +99,7 @@ function normalizeModelCacheKey(input) {
 }
 
 function isModelAssetUrl(input) {
-  const key = normalizeModelCacheKey(input);
-  return key.startsWith('/models/');
+  return normalizeModelCacheKey(input).startsWith('/models/');
 }
 
 async function openFaceModelsCache() {
@@ -118,18 +113,27 @@ async function openFaceModelsCache() {
 
 function emitCurrentProgress(cached = false) {
   const loaded = getModelTotalLoaded();
-  const denom = Math.max(activeTotalBytes, loaded || 1);
+  const denom = Math.max(FACE_API_TOTAL_BYTES, loaded || 1);
   emitProgress({
     percent: Math.min(99, Math.round((loaded / denom) * 100)),
     loadedBytes: loaded,
-    totalBytes: activeTotalBytes,
+    totalBytes: FACE_API_TOTAL_BYTES,
     cached
   });
 }
 
+function isPoisonedModelResponse(res, cacheKey) {
+  const ct = String(res?.headers?.get?.('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  if (cacheKey.endsWith('.json') && ct && !ct.includes('json') && !ct.includes('octet-stream') && !ct.includes('text/plain')) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Fetch ưu tiên Cache API bền vững (`kttt-face-models-v3`) + đo tiến độ tải thực tế qua ReadableStream.
- * Luôn xóa header `content-encoding` cũ trước khi lưu để mọi trình duyệt và Android WebView đọc sạch 100%.
+ * Luôn xóa header `content-encoding` cũ trước khi lưu và chặn tuyệt đối phản hồi `text/html` lỗi hoặc file `.bin` cụt.
  */
 async function cachedModelFetch(input, init) {
   if (!isModelAssetUrl(input)) {
@@ -138,15 +142,18 @@ async function cachedModelFetch(input, init) {
 
   const cacheKey = normalizeModelCacheKey(input);
   const trackBytes = isTrackedBinary(cacheKey);
+  const minValidBytes = cacheKey.endsWith('.bin') ? 1000 : 10;
   const cache = await openFaceModelsCache();
 
   if (cache) {
     try {
       const hit = await cache.match(cacheKey);
       if (hit && hit.ok) {
-        if (trackBytes) {
+        if (isPoisonedModelResponse(hit, cacheKey)) {
+          await cache.delete(cacheKey).catch(() => {});
+        } else if (trackBytes) {
           const buf = await hit.arrayBuffer();
-          if (buf.byteLength > 0) {
+          if (buf.byteLength >= minValidBytes) {
             loadedBytesByUrl.set(cacheKey, buf.byteLength);
             emitCurrentProgress(true);
             const cleanHeaders = new Headers(hit.headers);
@@ -160,7 +167,11 @@ async function cachedModelFetch(input, init) {
           }
           await cache.delete(cacheKey).catch(() => {});
         } else {
-          return hit.clone();
+          const buf = await hit.clone().arrayBuffer();
+          if (buf.byteLength >= minValidBytes) {
+            return hit.clone();
+          }
+          await cache.delete(cacheKey).catch(() => {});
         }
       }
     } catch {
@@ -170,6 +181,9 @@ async function cachedModelFetch(input, init) {
 
   const res = await fetch(input, { ...init, cache: 'force-cache' });
   if (!res.ok) return res;
+  if (isPoisonedModelResponse(res, cacheKey)) {
+    throw new Error('Không tải được mô hình AI hợp lệ (nhận phản hồi HTML thay vì dữ liệu mô hình). Vui lòng làm mới trang hoặc thử lại.');
+  }
 
   if (!trackBytes || !res.body || typeof res.body.getReader !== 'function') {
     if (cache) {
@@ -178,8 +192,10 @@ async function cachedModelFetch(input, init) {
         cleanHeaders.delete('content-encoding');
         cleanHeaders.delete('content-length');
         const buf = await res.clone().arrayBuffer();
-        cleanHeaders.set('Content-Length', String(buf.byteLength));
-        await cache.put(cacheKey, new Response(buf, { status: 200, headers: cleanHeaders }));
+        if (buf.byteLength >= minValidBytes) {
+          cleanHeaders.set('Content-Length', String(buf.byteLength));
+          await cache.put(cacheKey, new Response(buf, { status: 200, headers: cleanHeaders }));
+        }
       } catch {}
     }
     return res;
@@ -212,13 +228,17 @@ async function cachedModelFetch(input, init) {
     offset += chunk.byteLength;
   }
 
+  if (received < minValidBytes) {
+    throw new Error('Tệp mô hình AI tải về chưa đầy đủ. Vui lòng kiểm tra kết nối mạng và thử lại.');
+  }
+
   const headers = new Headers(res.headers);
-  // QUAN TRỌNG: body đã được giải nén bởi ReadableStream -> bắt buộc xóa content-encoding để tránh lỗi cache
+  // QUAN TRỌNG: body đã được giải nén bởi ReadableStream -> bắt buộc xóa content-encoding
   headers.delete('content-encoding');
   headers.delete('content-length');
   headers.set('Content-Length', String(received));
 
-  if (cache && received > 0) {
+  if (cache && received >= minValidBytes) {
     try {
       await cache.put(cacheKey, new Response(combined.slice(0).buffer, { status: 200, headers }));
     } catch {}
@@ -250,22 +270,38 @@ export function isFaceDetectorReady() {
   return faceApiDetectorReady;
 }
 
+/**
+ * Vá môi trường @vladmandic/face-api AN TOÀN:
+ * Khi truyền `fetch` vào `faceapi.env.monkeyPatch`, thư viện mặc định ghi đè
+ * `createCanvasElement = () => new HTMLCanvasElement()` gây lỗi `Illegal constructor`!
+ * Hàm này luôn giữ nguyên `document.createElement(...)` chuẩn của trình duyệt.
+ */
+export function buildSafeFaceApiEnvPatch(fetchFn = cachedModelFetch) {
+  const patch = { fetch: fetchFn };
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    patch.createCanvasElement = () => document.createElement('canvas');
+    patch.createImageElement = () => document.createElement('img');
+    patch.createVideoElement = () => document.createElement('video');
+  }
+  return patch;
+}
+
 async function ensureFaceApiInstance() {
   if (!faceApiModulePromise) {
     faceApiModulePromise = import('@vladmandic/face-api');
   }
   const faceapi = await faceApiModulePromise;
 
-  if (!faceApiPatchedFetch && typeof faceapi?.env?.monkeyPatch === 'function') {
-    faceapi.env.monkeyPatch({ fetch: cachedModelFetch });
-    faceApiPatchedFetch = true;
+  if (!faceApiPatchedEnv && typeof faceapi?.env?.monkeyPatch === 'function') {
+    faceapi.env.monkeyPatch(buildSafeFaceApiEnvPatch(cachedModelFetch));
+    faceApiPatchedEnv = true;
   }
 
   if (!faceApiBackendReady && faceapi?.tf) {
     try {
       if (isAndroidDevice() && typeof faceapi.tf.env === 'function') {
         try {
-          // Tắt WEBGL_PACK trên Android để tránh trình biên dịch GLSL bị treo/compile cực chậm trên Mali & Adreno
+          // Tắt WEBGL_PACK & F16 texture trên Android để tránh biên dịch shader GLSL bị treo trên Mali/Adreno
           faceapi.tf.env().set('WEBGL_PACK', false);
           faceapi.tf.env().set('WEBGL_FORCE_F16_TEXTURES', false);
         } catch {}
@@ -299,25 +335,47 @@ async function ensureFaceApiInstance() {
 }
 
 /**
- * Warm-up siêu nhẹ CHỈ cho tầng detector (không chạy ResNet-34 lúc đang quét tránh nghẽn WebGL).
+ * Làm nóng WebGL shader đúng 1 lần trên canvas rỗng 128×128
+ * để khung hình camera thật đầu tiên không bị khựng 1–2 giây.
  */
 function triggerWarmup(faceapi) {
   if (faceApiWarmupPromise || typeof document === 'undefined') return faceApiWarmupPromise;
   faceApiWarmupPromise = (async () => {
     try {
       const dummy = document.createElement('canvas');
-      dummy.width = 224;
-      dummy.height = 224;
+      dummy.width = FACE_TRACK_INPUT_SIZE;
+      dummy.height = FACE_TRACK_INPUT_SIZE;
       const ctx = dummy.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#808080';
-        ctx.fillRect(0, 0, 224, 224);
+        ctx.fillRect(0, 0, dummy.width, dummy.height);
       }
-      if (faceapi.nets.tinyFaceDetector.isLoaded) {
-        await faceapi.detectSingleFace(
-          dummy,
-          new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.9 })
-        ).catch(() => {});
+      if (
+        faceapi.nets.tinyFaceDetector.isLoaded &&
+        faceapi.nets.faceLandmark68Net.isLoaded &&
+        faceapi.nets.faceRecognitionNet.isLoaded
+      ) {
+        await faceapi
+          .detectSingleFace(
+            dummy,
+            new faceapi.TinyFaceDetectorOptions({
+              inputSize: FACE_TRACK_INPUT_SIZE,
+              scoreThreshold: 0.9
+            })
+          )
+          .withFaceLandmarks()
+          .withFaceDescriptor()
+          .catch(() => {});
+      } else if (faceapi.nets.tinyFaceDetector.isLoaded) {
+        await faceapi
+          .detectSingleFace(
+            dummy,
+            new faceapi.TinyFaceDetectorOptions({
+              inputSize: FACE_TRACK_INPUT_SIZE,
+              scoreThreshold: 0.9
+            })
+          )
+          .catch(() => {});
       }
     } catch {}
   })();
@@ -352,7 +410,7 @@ export async function loadFaceDetectorFast({ onProgress } = {}) {
     return faceapi;
   } catch (err) {
     faceApiModulePromise = null;
-    faceApiPatchedFetch = false;
+    faceApiPatchedEnv = false;
     faceApiBackendReady = false;
     faceApiDetectorPromise = null;
     faceApiDetectorReady = false;
@@ -362,10 +420,7 @@ export async function loadFaceDetectorFast({ onProgress } = {}) {
   }
 }
 
-export async function loadFaceApi({ onProgress, skipWarmup = false, _combined = false } = {}) {
-  if (!_combined && !mediaPipeLoading && !faceApiModelsReady) {
-    activeTotalBytes = FACE_API_TOTAL_BYTES;
-  }
+export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
   const unsubscribe = subscribeProgress(onProgress);
   try {
     const faceapi = await ensureFaceApiInstance();
@@ -389,34 +444,32 @@ export async function loadFaceApi({ onProgress, skipWarmup = false, _combined = 
               throw err;
             }));
 
-      const recognitionTask = faceApiRecognitionPromise ||= (
+      const recognitionTask = (faceApiRecognitionPromise ||= (
         faceapi.nets.faceRecognitionNet.isLoaded
           ? Promise.resolve()
           : faceapi.nets.faceRecognitionNet.loadFromUri('/models/face_api')
       ).catch((err) => {
         faceApiRecognitionPromise = null;
         throw err;
-      });
+      }));
 
       await Promise.all([detectorTask, recognitionTask]);
       faceApiModelsReady = true;
-      if (activeTotalBytes === FACE_API_TOTAL_BYTES) {
-        emitProgress({
-          percent: 100,
-          loadedBytes: FACE_API_TOTAL_BYTES,
-          totalBytes: FACE_API_TOTAL_BYTES,
-          cached: lastProgressPayload.cached
-        });
-      }
+      emitProgress({
+        percent: 100,
+        loadedBytes: FACE_API_TOTAL_BYTES,
+        totalBytes: FACE_API_TOTAL_BYTES,
+        cached: lastProgressPayload.cached
+      });
     }
     if (!skipWarmup) {
-      void triggerWarmup(faceapi);
+      await triggerWarmup(faceapi);
     }
     return faceapi;
   } catch (err) {
     loadedBytesByUrl.clear();
     faceApiModulePromise = null;
-    faceApiPatchedFetch = false;
+    faceApiPatchedEnv = false;
     faceApiBackendReady = false;
     faceApiDetectorPromise = null;
     faceApiDetectorReady = false;
@@ -430,108 +483,19 @@ export async function loadFaceApi({ onProgress, skipWarmup = false, _combined = 
 }
 
 /**
- * Nạp MediaPipe FaceLandmarker qua Cache API `kttt-face-models-v3` và truyền trực tiếp `modelAssetBuffer`
- * để tránh tải trùng 2 lần và chạy bền vững cả trên Android App Capacitor WebView.
- * Thử delegate GPU trước; nếu driver Android từ chối thì tự fallback sang CPU mượt mà.
- */
-export async function loadMediaPipeLandmarker({ onProgress } = {}) {
-  const unsubscribe = subscribeProgress(onProgress);
-  try {
-    if (mediaPipeLandmarkerPromise) return await mediaPipeLandmarkerPromise;
-    mediaPipeLoading = true;
-    mediaPipeLandmarkerPromise = (async () => {
-      try {
-        // Nạp song song: package JS + model .task (truyền buffer) + warm cache wasm/js
-        const [visionPkg, taskRes] = await Promise.all([
-          import('@mediapipe/tasks-vision'),
-          cachedModelFetch(MEDIAPIPE_TASK_URL),
-          cachedModelFetch(MEDIAPIPE_WASM_URL).catch(() => null),
-          cachedModelFetch(MEDIAPIPE_JS_URL).catch(() => null)
-        ]);
-        if (!taskRes.ok) {
-          throw new Error(`MediaPipe task HTTP ${taskRes.status}`);
-        }
-        const taskBuffer = new Uint8Array(await taskRes.arrayBuffer());
-        const { FilesetResolver, FaceLandmarker } = visionPkg;
-        const vision = await FilesetResolver.forVisionTasks('/models/mediapipe_wasm');
-        // Trên Android Chrome/WebView: chạy MediaPipe bằng WASM SIMD (CPU) để nhường 100% GPU cho face-api ResNet-34,
-        // tránh 2 ngữ cảnh WebGL tranh chấp gây treo/lỗi mất ngữ cảnh GPU. Máy tính vẫn ưu tiên GPU -> fallback CPU.
-        if (isAndroidDevice()) {
-          return await FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetBuffer: taskBuffer,
-              delegate: 'CPU'
-            },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-            outputFaceBlendshapes: true
-          });
-        }
-        try {
-          return await FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetBuffer: taskBuffer,
-              delegate: 'GPU'
-            },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-            outputFaceBlendshapes: true
-          });
-        } catch {
-          return await FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetBuffer: taskBuffer.slice(0),
-              delegate: 'CPU'
-            },
-            runningMode: 'VIDEO',
-            numFaces: 1,
-            outputFaceBlendshapes: true
-          });
-        }
-      } catch {
-        mediaPipeLandmarkerPromise = null;
-        return null;
-      } finally {
-        mediaPipeLoading = false;
-      }
-    })();
-    return await mediaPipeLandmarkerPromise;
-  } finally {
-    unsubscribe();
-  }
-}
-
-/**
- * Nạp SONG SONG trọn bộ MediaPipe (bộ dò chính) + face-api (định danh 128-D)
- * với thanh tiến độ "Đang tải: 0% → 100%" chính xác theo tổng dung lượng thật.
+ * Wrapper tương thích ngược: chỉ nạp 3 model thuần @vladmandic/face-api (~6.8 MB) kèm WebGL Warmup.
  */
 export async function loadFullFaceLoginModels({ onProgress } = {}) {
-  activeTotalBytes = COMBINED_TOTAL_BYTES;
-  const unsubscribe = subscribeProgress(onProgress);
-  try {
-    const [, landmarker] = await Promise.all([
-      loadFaceApi({ skipWarmup: true, _combined: true }),
-      loadMediaPipeLandmarker()
-    ]);
-    emitProgress({
-      percent: 100,
-      loadedBytes: COMBINED_TOTAL_BYTES,
-      totalBytes: COMBINED_TOTAL_BYTES,
-      cached: lastProgressPayload.cached
-    });
-    return { landmarker };
-  } finally {
-    unsubscribe();
-  }
+  const faceapi = await loadFaceApi({ onProgress, skipWarmup: false });
+  return { faceapi, landmarker: null };
 }
 
 /**
- * Tải trước âm thầm trong nền khi người dùng mở tab "Khuôn mặt AI" hoặc hộp thoại Tài khoản.
+ * Tải trước âm thầm trong nền khi người dùng mở hộp thoại Đăng nhập hoặc Tài khoản.
  * Bỏ qua nếu máy bật Tiết kiệm dữ liệu (Save-Data) hoặc mạng quá chậm (2g).
  */
-export function preloadFaceModels({ includeMediaPipe = false } = {}) {
-  if (typeof window === 'undefined' || !isCameraSupported()) return;
-  if (!includeMediaPipe && faceApiModelsReady) return;
+export function preloadFaceModels() {
+  if (typeof window === 'undefined' || !isCameraSupported() || faceApiModelsReady) return;
   try {
     const conn = navigator.connection;
     if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
@@ -539,75 +503,13 @@ export function preloadFaceModels({ includeMediaPipe = false } = {}) {
     }
   } catch {}
   const kick = () => {
-    if (includeMediaPipe) {
-      activeTotalBytes = COMBINED_TOTAL_BYTES;
-      void loadFullFaceLoginModels().catch(() => {});
-    } else {
-      void loadFaceApi({ skipWarmup: true }).catch(() => {});
-    }
+    void loadFaceApi({ skipWarmup: false }).catch(() => {});
   };
   if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(kick, { timeout: 500 });
+    window.requestIdleCallback(kick, { timeout: 600 });
   } else {
-    setTimeout(kick, 80);
+    setTimeout(kick, 200);
   }
-}
-
-export async function isMediaPipeCached() {
-  const cache = await openFaceModelsCache();
-  if (!cache) return false;
-  try {
-    const [taskHit, wasmHit] = await Promise.all([
-      cache.match(MEDIAPIPE_TASK_URL),
-      cache.match(MEDIAPIPE_WASM_URL)
-    ]);
-    return Boolean(taskHit && wasmHit);
-  } catch {
-    return false;
-  }
-}
-
-export function isMediaPipeLoading() {
-  return mediaPipeLoading;
-}
-
-export function getBlinkScoreFromMediaPipe(result) {
-  const cats = result?.faceBlendshapes?.[0]?.categories || [];
-  const left = cats.find((c) => c.categoryName === 'eyeBlinkLeft')?.score ?? 0;
-  const right = cats.find((c) => c.categoryName === 'eyeBlinkRight')?.score ?? 0;
-  return (left + right) / 2;
-}
-
-/**
- * Ước lượng góc xoay đầu ngang (yaw) và độ căn giữa khuôn mặt từ 478 điểm MediaPipe.
- * Chạy siêu nhanh (~0ms), dùng để dẫn hướng 3 góc đăng ký mà không gọi ResNet-34 thừa.
- */
-export function getHeadPoseFromMediaPipe(result) {
-  const lm = result?.faceLandmarks?.[0];
-  if (!Array.isArray(lm) || lm.length <= 454) return null;
-  const nose = lm[1];
-  const leftCheek = lm[234];
-  const rightCheek = lm[454];
-  const forehead = lm[10];
-  const chin = lm[152];
-  if (!nose || !leftCheek || !rightCheek || !forehead || !chin) return null;
-
-  const spanX = Math.abs(rightCheek.x - leftCheek.x);
-  const spanY = Math.abs(chin.y - forehead.y);
-  const midX = (leftCheek.x + rightCheek.x) / 2;
-  const midY = (forehead.y + chin.y) / 2;
-  const yaw = (nose.x - midX) / Math.max(0.08, spanX);
-  const faceWidthRatio = spanX;
-  const faceHeightRatio = spanY;
-  const tooFar = faceWidthRatio < 0.14 || faceHeightRatio < 0.16;
-  const centered =
-    !tooFar &&
-    midX >= 0.15 &&
-    midX <= 0.85 &&
-    midY >= 0.12 &&
-    midY <= 0.88;
-
-  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, centered, tooFar };
 }
 
 function pointDist(p1, p2) {
@@ -639,6 +541,251 @@ export function computeAdaptiveEarThresholds(baselineEar) {
   return { baseline: safeBase, closedMax, openMin };
 }
 
+export function percentileValue(values, q = 0.72) {
+  if (!Array.isArray(values) || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.max(0, Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q)));
+  return sorted[idx];
+}
+
+/**
+ * Ước lượng góc xoay đầu ngang (yaw), tỷ lệ kích thước và căn giữa từ 68 điểm mốc face-api.
+ * Chạy ~0ms, thay thế hoàn toàn MediaPipe cho bước đăng ký 3 góc mặt và kiểm tra khung hình.
+ */
+export function getHeadPoseFrom68Landmarks(landmarks, box, frameW, frameH) {
+  if (!landmarks || !box || !frameW || !frameH) return null;
+  const positions = typeof landmarks.positions === 'function' ? landmarks.positions() : landmarks.positions;
+  if (!Array.isArray(positions) || positions.length < 31) return null;
+  const leftJaw = positions[0];
+  const rightJaw = positions[16];
+  const noseTip = positions[30];
+  if (!leftJaw || !rightJaw || !noseTip) return null;
+
+  const jawSpan = Math.max(8, Math.abs(rightJaw.x - leftJaw.x));
+  const midJawX = (leftJaw.x + rightJaw.x) / 2;
+  const yaw = (noseTip.x - midJawX) / jawSpan;
+
+  const faceWidthRatio = box.width / frameW;
+  const faceHeightRatio = box.height / frameH;
+  const midX = (box.x + box.width / 2) / frameW;
+  const midY = (box.y + box.height / 2) / frameH;
+  const tooFar = faceWidthRatio < 0.17 || faceHeightRatio < 0.19;
+  const centered = !tooFar && midX >= 0.16 && midX <= 0.84 && midY >= 0.12 && midY <= 0.88;
+
+  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, centered, tooFar };
+}
+
+/**
+ * Bộ đo độ tương phản vùng mắt (`eyeContrast`) và chuyển động sống (`liveMotion`)
+ * trên canvas siêu nhỏ 80×60 (~0 ms CPU) theo chuẩn Dual-Signal Liveness.
+ */
+export function createEyeMotionAnalyzer() {
+  const canvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  if (canvas) {
+    canvas.width = FACE_MOTION_W;
+    canvas.height = FACE_MOTION_H;
+  }
+  const ctx = canvas ? canvas.getContext('2d', { willReadFrequently: true }) : null;
+  let prevGrid = null;
+
+  return {
+    reset() {
+      prevGrid = null;
+    },
+    measure(video, box, landmarks) {
+      const vw = video?.videoWidth || video?.width || 0;
+      const vh = video?.videoHeight || video?.height || 0;
+      if (!ctx || !canvas || !box || !vw || !vh) {
+        return { eyeContrast: 0, liveMotion: 0 };
+      }
+      try {
+        ctx.drawImage(video, 0, 0, FACE_MOTION_W, FACE_MOTION_H);
+        const img = ctx.getImageData(0, 0, FACE_MOTION_W, FACE_MOTION_H).data;
+        const sx = FACE_MOTION_W / vw;
+        const sy = FACE_MOTION_H / vh;
+
+        // 1) Tính độ lệch chuẩn độ sáng (contrast) vùng 2 mắt
+        let eyePoints = [];
+        try {
+          if (landmarks && typeof landmarks.getLeftEye === 'function') {
+            eyePoints = [...landmarks.getLeftEye(), ...landmarks.getRightEye()];
+          }
+        } catch {}
+
+        let ex0;
+        let ex1;
+        let ey0;
+        let ey1;
+        if (eyePoints.length >= 6) {
+          ex0 = Math.floor(Math.min(...eyePoints.map((p) => p.x)) * sx) - 1;
+          ex1 = Math.ceil(Math.max(...eyePoints.map((p) => p.x)) * sx) + 1;
+          ey0 = Math.floor(Math.min(...eyePoints.map((p) => p.y)) * sy) - 1;
+          ey1 = Math.ceil(Math.max(...eyePoints.map((p) => p.y)) * sy) + 1;
+        } else {
+          ex0 = Math.floor((box.x + box.width * 0.18) * sx);
+          ex1 = Math.ceil((box.x + box.width * 0.82) * sx);
+          ey0 = Math.floor((box.y + box.height * 0.22) * sy);
+          ey1 = Math.ceil((box.y + box.height * 0.48) * sy);
+        }
+        ex0 = Math.max(0, Math.min(FACE_MOTION_W - 1, ex0));
+        ex1 = Math.max(ex0 + 1, Math.min(FACE_MOTION_W, ex1));
+        ey0 = Math.max(0, Math.min(FACE_MOTION_H - 1, ey0));
+        ey1 = Math.max(ey0 + 1, Math.min(FACE_MOTION_H, ey1));
+
+        let sum = 0;
+        let sumSq = 0;
+        let count = 0;
+        for (let y = ey0; y < ey1; y++) {
+          for (let x = ex0; x < ex1; x++) {
+            const idx = (y * FACE_MOTION_W + x) * 4;
+            const lum = 0.299 * img[idx] + 0.587 * img[idx + 1] + 0.114 * img[idx + 2];
+            sum += lum;
+            sumSq += lum * lum;
+            count++;
+          }
+        }
+        const mean = count > 0 ? sum / count : 0;
+        const variance = count > 0 ? Math.max(0, sumSq / count - mean * mean) : 0;
+        const eyeContrast = Math.sqrt(variance);
+
+        // 2) Tính chuyển động sống qua lưới luma 8×8 bên trong khung mặt
+        const fx0 = Math.max(0, box.x * sx);
+        const fy0 = Math.max(0, box.y * sy);
+        const fw = Math.max(1, box.width * sx);
+        const fh = Math.max(1, box.height * sy);
+        const grid = new Float32Array(64);
+        for (let gy = 0; gy < 8; gy++) {
+          const py = Math.min(FACE_MOTION_H - 1, Math.max(0, Math.floor(fy0 + ((gy + 0.5) / 8) * fh)));
+          for (let gx = 0; gx < 8; gx++) {
+            const px = Math.min(FACE_MOTION_W - 1, Math.max(0, Math.floor(fx0 + ((gx + 0.5) / 8) * fw)));
+            const idx = (py * FACE_MOTION_W + px) * 4;
+            grid[gy * 8 + gx] = 0.299 * img[idx] + 0.587 * img[idx + 1] + 0.114 * img[idx + 2];
+          }
+        }
+        let liveMotion = 0;
+        if (prevGrid) {
+          let diffSum = 0;
+          for (let i = 0; i < 64; i++) diffSum += Math.abs(grid[i] - prevGrid[i]);
+          liveMotion = diffSum / 64;
+        }
+        prevGrid = grid;
+
+        return { eyeContrast, liveMotion };
+      } catch {
+        return { eyeContrast: 0, liveMotion: 0 };
+      }
+    }
+  };
+}
+
+/**
+ * Máy trạng thái chống giả mạo kép (Dual-Signal Blink Liveness):
+ * Kết hợp EAR phân vị 72% (12 mẫu gần nhất) + độ tương phản vùng mắt + chuyển động sống.
+ */
+export function createDualSignalBlinkTracker() {
+  const openEarHistory = [];
+  const openContrastHistory = [];
+  let state = 'calibrating'; // calibrating -> wait_blink -> closing -> done
+  let minEarDuringClose = Infinity;
+  let minContrastDuringClose = Infinity;
+  let liveMotionFrames = 0;
+  let closedAtMs = 0;
+
+  return {
+    get state() {
+      return state;
+    },
+    get openEarCount() {
+      return openEarHistory.length;
+    },
+    reset() {
+      openEarHistory.length = 0;
+      openContrastHistory.length = 0;
+      state = 'calibrating';
+      minEarDuringClose = Infinity;
+      minContrastDuringClose = Infinity;
+      liveMotionFrames = 0;
+      closedAtMs = 0;
+    },
+    update({ ear, eyeContrast = 0, liveMotion = 0, nowMs = Date.now() }) {
+      if (state === 'done') {
+        return { state, blinked: true, shouldPreCapture: false };
+      }
+
+      if (liveMotion >= 1.2) {
+        liveMotionFrames += 1;
+      }
+
+      if (state === 'calibrating' || state === 'wait_blink') {
+        const rollingMed = openEarHistory.length >= 4 ? percentileValue(openEarHistory, 0.5) : 0;
+        if (ear >= 0.13 && ear <= 0.48 && (openEarHistory.length < 4 || ear >= rollingMed * 0.90)) {
+          openEarHistory.push(ear);
+          if (openEarHistory.length > 12) openEarHistory.shift();
+        }
+        if (eyeContrast > 0 && (openContrastHistory.length < 4 || eyeContrast >= percentileValue(openContrastHistory, 0.5) * 0.88)) {
+          openContrastHistory.push(eyeContrast);
+          if (openContrastHistory.length > 12) openContrastHistory.shift();
+        }
+      }
+
+      if (state === 'calibrating') {
+        if (openEarHistory.length >= 2) {
+          state = 'wait_blink';
+        }
+        return {
+          state,
+          blinked: false,
+          shouldPreCapture: openEarHistory.length === 1
+        };
+      }
+
+      const baselineEar = percentileValue(openEarHistory, 0.72) || ear;
+      const baselineCon = percentileValue(openContrastHistory, 0.72) || 0;
+
+      if (state === 'wait_blink') {
+        const earDropped =
+          ear <= baselineEar * 0.84 ||
+          baselineEar - ear >= 0.032;
+        const contrastDropped =
+          baselineCon >= 8 &&
+          eyeContrast > 0 &&
+          eyeContrast <= baselineCon * 0.80 &&
+          liveMotionFrames >= 1;
+
+        if (earDropped || contrastDropped) {
+          state = 'closing';
+          minEarDuringClose = ear;
+          minContrastDuringClose = eyeContrast || Infinity;
+          closedAtMs = nowMs;
+        }
+        return { state, blinked: false, shouldPreCapture: false };
+      }
+
+      // state === 'closing'
+      if (ear < minEarDuringClose) minEarDuringClose = ear;
+      if (eyeContrast > 0 && eyeContrast < minContrastDuringClose) {
+        minContrastDuringClose = eyeContrast;
+      }
+
+      const minCloseElapsed = nowMs - closedAtMs >= 60;
+      const earReopened =
+        ear >= baselineEar * 0.90 ||
+        (ear >= minEarDuringClose + 0.022 && ear >= baselineEar * 0.85);
+      const contrastReopened =
+        baselineCon >= 8 &&
+        eyeContrast > 0 &&
+        (eyeContrast >= minContrastDuringClose * 1.12 || eyeContrast >= baselineCon * 0.88);
+
+      if (minCloseElapsed && (earReopened || contrastReopened)) {
+        state = 'done';
+        return { state, blinked: true, shouldPreCapture: false };
+      }
+
+      return { state, blinked: false, shouldPreCapture: false };
+    }
+  };
+}
+
 export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SIZE) {
   if (!video || !targetCanvas || !video.videoWidth || !video.videoHeight) return false;
   const side = Math.min(video.videoWidth, video.videoHeight);
@@ -652,77 +799,31 @@ export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SI
   return true;
 }
 
-function meanLandmarkPoint(lm, indices, width, height) {
-  let sx = 0;
-  let sy = 0;
-  let count = 0;
-  for (const idx of indices) {
-    const pt = lm[idx];
-    if (!pt) continue;
-    sx += pt.x * width;
-    sy += pt.y * height;
-    count += 1;
+/**
+ * Cắt hình vuông không méo tỷ lệ xoay quanh đúng hộp khuôn mặt đã dò (đệm 1.9×, kẹp biên video).
+ * Giúp ảnh đầu vào cho ResNet-34 luôn trọn vẹn (không cụt tai/cằm khi lệch nhẹ) và nét tối đa
+ * trên cả điện thoại dọc lẫn webcam laptop ngang.
+ */
+export function captureFaceCropSquare(video, box, targetCanvas, size = FACE_CROP_SIZE) {
+  const vw = video?.videoWidth || 0;
+  const vh = video?.videoHeight || 0;
+  if (!video || !targetCanvas || !vw || !vh) return false;
+  if (!box || !(box.width > 0) || !(box.height > 0)) {
+    return captureCenterCropSquare(video, targetCanvas, size);
   }
-  if (count === 0) return null;
-  return { x: sx / count, y: sy / count };
-}
-
-/**
- * Tính khung cắt vuông chuẩn dLib (Eo=0.45, Fo=0.50, Do=0.43 — khớp chính xác công thức alignDlib của face-api)
- * từ 478 điểm MediaPipe để truyền thẳng vào ResNet-34, bỏ qua hoàn toàn TinyFaceDetector & Landmark68.
- */
-export function computeDlibAlignedCropBox(landmarks, width, height) {
-  if (!Array.isArray(landmarks) || landmarks.length <= 386 || !width || !height) return null;
-  const leftEye = meanLandmarkPoint(landmarks, [33, 133, 159, 145], width, height);
-  const rightEye = meanLandmarkPoint(landmarks, [362, 263, 386, 374], width, height);
-  const mouth = meanLandmarkPoint(landmarks, [61, 291, 0, 13, 14, 17], width, height);
-  if (!leftEye || !rightEye || !mouth) return null;
-
-  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const avgEyeToMouth = (dist(mouth, leftEye) + dist(mouth, rightEye)) / 2;
-  if (avgEyeToMouth < 6) return null;
-
-  const size = Math.max(48, Math.floor(avgEyeToMouth / 0.45));
-  const centerX = (leftEye.x + rightEye.x + mouth.x) / 3;
-  const centerY = (leftEye.y + rightEye.y + mouth.y) / 3;
-  const x = Math.floor(centerX - 0.50 * size);
-  const y = Math.floor(centerY - 0.43 * size);
-  return { x, y, size };
-}
-
-/**
- * Cắt thẳng khuôn mặt đã căn chỉnh dLib 150×150 từ khung video gốc (không làm méo tỷ lệ ở biên).
- */
-export function captureAlignedFaceFromMediaPipe(source, landmarks, targetCanvas, size = FACE_ALIGNED_SIZE) {
-  const sw = source?.videoWidth || source?.width || 0;
-  const sh = source?.videoHeight || source?.height || 0;
-  if (!source || !targetCanvas || !sw || !sh) return false;
-
-  const box = computeDlibAlignedCropBox(landmarks, sw, sh);
-  if (!box) return false;
+  const maxSide = Math.min(vw, vh);
+  const desired = Math.max(box.width, box.height) * 1.9;
+  const side = Math.max(Math.min(maxSide, desired), Math.min(maxSide, 180));
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  const sx = Math.max(0, Math.min(vw - side, cx - side / 2));
+  const sy = Math.max(0, Math.min(vh - side, cy - side / 2));
 
   if (targetCanvas.width !== size) targetCanvas.width = size;
   if (targetCanvas.height !== size) targetCanvas.height = size;
-  const ctx = targetCanvas.getContext('2d');
+  const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return false;
-
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, size, size);
-
-  const srcX = Math.max(0, box.x);
-  const srcY = Math.max(0, box.y);
-  const srcRight = Math.min(sw, box.x + box.size);
-  const srcBottom = Math.min(sh, box.y + box.size);
-  const srcW = srcRight - srcX;
-  const srcH = srcBottom - srcY;
-  if (srcW <= 4 || srcH <= 4) return false;
-
-  const scale = size / box.size;
-  const dstX = (srcX - box.x) * scale;
-  const dstY = (srcY - box.y) * scale;
-  const dstW = srcW * scale;
-  const dstH = srcH * scale;
-  ctx.drawImage(source, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH);
+  ctx.drawImage(video, sx, sy, side, side, 0, 0, size, size);
   return true;
 }
 
@@ -748,24 +849,6 @@ export function estimateBrightness(canvas, centerOnly = true) {
   }
 }
 
-export async function detectFaceLandmarksFast(canvas, options = {}) {
-  const faceapi = await loadFaceDetectorFast();
-  const det = await faceapi
-    .detectSingleFace(
-      canvas,
-      new faceapi.TinyFaceDetectorOptions({
-        inputSize: options.inputSize || 224,
-        scoreThreshold: options.scoreThreshold ?? 0.38
-      })
-    )
-    .withFaceLandmarks();
-  if (!det || !det.landmarks) return null;
-  return {
-    landmarks: det.landmarks,
-    score: det.detection?.score ?? 0
-  };
-}
-
 function isWebglContextLost(faceapi) {
   try {
     if (faceapi?.tf?.getBackend?.() !== 'webgl') return false;
@@ -776,25 +859,10 @@ function isWebglContextLost(faceapi) {
   }
 }
 
-function copyToCleanCanvas(sourceCanvas) {
-  if (typeof document === 'undefined' || !sourceCanvas?.width || !sourceCanvas?.height) {
-    return sourceCanvas;
-  }
-  try {
-    const clean = document.createElement('canvas');
-    clean.width = sourceCanvas.width;
-    clean.height = sourceCanvas.height;
-    const ctx = clean.getContext('2d');
-    if (!ctx) return sourceCanvas;
-    ctx.drawImage(sourceCanvas, 0, 0);
-    return clean;
-  } catch {
-    return sourceCanvas;
-  }
-}
-
-function withExtractTimeout(promise, ms, labelOrFactory) {
+function withTimeout(promise, ms, labelOrFactory) {
   let timer = 0;
+  // Gắn handler nuốt lỗi muộn để tránh unhandledRejection nếu WebGL bị dispose sau timeout
+  Promise.resolve(promise).catch(() => {});
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
       const msg =
@@ -819,7 +887,7 @@ async function switchFaceApiToCpu(faceapi) {
   ]) {
     try {
       if (net && net.isLoaded && typeof net.dispose === 'function') {
-        net.dispose();
+        net.dispose(false);
       }
     } catch {}
   }
@@ -838,12 +906,12 @@ async function switchFaceApiToCpu(faceapi) {
     }
     faceApiBackendReady = true;
   }
-  // Nạp lại trọng số từ Cache API kttt-face-models-v3 (không tốn mạng) trên backend CPU ổn định
-  return loadFaceApi({ skipWarmup: true, _combined: true });
+  // Nạp lại từ Cache API kttt-face-models-v3 trên backend CPU ổn định
+  return loadFaceApi({ skipWarmup: true });
 }
 
 async function runWithWebglCpuFallback(runOnce, options = {}) {
-  let faceapi = await loadFaceApi({ skipWarmup: true, _combined: true });
+  let faceapi = await loadFaceApi({ skipWarmup: true });
   const onCpuFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
   const usingWebgl = faceapi?.tf?.getBackend?.() === 'webgl' && !faceApiForcedCpu;
   const startedAt = Date.now();
@@ -855,16 +923,12 @@ async function runWithWebglCpuFallback(runOnce, options = {}) {
   if (usingWebgl && isWebglContextLost(faceapi)) {
     onCpuFallback?.('cpu');
     faceapi = await switchFaceApiToCpu(faceapi);
-    return withExtractTimeout(
-      runOnce(faceapi),
-      EXTRACT_CPU_TIMEOUT_MS,
-      makeSlowMsg('cpu-lost')
-    );
+    return withTimeout(runOnce(faceapi), EXTRACT_CPU_TIMEOUT_MS, makeSlowMsg('cpu-lost'));
   }
 
   if (usingWebgl) {
     try {
-      return await withExtractTimeout(
+      return await withTimeout(
         runOnce(faceapi),
         EXTRACT_WEBGL_TIMEOUT_MS,
         'WebGL phân tích quá thời gian chờ.'
@@ -875,61 +939,87 @@ async function runWithWebglCpuFallback(runOnce, options = {}) {
       const tag = webglErr?.message?.includes('thời gian')
         ? 'cpu-after-webgl-timeout'
         : 'cpu-after-webgl-err';
-      return withExtractTimeout(
-        runOnce(faceapi),
-        EXTRACT_CPU_TIMEOUT_MS,
-        makeSlowMsg(tag)
-      );
+      return withTimeout(runOnce(faceapi), EXTRACT_CPU_TIMEOUT_MS, makeSlowMsg(tag));
     }
   }
 
-  return withExtractTimeout(
-    runOnce(faceapi),
-    EXTRACT_CPU_TIMEOUT_MS,
-    makeSlowMsg('cpu')
-  );
+  return withTimeout(runOnce(faceapi), EXTRACT_CPU_TIMEOUT_MS, makeSlowMsg('cpu'));
 }
 
 /**
- * Đường dẫn NHANH NHẤT: nhận khung mặt đã căn chỉnh dLib 150×150 từ MediaPipe,
- * gọi THẲNG ResNet-34 (bỏ qua hoàn toàn TinyFaceDetector + Landmark68 + dataSync/arraySync gây treo trên Android).
- * Vẫn xuất đúng vector 128 chiều tương thích 100% với dữ liệu đã đăng ký trong CSDL.
+ * Dual-Resolution Pipeline theo chuẩn Blueprint:
+ * - `withDescriptor = false`: chạy TinyFaceDetector(128px) + Landmark68 để theo dõi chớp mắt (~60fps) & đa mặt.
+ * - `withDescriptor = true`: chạy TinyFaceDetector(192px) + Landmark68 + ResNet-34 để trích vector 128-D.
  */
-export async function extractDescriptorFromAligned150(alignedCanvas, options = {}) {
-  const inputCanvas = copyToCleanCanvas(alignedCanvas);
-  const raw = await runWithWebglCpuFallback(
-    (api) => api.nets.faceRecognitionNet.computeFaceDescriptor(inputCanvas),
-    options
-  );
-  const vec = Array.isArray(raw) ? raw[0] : raw;
-  if (!vec || vec.length !== 128) return null;
+export async function analyzeFaceFrame(input, { withDescriptor = false, inputSize, scoreThreshold, onFallback } = {}) {
+  const size = inputSize || (withDescriptor ? FACE_EXTRACT_INPUT_SIZE : FACE_TRACK_INPUT_SIZE);
+  const threshold = scoreThreshold ?? FACE_SCORE_THRESHOLD;
+
+  const exec = async (api) => {
+    const opts = new api.TinyFaceDetectorOptions({
+      inputSize: size,
+      scoreThreshold: threshold
+    });
+    if (!withDescriptor) {
+      const all = await api.detectAllFaces(input, opts).withFaceLandmarks();
+      if (!all || all.length === 0) return { count: 0, detection: null, landmarks: null, box: null, score: 0 };
+      if (all.length > 1) return { count: all.length, detection: null, landmarks: null, box: null, score: 0 };
+      const best = all[0];
+      return {
+        count: 1,
+        detection: best.detection,
+        landmarks: best.landmarks,
+        box: best.detection?.box || null,
+        score: best.detection?.score ?? 0
+      };
+    }
+
+    const det = await api.detectSingleFace(input, opts).withFaceLandmarks().withFaceDescriptor();
+    if (!det || !det.descriptor) {
+      return { count: 0, descriptor: null, landmarks: null, box: null, score: 0 };
+    }
+    return {
+      count: 1,
+      descriptor: Array.from(det.descriptor),
+      landmarks: det.landmarks,
+      box: det.detection?.box || null,
+      score: det.detection?.score ?? 0
+    };
+  };
+
+  if (withDescriptor) {
+    return runWithWebglCpuFallback(exec, { onFallback });
+  }
+  const faceapi = await loadFaceDetectorFast();
+  return exec(faceapi);
+}
+
+export async function detectFaceLandmarksFast(input, options = {}) {
+  const res = await analyzeFaceFrame(input, {
+    withDescriptor: false,
+    inputSize: options.inputSize || FACE_TRACK_INPUT_SIZE,
+    scoreThreshold: options.scoreThreshold ?? FACE_SCORE_THRESHOLD
+  });
+  if (!res || res.count !== 1 || !res.landmarks) return null;
   return {
-    descriptor: Array.from(vec),
-    score: 1
+    landmarks: res.landmarks,
+    box: res.box,
+    score: res.score
   };
 }
 
-export async function extractFaceDescriptor128(canvas, options = {}) {
-  const inputCanvas = copyToCleanCanvas(canvas);
-  const det = await runWithWebglCpuFallback(
-    (api) =>
-      api
-        .detectSingleFace(
-          inputCanvas,
-          new api.TinyFaceDetectorOptions({
-            inputSize: options.inputSize || 224,
-            scoreThreshold: options.scoreThreshold ?? 0.38
-          })
-        )
-        .withFaceLandmarks()
-        .withFaceDescriptor(),
-    options
-  );
-  if (!det || !det.descriptor) return null;
+export async function extractFaceDescriptor128(input, options = {}) {
+  const res = await analyzeFaceFrame(input, {
+    withDescriptor: true,
+    inputSize: options.inputSize || FACE_EXTRACT_INPUT_SIZE,
+    scoreThreshold: options.scoreThreshold ?? FACE_SCORE_THRESHOLD,
+    onFallback: options.onFallback
+  });
+  if (!res || !res.descriptor) return null;
   return {
-    descriptor: Array.from(det.descriptor),
-    landmarks: det.landmarks,
-    score: det.detection?.score ?? 0
+    descriptor: res.descriptor,
+    landmarks: res.landmarks,
+    score: res.score
   };
 }
 

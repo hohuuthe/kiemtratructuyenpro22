@@ -4826,6 +4826,7 @@ async function startServer() {
             username: freshRow.username,
             donvi: freshRow.donvi || '',
             lop: freshRow.lop || '',
+            is_vip: Boolean(Number(acct.is_vip || 0)),
             persistent: isPersistent,
             login_method: 'face_ai'
           }, secret);

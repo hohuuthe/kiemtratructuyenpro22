@@ -43,8 +43,14 @@ export function isAllowedApiOrigin(origin: string, requestUrl?: string): boolean
 const STATIC_ASSET_EXT_RE =
   /\.(?:m?js|css|wasm|json|map|woff2?|ttf|eot|otf|png|jpe?g|gif|svg|webp|ico|avif)$/i;
 
+const STATIC_MODEL_EXT_RE = /\.(?:bin|json|task|wasm)$/i;
+
 export function isStaticBundleAssetPath(pathname: string): boolean {
   return pathname.startsWith('/assets/') && STATIC_ASSET_EXT_RE.test(pathname);
+}
+
+export function isStaticModelAssetPath(pathname: string): boolean {
+  return pathname.startsWith('/models/') && STATIC_MODEL_EXT_RE.test(pathname);
 }
 
 function isApiPath(pathname: string): boolean {
@@ -68,7 +74,7 @@ export const onRequest: PagesFunction = async (context) => {
   const { request } = context;
   const url = new URL(request.url);
 
-  if (isStaticBundleAssetPath(url.pathname)) {
+  if (isStaticBundleAssetPath(url.pathname) || isStaticModelAssetPath(url.pathname)) {
     const response = await context.next();
     const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
     if (response.status >= 400 || contentType.includes('text/html')) {

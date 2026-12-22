@@ -2,11 +2,11 @@ import { consumeSecurityAttempt, clearSecurityAttempts } from '../../../src/secu
 import { getAccountAccessStatus } from '../../../src/account-expiry';
 import {
   FaceCandidate,
+  decodeStoredFaceVectors,
   ensureFaceAuthSchema,
   getCachedFaceCandidates,
   hashClientIp,
   isPrivilegedFaceRole,
-  parseStoredFaceVectors,
   setCachedFaceCandidates,
   verifyFaceVectorPair
 } from '../../../src/face-auth-core';
@@ -148,6 +148,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       );
     }
 
+    const secret = await getDynamicSecret(db, env.JWT_SECRET);
     let candidates: FaceCandidate[] = [];
 
     if (isOneToOne) {
@@ -180,7 +181,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         );
       }
 
-      const vectors = parseStoredFaceVectors(targetRow.vectors_json);
+      const vectors = await decodeStoredFaceVectors(targetRow.vectors_json, secret);
       if (vectors.length > 0) {
         candidates = [{
           accountId: String(targetRow.id),
@@ -207,7 +208,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         const loaded: FaceCandidate[] = [];
         for (const row of res?.results || []) {
           if (isPrivilegedFaceRole(row.role, row.target_audience)) continue;
-          const vectors = parseStoredFaceVectors(row.vectors_json);
+          const vectors = await decodeStoredFaceVectors(row.vectors_json, secret);
           if (vectors.length === 0) continue;
           loaded.push({
             accountId: String(row.account_id),
@@ -369,7 +370,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     account.is_vip = Boolean(Number(account.is_vip || 0));
 
     const sessionTtl = isPersistent ? PERSISTENT_AUTH_SESSION_TTL_SECONDS : DEFAULT_AUTH_SESSION_TTL_SECONDS;
-    const secret = await getDynamicSecret(db, env.JWT_SECRET);
     const token = await signAuthSession(
       account,
       {

@@ -75,3 +75,25 @@ test('Cloudflare middleware passes valid JS assets and SPA tenant routes through
   assert.equal(tenantRes.status, 200);
   assert.match(tenantRes.headers.get('Content-Type') || '', /text\/html/i);
 });
+
+test('Cloudflare middleware converts text/html SPA fallback for /models/*.bin into 404 no-store', async () => {
+  const { isStaticModelAssetPath } = await import('../functions/_middleware');
+  assert.equal(isStaticModelAssetPath('/models/face_api/face_recognition_model.bin'), true);
+  assert.equal(isStaticModelAssetPath('/models/face_api/tiny_face_detector_model-weights_manifest.json'), true);
+  assert.equal(isStaticModelAssetPath('/thptabc'), false);
+
+  const response = await onRequest({
+    request: new Request('https://testpro.id.vn/models/face_api/face_recognition_model.bin'),
+    next: async () =>
+      new Response('<!DOCTYPE html><html></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      }),
+  } as any);
+
+  assert.equal(response.status, 404);
+  assert.match(response.headers.get('Cache-Control') || '', /no-store/i);
+});

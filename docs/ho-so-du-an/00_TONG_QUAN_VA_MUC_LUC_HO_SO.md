@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.25-CLOUDFLARE-ASSET-CACHE-GUARD` (Chặn triệt để lỗi Cloudflare Edge cache `text/html` SPA fallback cho `/assets/*` bằng `public/_headers` `max-age=0, must-revalidate` và guard `404 no-store` trong `functions/_middleware.ts`) |
+| **Phiên bản hồ sơ** | `v1.0.28-FACE-ZERO-BLINDSPOT` (Rà soát vòng 3 & vá 4 góc khuất cuối cùng Camera AI: chặn đầu độc cache `text/html` & tệp `.bin` cụt trên cả client `cachedModelFetch` lẫn Service Worker `/models/*`, tự làm mới challenge đăng ký khi quá 60s, vô hiệu hóa kết quả `pre-blink` cũ khi đổi người/mất mặt kể cả khi GPU đang bận, và đồng bộ trường `is_vip` trong JWT cục bộ Express) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |
