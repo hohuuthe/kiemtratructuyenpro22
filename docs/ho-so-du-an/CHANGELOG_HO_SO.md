@@ -38,6 +38,20 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.17-FACE-RING-PROGRESS` (Khung tròn Camera AI lớn hơn & tiến trình `%` siêu gọn)
+- **Phân loại:** `Cập nhật (Update) / UX`
+- **Mức độ rủi ro:** `P2` (Cải tiến hiển thị khung camera và tiến độ tải mô hình; giữ nguyên logic nhận diện/bảo mật)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Phóng to ô tròn `#face-ai-ring` (`src/face-auth-ui.js`) từ `w-48 h-48 sm:w-56 sm:h-56` lên `w-64 h-64 sm:w-72 sm:h-72 max-w-[calc(100vw-3rem)] aspect-square` (~78% lớn hơn, vẫn co gọn an toàn trên màn hình nhỏ).
+  - Nâng độ phân giải lấy mẫu lý tưởng từ camera trước lên `960×720` (`min: 480×360`) để ảnh nét hơn ở điều kiện ánh sáng lớp học mà vẫn giữ nguyên kích thước cắt `256×256` / `160×160` cho AI chạy nhanh.
+  - Rút gọn toàn bộ chữ tiến trình tải về đúng dạng ngắn gọn **`Đang tải: XX%`** (bỏ dòng phụ rườm rà), và giữ huy hiệu `#face-ai-mini-progress` siêu nhỏ ở đáy khung tròn khi mô hình nhận diện vẫn đang tải nốt sau lúc bật hình trực tiếp (tự ẩn ngay khi đạt `100%`).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.16-FACE-TURBO-LOAD` (Tăng tốc toàn diện tải mô hình AI và xử lý Camera AI)
 - **Phân loại:** `Cập nhật (Update) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Tối ưu tầng nạp mô hình và vòng lặp nhận diện Camera AI; giữ nguyên 100% ngưỡng so khớp L2, cơ chế chống ảnh tĩnh và kiểm tra server-side)

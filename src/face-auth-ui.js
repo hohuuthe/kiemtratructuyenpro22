@@ -105,15 +105,15 @@ function createModalShell({ title, subtitle, mode }) {
         <button type="button" id="face-ai-close-btn" class="w-9 h-9 shrink-0 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white text-lg font-bold cursor-pointer" aria-label="Đóng">✕</button>
       </div>
       <div class="p-3.5 sm:p-5 space-y-3 sm:space-y-3.5 overflow-y-auto flex-1">
-        <div class="relative mx-auto w-48 h-48 sm:w-56 sm:h-56 rounded-full overflow-hidden bg-slate-900 border-4 border-emerald-500 shadow-inner shrink-0" id="face-ai-ring">
+        <div class="relative mx-auto w-64 h-64 sm:w-72 sm:h-72 max-w-[calc(100vw-3rem)] aspect-square rounded-full overflow-hidden bg-slate-900 border-4 border-emerald-500 shadow-inner shrink-0" id="face-ai-ring">
           <video id="face-ai-video" autoplay playsinline muted class="w-full h-full object-cover scale-x-[-1]"></video>
+          <div id="face-ai-mini-progress" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-slate-950/75 text-white text-[11px] font-bold tracking-tight whitespace-nowrap pointer-events-none">Đang tải: 0%</div>
           <div id="face-ai-loader" class="absolute inset-0 bg-slate-900/80 text-white flex flex-col items-center justify-center p-4 text-center gap-2">
             <div class="w-8 h-8 border-4 border-emerald-400 border-t-transparent rounded-full animate-spin"></div>
-            <p id="face-ai-loader-text" class="text-xs font-semibold">Đang khởi động Camera AI...</p>
-            <div id="face-ai-loader-bar-wrap" class="hidden w-32 h-1.5 bg-white/20 rounded-full overflow-hidden">
+            <p id="face-ai-loader-text" class="text-xs font-bold tabular-nums">Đang tải: 0%</p>
+            <div id="face-ai-loader-bar-wrap" class="w-32 h-1.5 bg-white/20 rounded-full overflow-hidden">
               <div id="face-ai-loader-bar" class="h-full bg-emerald-400 transition-all duration-150" style="width: 0%"></div>
             </div>
-            <p id="face-ai-loader-sub" class="text-[11px] text-emerald-200/90 leading-tight hidden"></p>
           </div>
         </div>
 
@@ -203,7 +203,7 @@ function createModalShell({ title, subtitle, mode }) {
       }`;
     }
     if (ring) {
-      ring.className = `relative mx-auto w-48 h-48 sm:w-56 sm:h-56 rounded-full overflow-hidden bg-slate-900 border-4 shadow-inner shrink-0 ${
+      ring.className = `relative mx-auto w-64 h-64 sm:w-72 sm:h-72 max-w-[calc(100vw-3rem)] aspect-square rounded-full overflow-hidden bg-slate-900 border-4 shadow-inner shrink-0 ${
         tone === 'amber' ? 'border-amber-400' : tone === 'rose' ? 'border-rose-500' : 'border-emerald-500'
       }`;
     }
@@ -221,7 +221,7 @@ function createModalShell({ title, subtitle, mode }) {
     }
   };
 
-  const setLoaderVisible = (visible, text, subText = '') => {
+  const setLoaderVisible = (visible, text) => {
     const loader = overlay.querySelector('#face-ai-loader');
     if (!loader) return;
     loader.classList.toggle('hidden', !visible);
@@ -229,38 +229,35 @@ function createModalShell({ title, subtitle, mode }) {
       const p = overlay.querySelector('#face-ai-loader-text');
       if (p) p.textContent = text;
     }
-    const sub = overlay.querySelector('#face-ai-loader-sub');
-    if (sub) {
-      sub.textContent = subText;
-      sub.classList.toggle('hidden', !subText);
-    }
     if (!visible) {
       const barWrap = overlay.querySelector('#face-ai-loader-bar-wrap');
       barWrap?.classList.add('hidden');
     }
   };
 
-  const setLoaderProgress = ({ percent = 0, cached = false } = {}) => {
+  const setLoaderProgress = ({ percent = 0 } = {}) => {
     const barWrap = overlay.querySelector('#face-ai-loader-bar-wrap');
     const bar = overlay.querySelector('#face-ai-loader-bar');
     const p = overlay.querySelector('#face-ai-loader-text');
-    const sub = overlay.querySelector('#face-ai-loader-sub');
-    if (!barWrap || !bar) return;
-    if (cached && percent >= 95) {
-      barWrap.classList.add('hidden');
-      if (p) p.textContent = 'Đang nạp AI từ bộ nhớ máy...';
-      if (sub) sub.classList.add('hidden');
-      return;
-    }
-    barWrap.classList.remove('hidden');
+    const mini = overlay.querySelector('#face-ai-mini-progress');
+    const loader = overlay.querySelector('#face-ai-loader');
     const pct = Math.max(0, Math.min(100, Math.round(percent)));
-    bar.style.width = `${pct}%`;
-    if (p) {
-      p.textContent = cached ? `Đang nạp bộ nhớ máy... ${pct}%` : `Đang tải mô hình AI... ${pct}%`;
+    const label = `Đang tải: ${pct}%`;
+
+    if (barWrap && bar) {
+      barWrap.classList.remove('hidden');
+      bar.style.width = `${pct}%`;
     }
-    if (sub) {
-      sub.textContent = cached ? 'Mở tức thì từ thiết bị' : 'Chỉ tải 1 lần, lần sau mở tức thì';
-      sub.classList.remove('hidden');
+    if (p) p.textContent = label;
+
+    if (mini) {
+      const loaderHidden = loader?.classList.contains('hidden');
+      if (pct >= 100 || !loaderHidden) {
+        mini.classList.add('hidden');
+      } else {
+        mini.textContent = label;
+        mini.classList.remove('hidden');
+      }
     }
   };
 
@@ -271,8 +268,8 @@ async function openFrontCamera(videoEl) {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
       facingMode: 'user',
-      width: { ideal: 640 },
-      height: { ideal: 480 }
+      width: { ideal: 960, min: 480 },
+      height: { ideal: 720, min: 360 }
     },
     audio: false
   });
@@ -544,7 +541,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       clearTimeout(activeBoostTimerId);
       activeBoostTimerId = 0;
     }
-    setLoaderVisible(true, 'Đang mở Camera AI...');
+    setLoaderVisible(true, 'Đang tải: 0%');
     setStatus('Đang chuẩn bị camera...', 'Vui lòng giữ điện thoại / máy tính ổn định.');
 
     try {
@@ -560,18 +557,12 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       // Tải nền toàn bộ model (detector + ResNet-34); chờ tầng nhẹ (0.43 MB) xong là mở camera quét ngay
       const fullModelPromise = loadFaceApi({
         onProgress: (info) => {
-          if (!activeClosed && !isFaceRecognitionReady()) {
-            setLoaderProgress(info);
-          }
+          if (!activeClosed) setLoaderProgress(info);
         }
       });
       fullModelPromise.catch(() => {});
 
-      const detectorPromise = loadFaceDetectorFast({
-        onProgress: (info) => {
-          if (!activeClosed) setLoaderProgress(info);
-        }
-      });
+      const detectorPromise = loadFaceDetectorFast();
 
       const [challengeRes] = await Promise.all([challengePromise, cameraPromise, detectorPromise]);
       if (activeClosed) return;
@@ -589,6 +580,14 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       });
 
       setLoaderVisible(false);
+      if (!isFaceRecognitionReady()) {
+        const mini = overlay.querySelector('#face-ai-mini-progress');
+        const currentLabel = overlay.querySelector('#face-ai-loader-text')?.textContent || 'Đang tải: 0%';
+        if (mini) {
+          mini.textContent = currentLabel;
+          mini.classList.remove('hidden');
+        }
+      }
 
       const canvas1 = document.createElement('canvas');
       const canvas2 = document.createElement('canvas');
