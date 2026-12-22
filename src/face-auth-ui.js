@@ -396,47 +396,16 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         throw new Error(challengePayload.json?.error || 'Không tạo được phiên đăng ký khuôn mặt.');
       }
 
-      const workCanvas = document.createElement('canvas');
-      const capturedVectors = [];
-
-      const validateAndStoreSample = async (idx, nowMs) => {
-        if (!captureCenterCropSquare(videoEl, workCanvas, FACE_CROP_SIZE)) {
-          return { status: 'skip', waitMs: 120 };
-        }
-        if (estimateBrightness(workCanvas, true) < 28) {
-          setStatus('Ánh sáng hơi yếu', 'Vui lòng tăng độ sáng màn hình hoặc đứng nơi sáng hơn.', 'amber');
-          return { status: 'retry', waitMs: 220 };
-        }
-
-        // Chỉ chạy ResNet-34 1 lần cho mỗi khung hình đã được MediaPipe xác nhận rõ & đúng góc
-        const extracted = await extractFaceDescriptor128(workCanvas, { inputSize: 224, scoreThreshold: 0.38 });
-        if (!extracted) {
-          setStatus('Chưa thấy rõ khuôn mặt', prompts[idx].hint, 'amber');
-          return { status: 'retry', waitMs: 180 };
-        }
-
-        // Kiểm tra mẫu mới khác nhẹ mẫu cũ (chống ảnh tĩnh) nhưng cùng 1 người
-        const tooSimilarToPrev = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) < 0.002);
-        const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);
-        if (tooSimilarToPrev) {
-          setStatus('Hãy xoay nhẹ đầu hoặc đổi góc chút xíu', prompts[idx].hint, 'amber');
-          return { status: 'retry', waitMs: 260 };
-        }
-        if (differentPerson) {
-          setStatus('Khuôn mặt không đồng nhất', 'Vui lòng đảm bảo chỉ có bạn trong khung hình.', 'rose');
-          return { status: 'retry', waitMs: 320 };
-        }
-
-        capturedVectors.push(extracted.descriptor);
-        if (progressLabel) progressLabel.textContent = `${capturedVectors.length} / 3`;
-        if (progressBar) progressBar.style.width = `${Math.round((capturedVectors.length / 3) * 100)}%`;
-
-        if (capturedVectors.length < 3) {
-          setStatus(`✅ Đã ghi nhận mẫu ${capturedVectors.length}/3`, 'Chuẩn bị góc tiếp theo...', 'emerald');
-          return { status: 'captured', waitMs: 360, at: nowMs };
-        }
-        return { status: 'done', waitMs: 0, at: nowMs };
-      };
+      // Tách hoàn toàn 2 pha giống hệt luồng Đăng nhập nhanh:
+      // Pha 1: MediaPipe (hoặc detector nhẹ dự phòng) CHỈ chụp nhanh 3 khung hình đạt chuẩn góc & ánh sáng (<5ms/frame)
+      // Pha 2: Chạy ResNet-34 TUẦN TỰ sau khi chụp xong để tuyệt đối không tranh chấp WebGL/GPU trên Android!
+      const sampleCanvases = [
+        document.createElement('canvas'),
+        document.createElement('canvas'),
+        document.createElement('canvas')
+      ];
+      const probeCanvas = document.createElement('canvas');
+      let capturedCount = 0;
 
       await new Promise((resolve, reject) => {
         let lastVideoTime = -1;
@@ -471,6 +440,25 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
         setStatus(prompts[0].label, prompts[0].hint, 'emerald');
 
+        const commitCapturedCanvas = (yawValue) => {
+          const idx = capturedCount;
+          if (idx === 0) baselineYaw = yawValue;
+          else if (idx === 1) sample2Yaw = yawValue;
+          capturedCount += 1;
+          stableFrames = 0;
+          if (progressLabel) progressLabel.textContent = `${capturedCount} / 3`;
+          if (progressBar) progressBar.style.width = `${Math.round((capturedCount / 3) * 100)}%`;
+
+          if (capturedCount >= 3) {
+            finish();
+            return true;
+          }
+          setStatus(`✅ Đã ghi nhận mẫu ${capturedCount}/3`, prompts[capturedCount].label, 'emerald');
+          cooldownUntilMs = performance.now() + 450;
+          stepStartedAtMs = Date.now() + 450;
+          return false;
+        };
+
         const tick = async () => {
           if (finished || activeClosed) {
             finish();
@@ -492,7 +480,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
               processing = true;
               lastVideoTime = videoEl.currentTime;
               lastProcessedMs = nowMs;
-              const idx = capturedVectors.length;
+              const idx = capturedCount;
               const stepElapsedMs = Date.now() - stepStartedAtMs;
 
               try {
@@ -505,20 +493,23 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                   if (!pose) {
                     stableFrames = 0;
                     setStatus('Chưa thấy rõ khuôn mặt', prompts[idx].hint, 'amber');
+                  } else if (pose.tooFar) {
+                    stableFrames = 0;
+                    setStatus('Đưa mặt lại gần hơn chút', 'Giữ khuôn mặt rõ trong khung tròn.', 'amber');
                   } else if (!pose.centered) {
                     stableFrames = 0;
                     setStatus('Đưa khuôn mặt vào chính giữa khung tròn', prompts[idx].hint, 'amber');
                   } else {
                     let angleMatched = false;
                     if (idx === 0) {
-                      angleMatched = Math.abs(pose.yaw) <= 0.16 || stepElapsedMs >= 1800;
+                      angleMatched = Math.abs(pose.yaw) <= 0.18 || stepElapsedMs >= 1600;
                     } else if (idx === 1) {
                       // Chấp nhận xoay nhẹ sang bất kỳ bên nào để không kẹt do gương camera trước
-                      angleMatched = Math.abs(pose.yaw - baselineYaw) >= 0.08 || stepElapsedMs >= 2200;
+                      angleMatched = Math.abs(pose.yaw - baselineYaw) >= 0.08 || stepElapsedMs >= 2000;
                     } else {
                       const movedFromSample2 = Math.abs(pose.yaw - sample2Yaw) >= 0.10;
                       const oppositeSide = (pose.yaw - baselineYaw) * (sample2Yaw - baselineYaw) <= 0.002;
-                      angleMatched = (movedFromSample2 && oppositeSide) || stepElapsedMs >= 2200;
+                      angleMatched = (movedFromSample2 && oppositeSide) || stepElapsedMs >= 2000;
                     }
 
                     if (!angleMatched) {
@@ -527,30 +518,39 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                     } else {
                       stableFrames += 1;
                       if (stableFrames >= 2) {
-                        const res = await validateAndStoreSample(idx, nowMs);
-                        if (res.status === 'done') {
-                          finish();
+                        const targetCanvas = sampleCanvases[idx];
+                        if (!captureCenterCropSquare(videoEl, targetCanvas, FACE_CROP_SIZE)) {
+                          stableFrames = 0;
+                          cooldownUntilMs = performance.now() + 140;
+                        } else if (estimateBrightness(targetCanvas, true) < 28) {
+                          stableFrames = 0;
+                          setStatus('Ánh sáng hơi yếu', 'Vui lòng tăng độ sáng màn hình hoặc đứng nơi sáng hơn.', 'amber');
+                          cooldownUntilMs = performance.now() + 240;
+                        } else if (commitCapturedCanvas(pose.yaw)) {
                           return;
                         }
-                        stableFrames = 0;
-                        if (res.status === 'captured') {
-                          if (idx === 0) baselineYaw = pose.yaw;
-                          else if (idx === 1) sample2Yaw = pose.yaw;
-                          stepStartedAtMs = Date.now() + res.waitMs;
-                        }
-                        if (res.waitMs > 0) cooldownUntilMs = performance.now() + res.waitMs;
                       }
                     }
                   }
                 } else {
-                  // Dự phòng cho thiết bị quá cũ không khởi tạo được MediaPipe WASM
-                  setStatus(prompts[idx].label, prompts[idx].hint, 'emerald');
-                  const res = await validateAndStoreSample(idx, nowMs);
-                  if (res.status === 'done') {
-                    finish();
-                    return;
+                  // Dự phòng cho thiết bị quá cũ không khởi tạo được MediaPipe WASM (vẫn KHÔNG gọi ResNet-34 trong vòng lặp!)
+                  if (captureCenterCropSquare(videoEl, probeCanvas, FACE_PROBE_SIZE)) {
+                    if (estimateBrightness(probeCanvas, true) < 28) {
+                      setStatus('Ánh sáng hơi yếu', 'Vui lòng tăng độ sáng màn hình hoặc đứng nơi sáng hơn.', 'amber');
+                      cooldownUntilMs = performance.now() + 240;
+                    } else {
+                      const det = await detectFaceLandmarksFast(probeCanvas, { inputSize: 224, scoreThreshold: 0.38 });
+                      if (!det) {
+                        setStatus('Chưa thấy rõ khuôn mặt', prompts[idx].hint, 'amber');
+                        cooldownUntilMs = performance.now() + 160;
+                      } else if (captureCenterCropSquare(videoEl, sampleCanvases[idx], FACE_CROP_SIZE)) {
+                        if (commitCapturedCanvas(0)) {
+                          return;
+                        }
+                        cooldownUntilMs = performance.now() + 850;
+                      }
+                    }
                   }
-                  if (res.waitMs > 0) cooldownUntilMs = performance.now() + res.waitMs;
                 }
               } catch (loopErr) {
                 finish(loopErr);
@@ -568,6 +568,33 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
         activeRafId = requestAnimationFrame(tick);
       });
+
+      if (activeClosed) return;
+
+      // Pha 2: Trích xuất tuần tự 3 vector 128-D (tách hẳn khỏi MediaPipe, có tiến trình trực quan)
+      const capturedVectors = [];
+      for (let i = 0; i < 3; i++) {
+        if (activeClosed) return;
+        setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3...`);
+        setStatus('Đang xử lý khuôn mặt AI...', 'Vui lòng chờ giây lát.');
+        let extracted = await extractFaceDescriptor128(sampleCanvases[i], { inputSize: 224, scoreThreshold: 0.38 });
+        if (!extracted) {
+          // Dự phòng 1 lần với độ phân giải 320 cho góc nghiêng nhẹ
+          extracted = await extractFaceDescriptor128(sampleCanvases[i], { inputSize: 320, scoreThreshold: 0.30 });
+        }
+        if (!extracted) {
+          throw new Error(`Mẫu ${i + 1}/3 chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
+        }
+        const tooSimilarToPrev = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) < 0.002);
+        const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);
+        if (tooSimilarToPrev) {
+          throw new Error('Các mẫu quá giống nhau. Vui lòng xoay nhẹ đầu khi chụp mẫu 2 và mẫu 3.');
+        }
+        if (differentPerson) {
+          throw new Error('Khuôn mặt không đồng nhất giữa các mẫu. Vui lòng đảm bảo chỉ có bạn trong khung hình.');
+        }
+        capturedVectors.push(extracted.descriptor);
+      }
 
       if (activeClosed) return;
       setLoaderVisible(true, 'Đang xác minh và lưu bảo mật...');

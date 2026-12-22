@@ -288,6 +288,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   // Ensure BOTH Enroll and Login share loadFullFaceLoginModels (zero standalone loadFaceApi regression)
   assert.equal((uiJs.match(/loadFullFaceLoginModels\(/g) || []).length >= 2, true, 'Both enroll and login must use loadFullFaceLoginModels');
   assert.equal(uiJs.includes('loadFaceApi('), false, 'UI must load combined MediaPipe + face-api models consistently');
+  assert.ok(uiJs.includes('sampleCanvases'), 'Enroll must capture frames before running sequential ResNet-34');
+  assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/3...'), 'Enroll must show live per-sample analysis progress');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
@@ -374,4 +376,12 @@ test('getHeadPoseFromMediaPipe: computes yaw and framing safely for centered, tu
   });
   assert.ok(tooFar);
   assert.equal(tooFar.centered, false);
+  assert.equal(tooFar.tooFar, true);
+
+  const portraitOk = getHeadPoseFromMediaPipe({
+    faceLandmarks: [makeLandmarks({ noseX: 0.5, leftX: 0.42, rightX: 0.58, topY: 0.40, bottomY: 0.60 })]
+  });
+  assert.ok(portraitOk);
+  assert.equal(portraitOk.centered, true);
+  assert.equal(portraitOk.tooFar, false);
 });

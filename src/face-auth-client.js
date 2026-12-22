@@ -560,15 +560,15 @@ export function getHeadPoseFromMediaPipe(result) {
   const yaw = (nose.x - midX) / Math.max(0.08, spanX);
   const faceWidthRatio = spanX;
   const faceHeightRatio = spanY;
+  const tooFar = faceWidthRatio < 0.14 || faceHeightRatio < 0.16;
   const centered =
-    midX >= 0.22 &&
-    midX <= 0.78 &&
-    midY >= 0.18 &&
-    midY <= 0.82 &&
-    faceWidthRatio >= 0.18 &&
-    faceHeightRatio >= 0.22;
+    !tooFar &&
+    midX >= 0.15 &&
+    midX <= 0.85 &&
+    midY >= 0.12 &&
+    midY <= 0.88;
 
-  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, centered };
+  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, centered, tooFar };
 }
 
 function pointDist(p1, p2) {

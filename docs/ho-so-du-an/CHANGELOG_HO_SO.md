@@ -38,6 +38,22 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.21-FACE-ENROLL-DECOUPLED` (Khắc phục đứng ở "Mẫu 1/3: Nhìn thẳng vào camera" khi Đăng ký khuôn mặt AI)
+- **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Tách hoàn toàn pha quét MediaPipe khỏi pha trích xuất ResNet-34 giống hệt luồng Đăng nhập nhanh; giữ nguyên 100% kiểm tra sinh trắc 1-1 phía máy chủ)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Nguyên nhân gốc:** Trong `v1.0.20`, `openFaceEnrollModal` gọi `extractFaceDescriptor128` (TinyFaceDetector + Landmark68 + ResNet-34 trên TF.js WebGL) **ngay bên trong vòng lặp `requestAnimationFrame` đang chạy `MediaPipe.detectForVideo`**, khiến GPU Android tranh chấp ngữ cảnh WebGL và biên dịch shader lần đầu không có trạng thái chờ → màn hình đứng im ở `Mẫu 1/3: Nhìn thẳng vào camera`.
+  - **Cách sửa triệt để (`src/face-auth-ui.js`):** Tách hẳn thành 2 pha y hệt `openFaceLoginModal`:
+    1. **Pha 1 (siêu nhanh <5ms/frame):** Chỉ chạy MediaPipe (hoặc `detectFaceLandmarksFast` ở máy cũ) để chụp lưu 3 khung hình (`sampleCanvases`) đạt chuẩn căn giữa, độ sáng và góc xoay (`Nhìn thẳng` → `Xoay trái nhẹ` → `Xoay phải nhẹ`).
+    2. **Pha 2 (tuần tự, có tiến trình trực quan):** Sau khi tắt vòng lặp camera AI mới chạy `extractFaceDescriptor128` lần lượt cho mẫu 1/3 → 2/3 → 3/3 (kèm retry `inputSize: 320, scoreThreshold: 0.30` cho góc nghiêng nhẹ), hiển thị `Đang phân tích mẫu X/3...` rồi kiểm tra chống ảnh tĩnh (`>= 0.002`) / đồng nhất (`<= 0.50`) trước khi gửi `/api/face/enroll`.
+  - **Nới ngưỡng khung dọc cho điện thoại Android (`src/face-auth-client.js`):** Hạ nhẹ ngưỡng `faceWidthRatio` (`0.14`) / `faceHeightRatio` (`0.16`) và biên căn giữa (`0.15..0.85`), bổ sung cờ `tooFar` để nhắc rõ *"Đưa mặt lại gần hơn chút"*.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`, `src/face-auth-client.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.20-FACE-ENROLL-MEDIAPIPE` (Nâng cấp Đăng ký khuôn mặt AI đồng bộ tốc độ với Đăng nhập)
 - **Phân loại:** `Cập nhật (Update) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Nâng cấp luồng client đăng ký khuôn mặt sang MediaPipe + Cache API `v3`; giữ nguyên 100% kiểm tra sinh trắc 1-1 và bảo mật phía máy chủ)
