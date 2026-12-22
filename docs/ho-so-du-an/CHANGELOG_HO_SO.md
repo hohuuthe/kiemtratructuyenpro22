@@ -38,6 +38,29 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.30-MOBILE-BOTTOM-NAV` (Menu ngang phía dưới tối ưu cho giao diện điện thoại)
+- **Phân loại:** `Cập nhật UI/UX (Update)`
+- **Mức độ rủi ro:** `P2` (Bổ sung điều hướng di động `< 768px`, tự động ẩn khi làm bài thi/toàn màn hình)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Thêm `#mobile-bottom-nav` (`md:hidden fixed bottom-0`, cao `52px` gọn nhẹ kèm `env(safe-area-inset-bottom)`) chứa đúng 5 tab: `Kết quả`, `Cuộc thi trực tuyến`, `Ôn tập kiểm tra` (nằm chính giữa `0px` lệch tâm, nâng cao hơn `7px` bằng badge xanh ngọc nổi bật), `QL tài liệu`, và `Tài khoản`.
+  - Đồng bộ trạng thái active qua `updateMobileBottomNavActive(tabName)` trong `switchTab`, bổ sung `window.switchMobileBottomTab` (mở modal tài khoản hoặc đăng nhập nếu chưa đăng nhập) và padding đáy `pb-16 md:pb-0` chống che footer.
+  - Tự động ẩn `#mobile-bottom-nav` khi vào chế độ toàn màn hình hoặc khi `#exam-interface` đang mở bài thi.
+- **Tệp / Module mã nguồn chính liên quan:** `index.html`, `src/style.css`, `src/main.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** Kiểm thử Chromium trên 3 kích thước (`1280×800` ẩn hoàn toàn, `375×667` & `360×640` thẳng hàng, không cắt chữ, tâm nút giữa lệch `0px`, chuyển cả 5 tab hoạt động với `0` lỗi JS), `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.29-LOGIN-CLEAR-BUTTONS` (Thêm icon `×` xóa nhanh trong ô tài khoản và mật khẩu)
+- **Phân loại:** `Cập nhật UI/UX (Update)`
+- **Mức độ rủi ro:** `P3` (Thay đổi giao diện form đăng nhập, không đụng logic xác thực/chấm điểm)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Bổ sung nút icon `×` kích thước nhỏ gọn (`w-6 h-6` / SVG `w-3.5 h-3.5`) đặt bên phải ô `#login-username` và bên trái nút mắt ẩn/hiện mật khẩu của `#global-admin-password` (kèm padding phải `pr-10` và `pr-[4.5rem]` chống đè chữ).
+  - Bổ sung `window.syncLoginClearButton` & `window.clearLoginInput` giúp tự ẩn nút `×` khi ô trống, hiện khi có dữ liệu, xóa sạch nội dung và đưa con trỏ focus lại vào ô khi bấm.
+- **Tệp / Module mã nguồn chính liên quan:** `src/main.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** Kiểm thử trực tiếp trên Chromium headless (`showAdminLoginModal`: ẩn/hiện tự động, xóa sạch giá trị và focus lại ô, không trùng lắp vị trí với nút ẩn/hiện mật khẩu, `0` lỗi console), `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.28-FACE-ZERO-BLINDSPOT` (Rà soát vòng 3 & loại bỏ 4 góc khuất cuối cùng trước triển khai Camera AI)
 - **Phân loại:** `Sửa lỗi (Fix) / Bảo mật (Security) / Độ ổn định (Reliability)`
 - **Mức độ rủi ro:** `P1` (Bảo vệ tính toàn vẹn cache mô hình AI, phiên challenge đăng ký, trạng thái `pre-blink` khi đổi người và đồng bộ quyền JWT local)

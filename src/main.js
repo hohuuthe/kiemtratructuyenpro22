@@ -2004,13 +2004,21 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                     <form onsubmit="event.preventDefault(); if (window.__activeLoginAuthMode === 'face') { window.startFaceAILogin?.(); } else { adminLogin(); }" class="space-y-4 text-left">
                         <div>
                             <label for="login-username" id="login-username-label" class="hidden text-xs font-semibold text-gray-600 mb-1">Tên đăng nhập (bắt buộc cho Admin, học sinh/giáo viên có thể để trống)</label>
-                            <input type="text" id="login-username" name="username" autocomplete="username" value="${escapeHTML(savedUsername)}" placeholder="Tên đăng nhập" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
+                            <div class="relative">
+                                <input type="text" id="login-username" name="username" autocomplete="username" value="${escapeHTML(savedUsername)}" placeholder="Tên đăng nhập" oninput="window.syncLoginClearButton?.('login-username')" onchange="window.syncLoginClearButton?.('login-username')" class="w-full px-4 py-3 pr-10 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
+                                <button type="button" id="login-username-clear-btn" onclick="window.clearLoginInput?.('login-username')" aria-label="Xóa tên đăng nhập" title="Xóa" class="${savedUsername ? 'flex' : 'hidden'} absolute inset-y-0 right-2.5 my-auto w-6 h-6 items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition cursor-pointer">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                </button>
+                            </div>
                         </div>
 
                         <div id="login-password-section" class="space-y-4">
                             <div class="relative">
-                                <input type="password" id="global-admin-password" name="password" autocomplete="current-password" value="${savedPassword}" placeholder="Nhập mật khẩu" class="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg pr-12">
-                                <button type="button" onclick="togglePasswordVisibility('global-admin-password', this)" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-500 hover:text-gray-700">
+                                <input type="password" id="global-admin-password" name="password" autocomplete="current-password" value="${savedPassword}" placeholder="Nhập mật khẩu" oninput="window.syncLoginClearButton?.('global-admin-password')" onchange="window.syncLoginClearButton?.('global-admin-password')" class="w-full px-4 py-3 pr-[4.5rem] border-2 border-gray-200 rounded-lg focus:border-purple-500 focus:outline-none text-lg">
+                                <button type="button" id="global-admin-password-clear-btn" onclick="window.clearLoginInput?.('global-admin-password')" aria-label="Xóa mật khẩu" title="Xóa" class="${savedPassword ? 'flex' : 'hidden'} absolute inset-y-0 right-10 my-auto w-6 h-6 items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition cursor-pointer">
+                                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                </button>
+                                <button type="button" onclick="togglePasswordVisibility('global-admin-password', this)" aria-label="Hiện hoặc ẩn mật khẩu" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-500 hover:text-gray-700 cursor-pointer">
                                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
                                 </button>
                             </div>
@@ -2303,6 +2311,23 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 btn.innerHTML = '<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>';
             }
         }
+
+        window.syncLoginClearButton = function syncLoginClearButton(inputId) {
+            const input = document.getElementById(inputId);
+            const clearBtn = document.getElementById(`${inputId}-clear-btn`);
+            if (!input || !clearBtn) return;
+            const hasValue = String(input.value || '').length > 0;
+            clearBtn.classList.toggle('hidden', !hasValue);
+            clearBtn.classList.toggle('flex', hasValue);
+        };
+
+        window.clearLoginInput = function clearLoginInput(inputId) {
+            const input = document.getElementById(inputId);
+            if (!input) return;
+            input.value = '';
+            window.syncLoginClearButton?.(inputId);
+            input.focus();
+        };
 
         function getCurrentTenantVaultKey() {
             return String(window.__CURRENT_TENANT_SLUG || 'default');
@@ -3431,6 +3456,41 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 sidebar.classList.remove('translate-x-0');
             }
             if (backdrop) backdrop.classList.add('hidden');
+        };
+
+        let lastMobileNavTarget = '';
+        function updateMobileBottomNavActive(tabName) {
+            const nav = document.getElementById('mobile-bottom-nav');
+            if (!nav) return;
+            const resolvedTab = tabName === 'exams'
+                ? (lastMobileNavTarget === 'contest' ? 'contest' : 'exam')
+                : (tabName === 'accounts' ? 'account' : tabName);
+            nav.querySelectorAll('[data-mobile-tab]').forEach((btn) => {
+                const isActive = btn.dataset.mobileTab === resolvedTab;
+                btn.classList.toggle('is-active', isActive);
+                if (isActive) {
+                    btn.setAttribute('aria-current', 'page');
+                } else {
+                    btn.removeAttribute('aria-current');
+                }
+            });
+        }
+
+        window.switchMobileBottomTab = function switchMobileBottomTab(target) {
+            window.closeMobileSidebar?.();
+            if (target === 'account') {
+                lastMobileNavTarget = 'account';
+                if (currentUser) {
+                    window.showUserInfoModal?.();
+                } else {
+                    window.showAdminLoginModal?.();
+                }
+                return;
+            }
+            lastMobileNavTarget = target;
+            if (typeof window.switchTab === 'function') {
+                window.switchTab(target);
+            }
         };
 
         window.adminLogout = adminLogout;
@@ -5373,6 +5433,7 @@ if (contentTypeData && contentTypeData.includes("application/json")) {
 
             // Luôn đảm bảo phân quyền hiển thị chính xác 100% các tab cho từng đối tượng
             updateSidebarVisibility();
+            updateMobileBottomNavActive(tabName);
 
             const tabEl = document.getElementById(`tab-${tabName}`);
             if (tabEl) tabEl.classList.add('active');

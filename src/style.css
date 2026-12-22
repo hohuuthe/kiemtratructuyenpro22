@@ -15,8 +15,27 @@ body:-webkit-full-screen #app-mobile-menu-toggle,
 body:fullscreen #app-sidebar,
 body:-webkit-full-screen #app-sidebar,
 body:fullscreen #sidebar-backdrop,
-body:-webkit-full-screen #sidebar-backdrop {
+body:-webkit-full-screen #sidebar-backdrop,
+body:fullscreen #mobile-bottom-nav,
+body:-webkit-full-screen #mobile-bottom-nav,
+body:has(#exam-interface:not(.hidden)) #mobile-bottom-nav {
   display: none !important;
+}
+
+#mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+#mobile-bottom-nav .mobile-bottom-tab.is-active:not(.mobile-bottom-tab-center) {
+  color: #047857;
+}
+#mobile-bottom-nav .mobile-bottom-tab.is-active:not(.mobile-bottom-tab-center) .mobile-bottom-label {
+  font-weight: 700;
+}
+#mobile-bottom-nav .mobile-bottom-tab-center.is-active .mobile-center-badge {
+  box-shadow: 0 4px 14px rgba(5, 150, 105, 0.5), 0 0 0 3px #ffffff;
+}
+#mobile-bottom-nav .mobile-bottom-tab-center:not(.is-active) .mobile-center-badge {
+  opacity: 0.94;
 }
 
 html:fullscreen,
