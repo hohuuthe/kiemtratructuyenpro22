@@ -227,7 +227,10 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(headers.includes('immutable'));
 
   const sw = readRepoFile('public/sw.js');
-  assert.equal(sw.includes('/models/'), false, 'public/sw.js must NOT precache AI models');
+  const precacheBlock = sw.match(/STATIC_PRECACHE\s*=\s*\[([\s\S]*?)\];/)?.[1] || '';
+  assert.equal(precacheBlock.includes('/models/'), false, 'public/sw.js STATIC_PRECACHE must NOT precache AI models');
+  assert.ok(sw.includes("FACE_MODELS_CACHE = 'kttt-face-models-v1'"));
+  assert.ok(sw.includes('name !== FACE_MODELS_CACHE'), 'sw.js activate must preserve cached AI models');
 
   // Login API enforces feature flag, single-use challenge, active-only 1:N candidates, and excludes privileged roles from 1:N
   const loginFn = readRepoFile('functions/api/face/login.ts');
@@ -260,7 +263,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(httpHelper.includes('isFaceLoginFeatureEnabled'));
   assert.equal(httpHelper.includes("'*'"), false, '_http.ts must not use wildcard CORS');
 
-  // UI modal floats above all app modals (z-index 20000000 > showModal 999999 & style.css 10000000), mounts on fullscreenElement || body, prevents viewport clipping, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, and guards MediaPipe timestamps
+  // UI modal floats above all app modals (z-index 20000000 > showModal 999999 & style.css 10000000), mounts on fullscreenElement || body, prevents viewport clipping, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, uses fast landmarks-only EAR + background vector_1 pre-extraction, and guards MediaPipe timestamps
   const uiJs = readRepoFile('src/face-auth-ui.js');
   assert.ok(uiJs.includes("z-[20000000]"));
   assert.ok(uiJs.includes("overlay.style.zIndex = '20000000'"));
@@ -273,13 +276,19 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('visibilitychange'));
   assert.ok(uiJs.includes('lastMediaPipeTs + 1'));
   assert.ok(uiJs.includes('10_000'));
+  assert.ok(uiJs.includes('detectFaceLandmarksFast'));
+  assert.ok(uiJs.includes('schedulePreExtract1'));
+  assert.ok(uiJs.includes('loadFaceDetectorFast'));
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
-  // AI client resets cached promises on transient load failure
+  // AI client resets cached promises on transient load failure and persists models in Cache API
   const clientJs = readRepoFile('src/face-auth-client.js');
   assert.ok(clientJs.includes('faceApiModulePromise = null'));
   assert.ok(clientJs.includes('mediaPipeLandmarkerPromise = null'));
+  assert.ok(clientJs.includes("FACE_MODELS_CACHE = 'kttt-face-models-v1'"));
+  assert.ok(clientJs.includes('preloadFaceModels'));
+  assert.ok(clientJs.includes('cachedModelFetch'));
 
   // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');

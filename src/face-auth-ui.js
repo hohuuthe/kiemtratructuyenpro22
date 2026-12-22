@@ -1,14 +1,20 @@
 /**
- * Giao diện Modal Camera AI (Đăng ký & Đăng nhập khuôn mặt) cho hệ thống KTTT.
- * Thiết kế độc lập, tương thích iOS Safari (playsinline muted autoplay), Android Chrome/WebView & PC.
- * Không lưu ảnh mặt thô; luôn đóng camera khi hủy, hoàn tất hoặc quá 45 giây.
+ * Giao diện Modal Camera AI siêu tốc (Đăng ký & Đăng nhập khuôn mặt) cho hệ thống KTTT.
+ * - Mở camera, tạo challenge và tải mô hình AI song song (không nối tiếp waterfall).
+ * - Hiển thị tiến độ % tải thực tế ở lần đầu; các lần sau đọc từ Cache API <150ms.
+ * - Mở nhận diện ngay khi tầng nhẹ (0.43 MB gzip) sẵn sàng; trích trước vector_1 trong lúc người dùng nháy mắt.
+ * - MediaPipe (17 MB) KHÔNG chặn khởi động — chỉ nạp nếu đã có sẵn trong cache hoặc khi người dùng đeo kính bấm bật.
+ * - Tương thích iOS Safari (playsinline muted autoplay), Android Chrome/WebView & PC; luôn tắt camera khi đóng.
  */
 import {
   BLINK_CLOSED_MIN,
   BLINK_OPEN_MAX,
   EAR_CLOSED_MAX,
   EAR_OPEN_MIN,
+  FACE_CROP_SIZE,
+  FACE_PROBE_SIZE,
   captureCenterCropSquare,
+  detectFaceLandmarksFast,
   detectFriendlyDeviceLabel,
   estimateBrightness,
   extractFaceDescriptor128,
@@ -16,7 +22,11 @@ import {
   getAverageEarFromLandmarks,
   getBlinkScoreFromMediaPipe,
   isCameraSupported,
+  isFaceRecognitionReady,
+  isMediaPipeCached,
+  isMediaPipeLoading,
   loadFaceApi,
+  loadFaceDetectorFast,
   loadMediaPipeLandmarker,
   normalizedEuclidean,
   stopCameraStream
@@ -26,9 +36,11 @@ let activeModalEl = null;
 let activeStream = null;
 let activeRafId = 0;
 let activeTimeoutId = 0;
+let activeBoostTimerId = 0;
 let activeClosed = false;
 
 const MAX_SCAN_DURATION_MS = 45_000;
+const MEDIAPIPE_OFFER_DELAY_MS = 5_000;
 
 let activeVisibilityHandler = null;
 let activeKeydownHandler = null;
@@ -52,6 +64,10 @@ function cleanupActiveFaceModal() {
   if (activeTimeoutId) {
     clearTimeout(activeTimeoutId);
     activeTimeoutId = 0;
+  }
+  if (activeBoostTimerId) {
+    clearTimeout(activeBoostTimerId);
+    activeBoostTimerId = 0;
   }
   if (activeStream) {
     stopCameraStream(activeStream);
@@ -93,13 +109,22 @@ function createModalShell({ title, subtitle, mode }) {
           <video id="face-ai-video" autoplay playsinline muted class="w-full h-full object-cover scale-x-[-1]"></video>
           <div id="face-ai-loader" class="absolute inset-0 bg-slate-900/80 text-white flex flex-col items-center justify-center p-4 text-center gap-2">
             <div class="w-8 h-8 border-4 border-emerald-400 border-t-transparent rounded-full animate-spin"></div>
-            <p class="text-xs font-semibold">Đang khởi động Camera AI...</p>
+            <p id="face-ai-loader-text" class="text-xs font-semibold">Đang khởi động Camera AI...</p>
+            <div id="face-ai-loader-bar-wrap" class="hidden w-32 h-1.5 bg-white/20 rounded-full overflow-hidden">
+              <div id="face-ai-loader-bar" class="h-full bg-emerald-400 transition-all duration-150" style="width: 0%"></div>
+            </div>
+            <p id="face-ai-loader-sub" class="text-[11px] text-emerald-200/90 leading-tight hidden"></p>
           </div>
         </div>
 
         <div id="face-ai-status-box" class="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-center">
           <p id="face-ai-status-text" class="text-sm font-bold text-emerald-900">Vui lòng chờ giây lát...</p>
           <p id="face-ai-hint-text" class="text-xs text-emerald-700 mt-0.5">Đưa khuôn mặt vào chính giữa khung tròn, đủ ánh sáng.</p>
+          ${mode === 'login' ? `
+          <button type="button" id="face-ai-boost-btn" class="hidden mt-2 text-xs font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer">
+            Đeo kính / khó nháy mắt? Bật cảm biến mắt nâng cao
+          </button>
+          ` : ''}
         </div>
 
         <div id="face-ai-progress-wrap" class="${mode === 'enroll' ? '' : 'hidden'} space-y-1.5">
@@ -196,17 +221,50 @@ function createModalShell({ title, subtitle, mode }) {
     }
   };
 
-  const setLoaderVisible = (visible, text) => {
+  const setLoaderVisible = (visible, text, subText = '') => {
     const loader = overlay.querySelector('#face-ai-loader');
     if (!loader) return;
     loader.classList.toggle('hidden', !visible);
     if (text) {
-      const p = loader.querySelector('p');
+      const p = overlay.querySelector('#face-ai-loader-text');
       if (p) p.textContent = text;
+    }
+    const sub = overlay.querySelector('#face-ai-loader-sub');
+    if (sub) {
+      sub.textContent = subText;
+      sub.classList.toggle('hidden', !subText);
+    }
+    if (!visible) {
+      const barWrap = overlay.querySelector('#face-ai-loader-bar-wrap');
+      barWrap?.classList.add('hidden');
     }
   };
 
-  return { overlay, setStatus, setError, setLoaderVisible };
+  const setLoaderProgress = ({ percent = 0, cached = false } = {}) => {
+    const barWrap = overlay.querySelector('#face-ai-loader-bar-wrap');
+    const bar = overlay.querySelector('#face-ai-loader-bar');
+    const p = overlay.querySelector('#face-ai-loader-text');
+    const sub = overlay.querySelector('#face-ai-loader-sub');
+    if (!barWrap || !bar) return;
+    if (cached && percent >= 95) {
+      barWrap.classList.add('hidden');
+      if (p) p.textContent = 'Đang nạp AI từ bộ nhớ máy...';
+      if (sub) sub.classList.add('hidden');
+      return;
+    }
+    barWrap.classList.remove('hidden');
+    const pct = Math.max(0, Math.min(100, Math.round(percent)));
+    bar.style.width = `${pct}%`;
+    if (p) {
+      p.textContent = cached ? `Đang nạp bộ nhớ máy... ${pct}%` : `Đang tải mô hình AI... ${pct}%`;
+    }
+    if (sub) {
+      sub.textContent = cached ? 'Mở tức thì từ thiết bị' : 'Chỉ tải 1 lần, lần sau mở tức thì';
+      sub.classList.remove('hidden');
+    }
+  };
+
+  return { overlay, setStatus, setError, setLoaderVisible, setLoaderProgress };
 }
 
 async function openFrontCamera(videoEl) {
@@ -249,7 +307,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     throw new Error('Vui lòng đăng nhập trước khi đăng ký khuôn mặt.');
   }
 
-  const { overlay, setStatus, setError, setLoaderVisible } = createModalShell({
+  const { overlay, setStatus, setError, setLoaderVisible, setLoaderProgress } = createModalShell({
     title: 'Đăng ký khuôn mặt AI',
     subtitle: 'Dùng trên mọi thiết bị có camera • Không lưu ảnh thô',
     mode: 'enroll'
@@ -269,13 +327,28 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     if (startBtn) startBtn.disabled = !consentCheckbox.checked;
   });
 
-  setStatus('Đang chuẩn bị camera & mô hình AI...', 'Quá trình tải chỉ diễn ra ở lần đầu tiên.');
+  setStatus('Đang chuẩn bị camera & mô hình AI...', 'Chỉ tải 1 lần đầu trên thiết bị này.');
+
+  let challengePromise = fetch('/api/face/challenge', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + token
+    },
+    body: JSON.stringify({ purpose: 'enroll' })
+  })
+    .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
+    .catch(() => null);
 
   try {
-    await openFrontCamera(videoEl);
-    if (activeClosed) return;
-    setLoaderVisible(true, 'Đang tải mô hình nhận diện AI...');
-    await loadFaceApi();
+    await Promise.all([
+      openFrontCamera(videoEl),
+      loadFaceApi({
+        onProgress: (info) => {
+          if (!activeClosed) setLoaderProgress(info);
+        }
+      })
+    ]);
     if (activeClosed) return;
     setLoaderVisible(false);
     setStatus('Sẵn sàng đăng ký', 'Tích chọn đồng ý bên dưới rồi bấm "Bắt đầu quét".');
@@ -299,17 +372,21 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     ];
 
     try {
-      const challengeRes = await fetch('/api/face/challenge', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token
-        },
-        body: JSON.stringify({ purpose: 'enroll' })
-      });
-      const challengeJson = await challengeRes.json().catch(() => ({}));
-      if (!challengeRes.ok || !challengeJson.challenge) {
-        throw new Error(challengeJson.error || 'Không tạo được phiên đăng ký khuôn mặt.');
+      let challengePayload = challengePromise ? await challengePromise : null;
+      challengePromise = null;
+      if (!challengePayload?.ok || !challengePayload?.json?.challenge) {
+        const challengeRes = await fetch('/api/face/challenge', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + token
+          },
+          body: JSON.stringify({ purpose: 'enroll' })
+        });
+        challengePayload = { ok: challengeRes.ok, json: await challengeRes.json().catch(() => ({})) };
+      }
+      if (!challengePayload.ok || !challengePayload.json?.challenge) {
+        throw new Error(challengePayload.json?.error || 'Không tạo được phiên đăng ký khuôn mặt.');
       }
 
       const workCanvas = document.createElement('canvas');
@@ -324,21 +401,21 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         const idx = capturedVectors.length;
         setStatus(prompts[idx].label, prompts[idx].hint, 'emerald');
 
-        if (!captureCenterCropSquare(videoEl, workCanvas)) {
-          await new Promise((r) => setTimeout(r, 200));
+        if (!captureCenterCropSquare(videoEl, workCanvas, FACE_CROP_SIZE)) {
+          await new Promise((r) => setTimeout(r, 120));
           continue;
         }
         const brightness = estimateBrightness(workCanvas);
         if (brightness < 40) {
           setStatus('Ánh sáng hơi yếu', 'Vui lòng tăng độ sáng màn hình hoặc đứng nơi sáng hơn.', 'amber');
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 220));
           continue;
         }
 
         const extracted = await extractFaceDescriptor128(workCanvas, { inputSize: 224, scoreThreshold: 0.5 });
         if (!extracted) {
           setStatus('Chưa thấy rõ khuôn mặt', prompts[idx].hint, 'amber');
-          await new Promise((r) => setTimeout(r, 300));
+          await new Promise((r) => setTimeout(r, 150));
           continue;
         }
 
@@ -347,12 +424,12 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);
         if (tooSimilarToPrev) {
           setStatus('Hãy xoay nhẹ đầu hoặc đổi góc chút xíu', prompts[idx].hint, 'amber');
-          await new Promise((r) => setTimeout(r, 450));
+          await new Promise((r) => setTimeout(r, 260));
           continue;
         }
         if (differentPerson) {
           setStatus('Khuôn mặt không đồng nhất', 'Vui lòng đảm bảo chỉ có bạn trong khung hình.', 'rose');
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 320));
           continue;
         }
 
@@ -362,7 +439,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
         if (capturedVectors.length < 3) {
           setStatus(`✅ Đã ghi nhận mẫu ${capturedVectors.length}/3`, 'Chuẩn bị góc tiếp theo...', 'emerald');
-          await new Promise((r) => setTimeout(r, 750));
+          await new Promise((r) => setTimeout(r, 420));
         }
       }
 
@@ -376,7 +453,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
           Authorization: 'Bearer ' + token
         },
         body: JSON.stringify({
-          challenge: challengeJson.challenge,
+          challenge: challengePayload.json.challenge,
           consent: true,
           device_label: detectFriendlyDeviceLabel(),
           vectors: capturedVectors
@@ -401,7 +478,10 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 }
 
 /**
- * Mở hộp thoại ĐĂNG NHẬP KHUÔN MẶT AI (MediaPipe nháy mắt + fallback EAR)
+ * Mở hộp thoại ĐĂNG NHẬP KHUÔN MẶT AI siêu tốc:
+ * - Khởi chạy song song: Challenge + Camera + Detector nhẹ (0.43 MB gzip).
+ * - Không bao giờ chặn chờ MediaPipe (17 MB).
+ * - Tự trích trước `vector_1` trong lúc người dùng đang nháy mắt để xác thực gần như tức thì.
  */
 export async function openFaceLoginModal({ username = '', persistent = true, onSuccess }) {
   if (!isCameraSupported()) {
@@ -413,7 +493,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
     ? `Xác thực 1:1 cho @${trimmedUsername}`
     : 'Học sinh / Giáo viên quét trực tiếp (Admin nhập tên đăng nhập trước)';
 
-  const { overlay, setStatus, setError, setLoaderVisible } = createModalShell({
+  const { overlay, setStatus, setError, setLoaderVisible, setLoaderProgress } = createModalShell({
     title: 'Đăng nhập bằng khuôn mặt AI',
     subtitle: modeLabel,
     mode: 'login'
@@ -423,37 +503,90 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
   const closeBtn = overlay.querySelector('#face-ai-close-btn');
   const cancelBtn = overlay.querySelector('#face-ai-cancel-btn');
   const retryBtn = overlay.querySelector('#face-ai-retry-btn');
+  const boostBtn = overlay.querySelector('#face-ai-boost-btn');
 
   closeBtn?.addEventListener('click', cleanupActiveFaceModal);
   cancelBtn?.addEventListener('click', cleanupActiveFaceModal);
 
+  let activeLandmarker = null;
+  let boostClicked = false;
+
+  const activateMediaPipeBoost = async (silent = false) => {
+    if (activeLandmarker || isMediaPipeLoading() || activeClosed) return;
+    if (!silent && boostBtn) {
+      boostBtn.disabled = true;
+      boostBtn.textContent = 'Đang bật cảm biến mắt nâng cao...';
+    }
+    const loaded = await loadMediaPipeLandmarker();
+    if (activeClosed) return;
+    if (loaded) {
+      activeLandmarker = loaded;
+      boostBtn?.classList.add('hidden');
+      if (!silent) {
+        setStatus('Đã bật cảm biến mắt nâng cao', 'Hãy nháy mắt tự nhiên 1 lần để đăng nhập.', 'emerald');
+      }
+    } else if (!silent && boostBtn) {
+      boostBtn.disabled = false;
+      boostBtn.textContent = 'Không bật được cảm biến nâng cao — tiếp tục quét';
+    }
+  };
+
+  boostBtn?.addEventListener('click', () => {
+    boostClicked = true;
+    void activateMediaPipeBoost(false);
+  });
+
   const runLoginScan = async () => {
     setError('');
     retryBtn?.classList.add('hidden');
-    setLoaderVisible(true, 'Đang tải Camera & mô hình AI...');
+    boostBtn?.classList.add('hidden');
+    if (activeBoostTimerId) {
+      clearTimeout(activeBoostTimerId);
+      activeBoostTimerId = 0;
+    }
+    setLoaderVisible(true, 'Đang mở Camera AI...');
     setStatus('Đang chuẩn bị camera...', 'Vui lòng giữ điện thoại / máy tính ổn định.');
 
     try {
-      const challengeRes = await fetch('/api/face/challenge', {
+      // Khởi chạy SONG SONG cả 3 tác vụ để triệt tiêu độ trễ nối tiếp
+      const challengePromise = fetch('/api/face/challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ purpose: 'login', username: trimmedUsername })
+      }).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
+
+      const cameraPromise = activeStream ? Promise.resolve(activeStream) : openFrontCamera(videoEl);
+
+      // Tải nền toàn bộ model (detector + ResNet-34); chờ tầng nhẹ (0.43 MB) xong là mở camera quét ngay
+      const fullModelPromise = loadFaceApi({
+        onProgress: (info) => {
+          if (!activeClosed && !isFaceRecognitionReady()) {
+            setLoaderProgress(info);
+          }
+        }
       });
-      const challengeJson = await challengeRes.json().catch(() => ({}));
+      fullModelPromise.catch(() => {});
+
+      const detectorPromise = loadFaceDetectorFast({
+        onProgress: (info) => {
+          if (!activeClosed) setLoaderProgress(info);
+        }
+      });
+
+      const [challengeRes] = await Promise.all([challengePromise, cameraPromise, detectorPromise]);
+      if (activeClosed) return;
+
+      const challengeJson = challengeRes.json || {};
       if (!challengeRes.ok || !challengeJson.challenge) {
         throw new Error(challengeJson.error || 'Tính năng đăng nhập khuôn mặt hiện chưa sẵn sàng.');
       }
 
-      if (!activeStream) {
-        await openFrontCamera(videoEl);
-      }
-      if (activeClosed) return;
-
-      const [, landmarker] = await Promise.all([
-        loadFaceApi(),
-        loadMediaPipeLandmarker()
-      ]);
-      if (activeClosed) return;
+      // Nếu thiết bị đã cache sẵn MediaPipe thì gắn âm thầm (0 tốn băng thông)
+      void isMediaPipeCached().then((cached) => {
+        if (cached && !activeClosed && !activeLandmarker) {
+          void activateMediaPipeBoost(true);
+        }
+      });
 
       setLoaderVisible(false);
 
@@ -467,31 +600,58 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
       let lastMediaPipeTs = 0;
       const startedAt = Date.now();
       let processing = false;
+      let pendingExt1Promise = null;
+      let preExtractScheduled = false;
 
       if (activeTimeoutId) clearTimeout(activeTimeoutId);
       activeTimeoutId = setTimeout(() => {
         if (activeClosed || step === 'done') return;
         step = 'done';
+        boostBtn?.classList.add('hidden');
         setStatus('Hết thời gian chờ quét', 'Vui lòng bấm Thử lại hoặc đăng nhập bằng mật khẩu.', 'amber');
         setError('Chưa phát hiện thao tác nháy mắt trong 45 giây.');
         retryBtn?.classList.remove('hidden');
       }, MAX_SCAN_DURATION_MS);
 
+      activeBoostTimerId = setTimeout(() => {
+        if (activeClosed || step === 'done' || activeLandmarker || boostClicked) return;
+        boostBtn?.classList.remove('hidden');
+      }, MEDIAPIPE_OFFER_DELAY_MS);
+
       setStatus('Nhìn thẳng vào camera', 'Giữ mắt mở bình thường trong khung tròn.', 'emerald');
+
+      const schedulePreExtract1 = () => {
+        if (preExtractScheduled || activeClosed) return;
+        preExtractScheduled = true;
+        pendingExt1Promise = fullModelPromise
+          .then(() => {
+            if (activeClosed) return null;
+            return extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.45 });
+          })
+          .catch(() => null);
+      };
 
       const finishWithVectors = async () => {
         step = 'done';
+        boostBtn?.classList.add('hidden');
         if (activeTimeoutId) {
           clearTimeout(activeTimeoutId);
           activeTimeoutId = 0;
         }
-        setLoaderVisible(true, 'Đang xác minh khuôn mặt trên máy chủ...');
-        setStatus('Đang kiểm tra bảo mật...', 'Tuyệt đối không rời khỏi màn hình.');
+        if (activeBoostTimerId) {
+          clearTimeout(activeBoostTimerId);
+          activeBoostTimerId = 0;
+        }
+        setLoaderVisible(true, 'Đang xác minh khuôn mặt...');
+        setStatus('Đang kiểm tra bảo mật...', 'Vui lòng giữ nguyên trong giây lát.');
 
-        const [ext1, ext2] = await Promise.all([
-          extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.45 }),
-          extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.45 })
-        ]);
+        await fullModelPromise;
+
+        // Tái sử dụng vector_1 đã trích trước trong lúc người dùng nháy mắt -> cắt đôi thời gian chờ!
+        const ext1 =
+          (pendingExt1Promise ? await pendingExt1Promise : null) ||
+          (await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.45 }));
+        const ext2 = await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.45 });
 
         if (!ext1 || !ext2) {
           throw new Error('Không trích xuất đủ nét khuôn mặt. Vui lòng tăng ánh sáng và thử lại.');
@@ -525,58 +685,67 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
           processing = true;
           try {
             const nowMs = performance.now();
-            if (landmarker) {
-              if (videoEl.currentTime !== lastVideoTime) {
-                lastVideoTime = videoEl.currentTime;
+            if (videoEl.currentTime !== lastVideoTime) {
+              lastVideoTime = videoEl.currentTime;
+
+              if (activeLandmarker) {
                 const ts = Math.max(nowMs, lastMediaPipeTs + 1);
                 lastMediaPipeTs = ts;
-                const result = landmarker.detectForVideo(videoEl, ts);
+                const result = activeLandmarker.detectForVideo(videoEl, ts);
                 const hasFace = Boolean(result?.faceLandmarks?.length > 0);
                 if (!hasFace) {
                   setStatus('Đưa khuôn mặt vào khung tròn', 'Giữ mặt chính diện và đủ ánh sáng.', 'amber');
                 } else {
                   const blink = getBlinkScoreFromMediaPipe(result);
-                  if (step === 'wait_open_1' && blink < BLINK_OPEN_MAX && Date.now() - startedAt > 350) {
-                    if (captureCenterCropSquare(videoEl, canvas1)) {
+                  if (step === 'wait_open_1' && blink < BLINK_OPEN_MAX && Date.now() - startedAt > 250) {
+                    if (captureCenterCropSquare(videoEl, canvas1, FACE_CROP_SIZE)) {
                       if (estimateBrightness(canvas1) < 38) {
                         setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nháy mắt.', 'amber');
                       } else {
                         step = 'wait_blink';
                         setStatus('Hãy NHÁY MẮT 1 lần 😉', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
+                        schedulePreExtract1();
                       }
                     }
                   } else if (step === 'wait_blink' && blink >= BLINK_CLOSED_MIN) {
                     blinkClosedSeenAt = Date.now();
                     step = 'wait_open_2';
-                    setStatus('Tốt lắm! Mở mắt ra...', 'Đang chụp khung hình xác nhận.', 'emerald');
-                  } else if (step === 'wait_open_2' && blink < BLINK_OPEN_MAX && Date.now() - blinkClosedSeenAt > 120) {
-                    if (captureCenterCropSquare(videoEl, canvas2)) {
+                    setStatus('Tốt lắm! Mở mắt ra...', 'Đang hoàn tất xác thực.', 'emerald');
+                  } else if (step === 'wait_open_2' && blink < BLINK_OPEN_MAX && Date.now() - blinkClosedSeenAt > 100) {
+                    if (captureCenterCropSquare(videoEl, canvas2, FACE_CROP_SIZE)) {
                       await finishWithVectors();
                       return;
                     }
                   }
                 }
-              }
-            } else {
-              // Fallback EAR 68 điểm nếu thiết bị không chạy được MediaPipe WASM
-              if (captureCenterCropSquare(videoEl, probeCanvas)) {
-                const det = await extractFaceDescriptor128(probeCanvas, { inputSize: 160, scoreThreshold: 0.45 });
-                if (!det) {
-                  setStatus('Đưa khuôn mặt vào khung tròn', 'Chưa nhận thấy rõ khuôn mặt.', 'amber');
-                } else {
-                  const ear = getAverageEarFromLandmarks(det.landmarks);
-                  if (step === 'wait_open_1' && ear > EAR_OPEN_MIN && Date.now() - startedAt > 350) {
-                    captureCenterCropSquare(videoEl, canvas1);
-                    step = 'wait_blink';
-                    setStatus('Hãy NHÁY MẮT 1 lần 😉', 'Nhắm mắt tự nhiên rồi mở ra.', 'amber');
-                  } else if (step === 'wait_blink' && ear < EAR_CLOSED_MAX) {
-                    blinkClosedSeenAt = Date.now();
-                    step = 'wait_open_2';
-                    setStatus('Tốt lắm! Mở mắt ra...', 'Đang chụp khung hình xác nhận.', 'emerald');
-                  } else if (step === 'wait_open_2' && ear > EAR_OPEN_MIN && Date.now() - blinkClosedSeenAt > 120) {
-                    captureCenterCropSquare(videoEl, canvas2);
-                    await finishWithVectors();
-                    return;
+              } else {
+                // Luồng mặc định siêu nhanh: chỉ chạy TinyFaceDetector + Landmark68 (~0.43 MB gzip, không chạy ResNet-34 mỗi frame)
+                if (captureCenterCropSquare(videoEl, probeCanvas, FACE_PROBE_SIZE)) {
+                  const det = await detectFaceLandmarksFast(probeCanvas, { inputSize: 160, scoreThreshold: 0.45 });
+                  if (!det) {
+                    setStatus('Đưa khuôn mặt vào khung tròn', 'Chưa nhận thấy rõ khuôn mặt.', 'amber');
+                  } else {
+                    const ear = getAverageEarFromLandmarks(det.landmarks);
+                    if (step === 'wait_open_1' && ear > EAR_OPEN_MIN && Date.now() - startedAt > 250) {
+                      if (captureCenterCropSquare(videoEl, canvas1, FACE_CROP_SIZE)) {
+                        if (estimateBrightness(canvas1) < 38) {
+                          setStatus('Ánh sáng hơi yếu', 'Vui lòng đứng nơi sáng hơn rồi nháy mắt.', 'amber');
+                        } else {
+                          step = 'wait_blink';
+                          setStatus('Hãy NHÁY MẮT 1 lần 😉', 'Chớp mắt tự nhiên rồi mở ra để xác thực người thật.', 'amber');
+                          schedulePreExtract1();
+                        }
+                      }
+                    } else if (step === 'wait_blink' && ear < EAR_CLOSED_MAX) {
+                      blinkClosedSeenAt = Date.now();
+                      step = 'wait_open_2';
+                      setStatus('Tốt lắm! Mở mắt ra...', 'Đang hoàn tất xác thực.', 'emerald');
+                    } else if (step === 'wait_open_2' && ear > EAR_OPEN_MIN && Date.now() - blinkClosedSeenAt > 100) {
+                      if (captureCenterCropSquare(videoEl, canvas2, FACE_CROP_SIZE)) {
+                        await finishWithVectors();
+                        return;
+                      }
+                    }
                   }
                 }
               }
@@ -585,6 +754,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
             if (!activeClosed) {
               step = 'done';
               setLoaderVisible(false);
+              boostBtn?.classList.add('hidden');
               setError(loopErr?.message || 'Xác thực khuôn mặt thất bại.');
               setStatus('Chưa thể đăng nhập bằng khuôn mặt', 'Bạn có thể thử lại hoặc dùng mật khẩu.', 'rose');
               retryBtn?.classList.remove('hidden');
@@ -603,6 +773,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
     } catch (err) {
       if (activeClosed) return;
       setLoaderVisible(false);
+      boostBtn?.classList.add('hidden');
       setError(formatFriendlyCameraError(err));
       setStatus('Không thể đăng nhập bằng khuôn mặt', 'Vui lòng thử lại hoặc đăng nhập bằng mật khẩu.', 'rose');
       retryBtn?.classList.remove('hidden');

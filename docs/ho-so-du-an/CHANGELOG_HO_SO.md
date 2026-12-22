@@ -38,6 +38,22 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.16-FACE-TURBO-LOAD` (Tăng tốc toàn diện tải mô hình AI và xử lý Camera AI)
+- **Phân loại:** `Cập nhật (Update) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Tối ưu tầng nạp mô hình và vòng lặp nhận diện Camera AI; giữ nguyên 100% ngưỡng so khớp L2, cơ chế chống ảnh tĩnh và kiểm tra server-side)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Sửa lỗi gốc trong Service Worker (`public/sw.js`):** Trước đây `/models/*` bị xử lý network-first như tài nguyên tĩnh nên trình duyệt tải lại toàn bộ 24.7 MB mỗi lần mở camera. Nay tách riêng cache `kttt-face-models-v1` (bảo toàn qua `activate`, **không** precache trong `STATIC_PRECACHE`) và phục vụ **Cache-First** (`<150ms` ở các lần sau).
+  - **Bỏ chặn chờ MediaPipe 17 MB (raw ~16.7 MB / gzip ~6.85 MB):** Mở camera, tạo `challenge` và tải mô hình **song song** (`Promise.all`); chỉ chờ tầng detector nhẹ (`tiny_face_detector` + `face_landmark_68`, **0.43 MB gzip**) để hiển thị camera và bắt đầu quét ngay lập tức. MediaPipe chỉ tự gắn khi đã có sẵn trong Cache API hoặc khi người dùng đeo kính chủ động bấm nút bật sau 5 giây.
+  - **Cache API + thanh tiến độ `%` + WebGL warm-up (`src/face-auth-client.js`):** Monkey-patch `fetch` của `@vladmandic/face-api` qua `cachedModelFetch` (`ReadableStream` báo `%` thực tế), chủ động chọn backend `webgl` + warm-up shader một lần, tách hàm siêu nhẹ `detectFaceLandmarksFast` (chỉ chạy TinyFaceDetector + Landmark68 thay vì ResNet-34 trên từng khung hình).
+  - **Trích trước `vector_1` trong lúc nháy mắt (`src/face-auth-ui.js`):** Ngay khi người dùng nhìn thẳng xong (`wait_open_1`), lập tức trích `vector_1` ở nền trong lúc họ đọc hướng dẫn nháy mắt; giảm thời gian chờ sau nháy mắt xuống gần một nửa. Rút gọn nhịp nghỉ khi đăng ký 3 mẫu.
+  - **Tải trước thông minh 0 ms ảnh hưởng trang thường (`src/main.js`):** Chỉ gọi `preloadFaceModels()` âm thầm khi người dùng bấm sang tab **Khuôn mặt AI** hoặc mở **Thông tin tài khoản** (khi `face_login_enabled = 1`), bỏ qua nếu bật `saveData` hoặc mạng `2g`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `public/sw.js`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.15-FACE-LOGIN-COMPACT` (Rút gọn giao diện đăng nhập khuôn mặt AI)
 - **Phân loại:** `Cập nhật (Update) / UX`
 - **Mức độ rủi ro:** `P3` (Chỉnh sửa hiển thị văn bản/icon trong hộp thoại đăng nhập; không đổi logic xác thực)

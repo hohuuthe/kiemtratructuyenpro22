@@ -1,21 +1,208 @@
 /**
- * Client Camera AI 2 tầng (Lazy-Load) cho hệ thống KTTT:
- * - Tầng 1: MediaPipe FaceLandmarker (nháy mắt thật 30–60 fps, tự fallback EAR 68 điểm nếu máy yếu)
- * - Tầng 2: @vladmandic/face-api (ResNet-34) trích vector 128 chiều từ khung 256×256
+ * Client Camera AI 2 tầng siêu tốc (Lazy-Load + Cache API + Progressive + WebGL Warm-up)
+ * cho hệ thống KTTT:
+ * - Tầng nhanh (0.43 MB gzip): TinyFaceDetector + FaceLandmark68 -> mở khung nhận diện & nháy mắt EAR gần như tức thì
+ * - Tầng định danh (3.86 MB gzip): ResNet-34 trích vector 128 chiều -> tải song song, warm-up WebGL & trích trước vector_1 trong lúc người dùng đang nháy mắt
+ * - Tầng bổ trợ (tùy chọn, không bao giờ chặn khởi động): MediaPipe FaceLandmarker blendshape (chỉ nạp sẵn khi đã có trong Cache API hoặc khi người dùng đeo kính bấm bật)
  *
- * Chỉ nạp model khi người dùng bấm mở camera -> 0 ms ảnh hưởng tốc độ tải trang bình thường.
+ * Chỉ nạp khi người dùng mở tab/mục khuôn mặt -> 0 ms ảnh hưởng tốc độ tải trang bình thường.
  * Không lưu ảnh mặt thô; luôn tắt track camera triệt để khi đóng modal.
  */
 
-let faceApiModulePromise = null;
-let faceApiModelsReady = false;
-let mediaPipeLandmarkerPromise = null;
-
+export const FACE_MODELS_CACHE = 'kttt-face-models-v1';
 export const FACE_CROP_SIZE = 256;
+export const FACE_PROBE_SIZE = 160;
 export const BLINK_OPEN_MAX = 0.30;
 export const BLINK_CLOSED_MIN = 0.42;
 export const EAR_CLOSED_MAX = 0.22;
 export const EAR_OPEN_MIN = 0.25;
+
+// Tổng kích thước thật (bytes) của 3 file .bin face-api để hiển thị tiến độ % chính xác
+const FACE_API_TOTAL_BYTES = 193321 + 356840 + 6444032; // ~6.67 MB raw (~4.29 MB gzip)
+
+let faceApiModulePromise = null;
+let faceApiBackendReady = false;
+let faceApiPatchedFetch = false;
+let faceApiDetectorPromise = null;
+let faceApiDetectorReady = false;
+let faceApiRecognitionPromise = null;
+let faceApiModelsReady = false;
+let faceApiWarmupPromise = null;
+let mediaPipeLandmarkerPromise = null;
+let mediaPipeLoading = false;
+
+const progressListeners = new Set();
+const loadedBytesByUrl = new Map();
+let lastProgressPayload = { percent: 0, loadedBytes: 0, totalBytes: FACE_API_TOTAL_BYTES, cached: false };
+
+function emitProgress(payload) {
+  lastProgressPayload = payload;
+  for (const listener of progressListeners) {
+    try {
+      listener(payload);
+    } catch {}
+  }
+}
+
+function subscribeProgress(listener) {
+  if (typeof listener !== 'function') return () => {};
+  progressListeners.add(listener);
+  if (lastProgressPayload.percent > 0) {
+    try {
+      listener(lastProgressPayload);
+    } catch {}
+  }
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+function getModelTotalLoaded() {
+  let sum = 0;
+  for (const val of loadedBytesByUrl.values()) sum += val;
+  return sum;
+}
+
+function normalizeModelCacheKey(input) {
+  const raw = typeof input === 'string' ? input : input?.url || '';
+  if (!raw) return '';
+  try {
+    const u = new URL(raw, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    return u.pathname;
+  } catch {
+    return raw;
+  }
+}
+
+function isModelAssetUrl(input) {
+  const key = normalizeModelCacheKey(input);
+  return key.startsWith('/models/');
+}
+
+async function openFaceModelsCache() {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  try {
+    return await window.caches.open(FACE_MODELS_CACHE);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch ưu tiên Cache API bền vững (`kttt-face-models-v1`) + đo tiến độ tải thực tế qua ReadableStream.
+ * Nếu cache lỗi hoặc chưa có, tự động tải từ mạng (force-cache) và lưu vào Cache API cho lần sau <150ms.
+ */
+async function cachedModelFetch(input, init) {
+  if (!isModelAssetUrl(input)) {
+    return fetch(input, init);
+  }
+
+  const cacheKey = normalizeModelCacheKey(input);
+  const isBinWeight = cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin');
+  const cache = await openFaceModelsCache();
+
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit && hit.ok) {
+        if (isBinWeight) {
+          const lenHeader = Number(hit.headers.get('content-length') || 0);
+          const buf = await hit.arrayBuffer();
+          const byteLen = buf.byteLength || lenHeader;
+          if (byteLen > 0) {
+            loadedBytesByUrl.set(cacheKey, byteLen);
+            const loaded = getModelTotalLoaded();
+            emitProgress({
+              percent: Math.min(99, Math.round((loaded / FACE_API_TOTAL_BYTES) * 100)),
+              loadedBytes: loaded,
+              totalBytes: FACE_API_TOTAL_BYTES,
+              cached: true
+            });
+            return new Response(buf, {
+              status: hit.status,
+              statusText: hit.statusText,
+              headers: hit.headers
+            });
+          }
+          // Cache rỗng/hỏng -> xóa và tải lại
+          await cache.delete(cacheKey).catch(() => {});
+        } else {
+          return hit.clone();
+        }
+      }
+    } catch {
+      // Bỏ qua lỗi đọc cache, rơi về tải mạng
+    }
+  }
+
+  const res = await fetch(input, { ...init, cache: 'force-cache' });
+  if (!res.ok) return res;
+
+  if (!isBinWeight || !res.body || typeof res.body.getReader !== 'function') {
+    if (cache) {
+      try {
+        await cache.put(cacheKey, res.clone());
+      } catch {}
+    }
+    return res;
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let received = 0;
+  let lastEmitTs = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength) {
+      chunks.push(value);
+      received += value.byteLength;
+      loadedBytesByUrl.set(cacheKey, received);
+      const now = performance.now();
+      if (now - lastEmitTs > 80) {
+        lastEmitTs = now;
+        const loaded = getModelTotalLoaded();
+        emitProgress({
+          percent: Math.min(99, Math.round((loaded / FACE_API_TOTAL_BYTES) * 100)),
+          loadedBytes: loaded,
+          totalBytes: FACE_API_TOTAL_BYTES,
+          cached: false
+        });
+      }
+    }
+  }
+
+  const combined = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const headers = new Headers(res.headers);
+  headers.set('Content-Length', String(received));
+
+  if (cache && received > 0) {
+    try {
+      await cache.put(cacheKey, new Response(combined.slice(0).buffer, { status: 200, headers }));
+    } catch {}
+  }
+
+  const totalLoaded = getModelTotalLoaded();
+  emitProgress({
+    percent: Math.min(99, Math.round((totalLoaded / FACE_API_TOTAL_BYTES) * 100)),
+    loadedBytes: totalLoaded,
+    totalBytes: FACE_API_TOTAL_BYTES,
+    cached: false
+  });
+
+  return new Response(combined.buffer, {
+    status: res.status,
+    statusText: res.statusText,
+    headers
+  });
+}
 
 export function isCameraSupported() {
   return Boolean(
@@ -26,30 +213,235 @@ export function isCameraSupported() {
   );
 }
 
-export async function loadFaceApi() {
-  try {
-    if (!faceApiModulePromise) {
-      faceApiModulePromise = import('@vladmandic/face-api');
+export function isFaceRecognitionReady() {
+  return faceApiModelsReady;
+}
+
+export function isFaceDetectorReady() {
+  return faceApiDetectorReady;
+}
+
+async function ensureFaceApiInstance() {
+  if (!faceApiModulePromise) {
+    faceApiModulePromise = import('@vladmandic/face-api');
+  }
+  const faceapi = await faceApiModulePromise;
+
+  if (!faceApiPatchedFetch && typeof faceapi?.env?.monkeyPatch === 'function') {
+    faceapi.env.monkeyPatch({ fetch: cachedModelFetch });
+    faceApiPatchedFetch = true;
+  }
+
+  if (!faceApiBackendReady && faceapi?.tf) {
+    try {
+      if (faceapi.tf.getBackend && faceapi.tf.getBackend() !== 'webgl' && typeof faceapi.tf.setBackend === 'function') {
+        await faceapi.tf.setBackend('webgl').catch(() => faceapi.tf.setBackend('cpu'));
+      }
+      if (typeof faceapi.tf.ready === 'function') {
+        await faceapi.tf.ready();
+      }
+    } catch {
+      try {
+        await faceapi.tf.setBackend('cpu');
+        await faceapi.tf.ready();
+      } catch {}
     }
-    const faceapi = await faceApiModulePromise;
-    if (!faceApiModelsReady) {
-      await Promise.all([
-        faceapi.nets.tinyFaceDetector.loadFromUri('/models/face_api'),
-        faceapi.nets.faceLandmark68Net.loadFromUri('/models/face_api'),
-        faceapi.nets.faceRecognitionNet.loadFromUri('/models/face_api')
-      ]);
-      faceApiModelsReady = true;
+    faceApiBackendReady = true;
+  }
+
+  return faceapi;
+}
+
+/**
+ * Chạy 1 lượt warm-up siêu nhẹ để WebGL biên dịch shader ngay trong lúc chờ người dùng nhìn/nháy mắt.
+ */
+function triggerWarmup(faceapi) {
+  if (faceApiWarmupPromise || typeof document === 'undefined') return faceApiWarmupPromise;
+  faceApiWarmupPromise = (async () => {
+    try {
+      const dummy = document.createElement('canvas');
+      dummy.width = 160;
+      dummy.height = 160;
+      const ctx = dummy.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#808080';
+        ctx.fillRect(0, 0, 160, 160);
+      }
+      if (faceapi.nets.tinyFaceDetector.isLoaded) {
+        await faceapi.detectSingleFace(
+          dummy,
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.9 })
+        ).catch(() => {});
+      }
+      if (faceapi.nets.faceRecognitionNet.isLoaded && typeof faceapi.computeFaceDescriptor === 'function') {
+        const recDummy = document.createElement('canvas');
+        recDummy.width = 150;
+        recDummy.height = 150;
+        await faceapi.computeFaceDescriptor(recDummy).catch(() => {});
+      }
+    } catch {}
+  })();
+  return faceApiWarmupPromise;
+}
+
+/**
+ * Nạp nhanh tầng nhận diện khuôn mặt & 68 điểm mắt (~0.43 MB gzip).
+ * Cho phép hiển thị camera & theo dõi nháy mắt EAR ngay lập tức trong khi ResNet-34 tải song song!
+ */
+export async function loadFaceDetectorFast({ onProgress } = {}) {
+  const unsubscribe = subscribeProgress(onProgress);
+  try {
+    const faceapi = await ensureFaceApiInstance();
+    if (!faceApiDetectorReady) {
+      if (!faceApiDetectorPromise) {
+        faceApiDetectorPromise = Promise.all([
+          faceapi.nets.tinyFaceDetector.isLoaded
+            ? Promise.resolve()
+            : faceapi.nets.tinyFaceDetector.loadFromUri('/models/face_api'),
+          faceapi.nets.faceLandmark68Net.isLoaded
+            ? Promise.resolve()
+            : faceapi.nets.faceLandmark68Net.loadFromUri('/models/face_api')
+        ])
+          .then(() => {
+            faceApiDetectorReady = true;
+          })
+          .catch((err) => {
+            faceApiDetectorPromise = null;
+            faceApiDetectorReady = false;
+            throw err;
+          });
+      }
+      await faceApiDetectorPromise;
     }
     return faceapi;
   } catch (err) {
     faceApiModulePromise = null;
-    faceApiModelsReady = false;
+    faceApiPatchedFetch = false;
+    faceApiBackendReady = false;
+    faceApiDetectorPromise = null;
+    faceApiDetectorReady = false;
     throw err;
+  } finally {
+    unsubscribe();
   }
 }
 
+/**
+ * Nạp song song cả tầng detector (~0.43 MB gzip) lẫn ResNet-34 (~3.86 MB gzip) + warm-up WebGL.
+ * Chỉ tải 1 lần duy nhất mỗi thiết bị (lưu bền vững trong Cache API `kttt-face-models-v1`).
+ */
+export async function loadFaceApi({ onProgress, skipWarmup = false } = {}) {
+  const unsubscribe = subscribeProgress(onProgress);
+  try {
+    const faceapi = await ensureFaceApiInstance();
+    if (!faceApiModelsReady) {
+      const detectorTask = faceApiDetectorReady
+        ? Promise.resolve()
+        : (faceApiDetectorPromise ||= Promise.all([
+            faceapi.nets.tinyFaceDetector.isLoaded
+              ? Promise.resolve()
+              : faceapi.nets.tinyFaceDetector.loadFromUri('/models/face_api'),
+            faceapi.nets.faceLandmark68Net.isLoaded
+              ? Promise.resolve()
+              : faceapi.nets.faceLandmark68Net.loadFromUri('/models/face_api')
+          ])
+            .then(() => {
+              faceApiDetectorReady = true;
+            })
+            .catch((err) => {
+              faceApiDetectorPromise = null;
+              faceApiDetectorReady = false;
+              throw err;
+            }));
+
+      const recognitionTask = faceApiRecognitionPromise ||= (
+        faceapi.nets.faceRecognitionNet.isLoaded
+          ? Promise.resolve()
+          : faceapi.nets.faceRecognitionNet.loadFromUri('/models/face_api')
+      ).catch((err) => {
+        faceApiRecognitionPromise = null;
+        throw err;
+      });
+
+      await Promise.all([detectorTask, recognitionTask]);
+      faceApiModelsReady = true;
+      emitProgress({
+        percent: 100,
+        loadedBytes: FACE_API_TOTAL_BYTES,
+        totalBytes: FACE_API_TOTAL_BYTES,
+        cached: lastProgressPayload.cached
+      });
+    }
+    if (!skipWarmup) {
+      void triggerWarmup(faceapi);
+    }
+    return faceapi;
+  } catch (err) {
+    loadedBytesByUrl.clear();
+    faceApiModulePromise = null;
+    faceApiPatchedFetch = false;
+    faceApiBackendReady = false;
+    faceApiDetectorPromise = null;
+    faceApiDetectorReady = false;
+    faceApiRecognitionPromise = null;
+    faceApiModelsReady = false;
+    faceApiWarmupPromise = null;
+    throw err;
+  } finally {
+    unsubscribe();
+  }
+}
+
+/**
+ * Tải trước âm thầm trong nền khi người dùng mở tab "Khuôn mặt AI" hoặc hộp thoại Tài khoản.
+ * Bỏ qua nếu máy bật chế độ Tiết kiệm dữ liệu (Save-Data) hoặc mạng quá chậm (2g).
+ */
+export function preloadFaceModels() {
+  if (typeof window === 'undefined' || !isCameraSupported() || faceApiModelsReady) return;
+  try {
+    const conn = navigator.connection;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+  } catch {}
+  const kick = () => {
+    loadFaceApi({ skipWarmup: false }).catch(() => {});
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(kick, { timeout: 600 });
+  } else {
+    setTimeout(kick, 80);
+  }
+}
+
+/**
+ * Kiểm tra xem mô hình MediaPipe đã được lưu sẵn trên thiết bị chưa (0 tốn băng thông).
+ */
+export async function isMediaPipeCached() {
+  const cache = await openFaceModelsCache();
+  if (!cache) return false;
+  try {
+    const [taskHit, wasmHit] = await Promise.all([
+      cache.match('/models/mediapipe/face_landmarker.task'),
+      cache.match('/models/mediapipe_wasm/vision_wasm_internal.wasm')
+    ]);
+    return Boolean(taskHit && wasmHit);
+  } catch {
+    return false;
+  }
+}
+
+export function isMediaPipeLoading() {
+  return mediaPipeLoading;
+}
+
+/**
+ * Nạp MediaPipe FaceLandmarker theo yêu cầu (tùy chọn hỗ trợ kính cận / nháy mắt tinh vi).
+ * Không bao giờ chặn luồng khởi động camera chính vì gói WASM+Task nặng ~17 MB raw (~6.8 MB gzip).
+ */
 export async function loadMediaPipeLandmarker() {
   if (mediaPipeLandmarkerPromise) return mediaPipeLandmarkerPromise;
+  mediaPipeLoading = true;
   mediaPipeLandmarkerPromise = (async () => {
     try {
       const visionPkg = await import('@mediapipe/tasks-vision');
@@ -79,6 +471,8 @@ export async function loadMediaPipeLandmarker() {
     } catch {
       mediaPipeLandmarkerPromise = null;
       return null;
+    } finally {
+      mediaPipeLoading = false;
     }
   })();
   return mediaPipeLandmarkerPromise;
@@ -113,16 +507,16 @@ export function getAverageEarFromLandmarks(landmarks) {
   return (left + right) / 2;
 }
 
-export function captureCenterCropSquare(video, targetCanvas) {
+export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SIZE) {
   if (!video || !targetCanvas || !video.videoWidth || !video.videoHeight) return false;
   const side = Math.min(video.videoWidth, video.videoHeight);
   const sx = (video.videoWidth - side) / 2;
   const sy = (video.videoHeight - side) / 2;
-  targetCanvas.width = FACE_CROP_SIZE;
-  targetCanvas.height = FACE_CROP_SIZE;
+  if (targetCanvas.width !== size) targetCanvas.width = size;
+  if (targetCanvas.height !== size) targetCanvas.height = size;
   const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return false;
-  ctx.drawImage(video, sx, sy, side, side, 0, 0, FACE_CROP_SIZE, FACE_CROP_SIZE);
+  ctx.drawImage(video, sx, sy, side, side, 0, 0, size, size);
   return true;
 }
 
@@ -134,7 +528,6 @@ export function estimateBrightness(canvas) {
     const data = ctx.getImageData(0, 0, width, height).data;
     let total = 0;
     let count = 0;
-    // Lấy mẫu thưa để siêu nhanh
     for (let i = 0; i < data.length; i += 64) {
       total += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
       count++;
@@ -145,8 +538,30 @@ export function estimateBrightness(canvas) {
   }
 }
 
+/**
+ * Phát hiện mặt & 68 điểm mắt siêu nhanh (KHÔNG chạy ResNet-34).
+ * Nhanh hơn ~15–20 lần so với gọi `extractFaceDescriptor128` trên từng khung hình!
+ */
+export async function detectFaceLandmarksFast(canvas, options = {}) {
+  const faceapi = await loadFaceDetectorFast();
+  const det = await faceapi
+    .detectSingleFace(
+      canvas,
+      new faceapi.TinyFaceDetectorOptions({
+        inputSize: options.inputSize || 160,
+        scoreThreshold: options.scoreThreshold || 0.45
+      })
+    )
+    .withFaceLandmarks();
+  if (!det || !det.landmarks) return null;
+  return {
+    landmarks: det.landmarks,
+    score: det.detection?.score ?? 0
+  };
+}
+
 export async function extractFaceDescriptor128(canvas, options = {}) {
-  const faceapi = await loadFaceApi();
+  const faceapi = await loadFaceApi({ skipWarmup: true });
   const det = await faceapi
     .detectSingleFace(
       canvas,

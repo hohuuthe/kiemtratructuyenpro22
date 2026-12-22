@@ -2169,6 +2169,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             }
             if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 || currentUser?.role === 'admin') {
                 void window.refreshMyFaceStatus?.();
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
             }
         }
 
@@ -2663,6 +2664,9 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 faceTab.className = isFace
                     ? 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer bg-white text-indigo-700 shadow-sm'
                     : 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700';
+            }
+            if (isFace && Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1) {
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
             }
         };
 

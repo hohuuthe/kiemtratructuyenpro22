@@ -1,6 +1,7 @@
 // Service Worker for HỆ THỐNG KIỂM TRA TRỰC TUYẾN
 // v5: Hỗ trợ đầy đủ PWA Android/iOS + Web Push Notification (push, notificationclick, pushsubscriptionchange, App Badge & Cold-Start recovery)
 const CACHE_NAME = 'online-exam-system-v5';
+const FACE_MODELS_CACHE = 'kttt-face-models-v1';
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
@@ -187,7 +188,7 @@ self.addEventListener('activate', (event) => {
       .then((cacheNames) =>
         Promise.all(
           cacheNames
-            .filter((name) => name !== CACHE_NAME)
+            .filter((name) => name !== CACHE_NAME && name !== FACE_MODELS_CACHE)
             .map((name) => caches.delete(name))
         )
       )
@@ -473,6 +474,22 @@ self.addEventListener('fetch', (event) => {
             }
           );
         })
+    );
+    return;
+  }
+
+  // Mô hình AI bất biến (không precache trong install): Cache-First tuyệt đối để mở lại <150ms.
+  if (url.origin === self.location.origin && url.pathname.startsWith('/models/')) {
+    event.respondWith(
+      caches.open(FACE_MODELS_CACHE).then(async (cache) => {
+        const cached = await cache.match(url.pathname);
+        if (cached && cached.ok) return cached;
+        const networkResponse = await fetch(request, { cache: 'force-cache' });
+        if (networkResponse && networkResponse.ok) {
+          cache.put(url.pathname, networkResponse.clone()).catch(() => {});
+        }
+        return networkResponse;
+      })
     );
     return;
   }
