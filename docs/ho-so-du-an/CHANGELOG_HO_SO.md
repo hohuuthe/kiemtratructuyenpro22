@@ -38,6 +38,23 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.22-FACE-EXTRACT-SAFE-FALLBACK` (Khắc phục đứng ở "Đang phân tích mẫu 1/3..." do kẹt WebGL sau MediaPipe)
+- **Phân loại:** `Sửa lỗi (Fix) / Độ tin cậy (Reliability)`
+- **Mức độ rủi ro:** `P1` (Bảo vệ quá trình trích xuất vector 128-D cho cả Đăng ký lẫn Đăng nhập khuôn mặt AI; giữ nguyên 100% độ tương thích vector và kiểm tra bảo mật phía máy chủ)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Bằng chứng xác nhận từ người dùng:** Ở `v1.0.21`, pha chụp 3 góc MediaPipe đã vượt qua nhanh và dừng đúng ở `Đang phân tích mẫu 1/3...` — tức ngay bên trong `extractFaceDescriptor128()` khi TF.js WebGL chạy ngay sau MediaPipe WebGL2 trên GPU Android (mất/treo ngữ cảnh WebGL hoặc đồng bộ backing store `willReadFrequently`).
+  - **Sửa triệt để tại `src/face-auth-client.js`:**
+    1. Sao chép ảnh đầu vào sang canvas 2D sạch (`copyToCleanCanvas`, không `willReadFrequently`) trước khi đưa vào TF.js.
+    2. Kiểm tra trực tiếp `isWebglContextLost()` trước khi chạy.
+    3. Bọc `extractFaceDescriptor128()` bằng timeout cứng **`6s` cho WebGL**; nếu WebGL lỗi, mất ngữ cảnh hoặc treo quá 6s thì tự động gọi `switchFaceApiToCpu()` (nạp lại trọng số trực tiếp từ Cache API `kttt-face-models-v3` không tốn mạng) và hoàn tất an toàn trên CPU (giới hạn `18s`, ghi nhớ `faceApiForcedCpu` cho cả phiên).
+  - **Cải thiện phản hồi UI (`src/face-auth-ui.js`):** Nhường 1 nhịp vẽ `40ms` trước khi gọi trích xuất để GPU xả xong khung MediaPipe và sơn chữ ngay; hiển thị `(tối ưu)...` nếu máy tự chuyển sang chế độ tương thích CPU (áp dụng chung cho cả Đăng ký và Đăng nhập).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.21-FACE-ENROLL-DECOUPLED` (Khắc phục đứng ở "Mẫu 1/3: Nhìn thẳng vào camera" khi Đăng ký khuôn mặt AI)
 - **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Tách hoàn toàn pha quét MediaPipe khỏi pha trích xuất ResNet-34 giống hệt luồng Đăng nhập nhanh; giữ nguyên 100% kiểm tra sinh trắc 1-1 phía máy chủ)

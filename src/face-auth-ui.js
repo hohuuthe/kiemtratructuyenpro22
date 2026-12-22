@@ -571,16 +571,31 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
       if (activeClosed) return;
 
-      // Pha 2: Trích xuất tuần tự 3 vector 128-D (tách hẳn khỏi MediaPipe, có tiến trình trực quan)
+      // Pha 2: Trích xuất tuần tự 3 vector 128-D (yield 1 frame để GPU xả xong MediaPipe và sơn UI ngay)
       const capturedVectors = [];
       for (let i = 0; i < 3; i++) {
         if (activeClosed) return;
         setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3...`);
         setStatus('Đang xử lý khuôn mặt AI...', 'Vui lòng chờ giây lát.');
-        let extracted = await extractFaceDescriptor128(sampleCanvases[i], { inputSize: 224, scoreThreshold: 0.38 });
+        await new Promise((r) => setTimeout(r, 40));
+        if (activeClosed) return;
+        const onFallback = () => {
+          if (!activeClosed) {
+            setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
+          }
+        };
+        let extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+          inputSize: 224,
+          scoreThreshold: 0.38,
+          onFallback
+        });
         if (!extracted) {
           // Dự phòng 1 lần với độ phân giải 320 cho góc nghiêng nhẹ
-          extracted = await extractFaceDescriptor128(sampleCanvases[i], { inputSize: 320, scoreThreshold: 0.30 });
+          extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+            inputSize: 320,
+            scoreThreshold: 0.30,
+            onFallback
+          });
         }
         if (!extracted) {
           throw new Error(`Mẫu ${i + 1}/3 chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
@@ -730,8 +745,15 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
         setStatus('Đang kiểm tra bảo mật...', 'Vui lòng giữ nguyên trong giây lát.');
 
         // Trích xuất tuần tự 2 vector sau khi nháy mắt xong để tuyệt đối không tranh chấp GPU
-        const ext1 = await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.38 });
-        const ext2 = await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.38 });
+        await new Promise((r) => setTimeout(r, 40));
+        if (activeClosed) return;
+        const onFallback = () => {
+          if (!activeClosed) {
+            setLoaderVisible(true, 'Đang xác minh khuôn mặt (tối ưu)...');
+          }
+        };
+        const ext1 = await extractFaceDescriptor128(canvas1, { inputSize: 224, scoreThreshold: 0.38, onFallback });
+        const ext2 = await extractFaceDescriptor128(canvas2, { inputSize: 224, scoreThreshold: 0.38, onFallback });
 
         if (!ext1 || !ext2) {
           throw new Error('Không trích xuất đủ nét khuôn mặt. Vui lòng tăng ánh sáng và thử lại.');

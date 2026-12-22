@@ -304,6 +304,10 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('FACE_PROBE_SIZE = 256'));
   assert.ok(clientJs.includes('preloadFaceModels'));
   assert.ok(clientJs.includes('cachedModelFetch'));
+  assert.ok(clientJs.includes('isWebglContextLost'));
+  assert.ok(clientJs.includes('copyToCleanCanvas'));
+  assert.ok(clientJs.includes('switchFaceApiToCpu'));
+  assert.ok(clientJs.includes('EXTRACT_WEBGL_TIMEOUT_MS'));
 
   // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');

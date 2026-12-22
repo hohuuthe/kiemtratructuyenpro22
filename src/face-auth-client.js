@@ -34,8 +34,12 @@ let faceApiDetectorReady = false;
 let faceApiRecognitionPromise = null;
 let faceApiModelsReady = false;
 let faceApiWarmupPromise = null;
+let faceApiForcedCpu = false;
 let mediaPipeLandmarkerPromise = null;
 let mediaPipeLoading = false;
+
+const EXTRACT_WEBGL_TIMEOUT_MS = 6_000;
+const EXTRACT_CPU_TIMEOUT_MS = 18_000;
 
 let activeTotalBytes = FACE_API_TOTAL_BYTES;
 const progressListeners = new Set();
@@ -254,14 +258,24 @@ async function ensureFaceApiInstance() {
 
   if (!faceApiBackendReady && faceapi?.tf) {
     try {
-      if (faceapi.tf.getBackend && faceapi.tf.getBackend() !== 'webgl' && typeof faceapi.tf.setBackend === 'function') {
-        await faceapi.tf.setBackend('webgl').catch(() => faceapi.tf.setBackend('cpu'));
-      }
-      if (typeof faceapi.tf.ready === 'function') {
-        await faceapi.tf.ready();
+      if (faceApiForcedCpu) {
+        if (typeof faceapi.tf.setBackend === 'function') {
+          await faceapi.tf.setBackend('cpu');
+        }
+        if (typeof faceapi.tf.ready === 'function') {
+          await faceapi.tf.ready();
+        }
+      } else {
+        if (faceapi.tf.getBackend && faceapi.tf.getBackend() !== 'webgl' && typeof faceapi.tf.setBackend === 'function') {
+          await faceapi.tf.setBackend('webgl').catch(() => faceapi.tf.setBackend('cpu'));
+        }
+        if (typeof faceapi.tf.ready === 'function') {
+          await faceapi.tf.ready();
+        }
       }
     } catch {
       try {
+        faceApiForcedCpu = true;
         await faceapi.tf.setBackend('cpu');
         await faceapi.tf.ready();
       } catch {}
@@ -653,18 +667,129 @@ export async function detectFaceLandmarksFast(canvas, options = {}) {
   };
 }
 
+function isWebglContextLost(faceapi) {
+  try {
+    if (faceapi?.tf?.getBackend?.() !== 'webgl') return false;
+    const gl = faceapi.tf.backend?.()?.gpgpu?.gl;
+    return Boolean(gl && typeof gl.isContextLost === 'function' && gl.isContextLost());
+  } catch {
+    return false;
+  }
+}
+
+function copyToCleanCanvas(sourceCanvas) {
+  if (typeof document === 'undefined' || !sourceCanvas?.width || !sourceCanvas?.height) {
+    return sourceCanvas;
+  }
+  try {
+    const clean = document.createElement('canvas');
+    clean.width = sourceCanvas.width;
+    clean.height = sourceCanvas.height;
+    const ctx = clean.getContext('2d');
+    if (!ctx) return sourceCanvas;
+    ctx.drawImage(sourceCanvas, 0, 0);
+    return clean;
+  } catch {
+    return sourceCanvas;
+  }
+}
+
+function withExtractTimeout(promise, ms, label) {
+  let timer = 0;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(label || 'Phân tích khuôn mặt quá thời gian chờ.'));
+    }, ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function switchFaceApiToCpu(faceapi) {
+  faceApiForcedCpu = true;
+  faceApiBackendReady = false;
+  for (const net of [
+    faceapi?.nets?.tinyFaceDetector,
+    faceapi?.nets?.faceLandmark68Net,
+    faceapi?.nets?.faceRecognitionNet
+  ]) {
+    try {
+      if (net && net.isLoaded && typeof net.dispose === 'function') {
+        net.dispose();
+      }
+    } catch {}
+  }
+  faceApiDetectorPromise = null;
+  faceApiDetectorReady = false;
+  faceApiRecognitionPromise = null;
+  faceApiModelsReady = false;
+  faceApiWarmupPromise = null;
+
+  if (faceapi?.tf) {
+    if (typeof faceapi.tf.setBackend === 'function') {
+      await faceapi.tf.setBackend('cpu');
+    }
+    if (typeof faceapi.tf.ready === 'function') {
+      await faceapi.tf.ready();
+    }
+    faceApiBackendReady = true;
+  }
+  // Nạp lại trọng số từ Cache API kttt-face-models-v3 (không tốn mạng) trên backend CPU ổn định
+  return loadFaceApi({ skipWarmup: true, _combined: true });
+}
+
 export async function extractFaceDescriptor128(canvas, options = {}) {
-  const faceapi = await loadFaceApi({ skipWarmup: true });
-  const det = await faceapi
-    .detectSingleFace(
-      canvas,
-      new faceapi.TinyFaceDetectorOptions({
-        inputSize: options.inputSize || 224,
-        scoreThreshold: options.scoreThreshold ?? 0.38
-      })
-    )
-    .withFaceLandmarks()
-    .withFaceDescriptor();
+  let faceapi = await loadFaceApi({ skipWarmup: true, _combined: true });
+  const inputCanvas = copyToCleanCanvas(canvas);
+  const runOnce = (api) =>
+    api
+      .detectSingleFace(
+        inputCanvas,
+        new api.TinyFaceDetectorOptions({
+          inputSize: options.inputSize || 224,
+          scoreThreshold: options.scoreThreshold ?? 0.38
+        })
+      )
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+
+  const onCpuFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
+  const usingWebgl = faceapi?.tf?.getBackend?.() === 'webgl' && !faceApiForcedCpu;
+
+  let det = null;
+  if (usingWebgl && isWebglContextLost(faceapi)) {
+    onCpuFallback?.('cpu');
+    faceapi = await switchFaceApiToCpu(faceapi);
+    det = await withExtractTimeout(
+      runOnce(faceapi),
+      EXTRACT_CPU_TIMEOUT_MS,
+      'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+    );
+  } else if (usingWebgl) {
+    try {
+      det = await withExtractTimeout(
+        runOnce(faceapi),
+        EXTRACT_WEBGL_TIMEOUT_MS,
+        'WebGL phân tích quá thời gian chờ.'
+      );
+    } catch {
+      onCpuFallback?.('cpu');
+      faceapi = await switchFaceApiToCpu(faceapi);
+      det = await withExtractTimeout(
+        runOnce(faceapi),
+        EXTRACT_CPU_TIMEOUT_MS,
+        'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+      );
+    }
+  } else {
+    det = await withExtractTimeout(
+      runOnce(faceapi),
+      EXTRACT_CPU_TIMEOUT_MS,
+      'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+    );
+  }
+
   if (!det || !det.descriptor) return null;
   return {
     descriptor: Array.from(det.descriptor),
