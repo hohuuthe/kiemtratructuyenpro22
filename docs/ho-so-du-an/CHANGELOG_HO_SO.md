@@ -38,6 +38,17 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.32-MOBILE-NAV-BOTTOM-CLEARANCE` (Nâng chữ menu ngang điện thoại lên cao khỏi mép dưới)
+- **Phân loại:** `Cập nhật UI/UX (Update)`
+- **Mức độ rủi ro:** `P3` (Chống che lấp nhãn chữ và dấu tiếng Việt ở cạnh dưới trên màn hình điện thoại)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Tăng khoảng nâng đáy nút lên `pb-2.5` kết hợp `max(env(safe-area-inset-bottom, 0px), 2px)` giúp toàn bộ 5 nhãn chữ (bao gồm `Ôn tập kiểm tra`) nằm cao hơn mép đáy tối thiểu `12px`.
+  - Đổi `leading-none` sang `leading-[1.35] py-px` và dùng `-mt-4` trên nút tròn trung tâm để không đẩy dòng chữ xuống cũng như không cắt mất dấu nặng/chân chữ tiếng Việt (`ậ`, `ệ`, `p`) khi dùng `truncate`.
+- **Tệp / Module mã nguồn chính liên quan:** `index.html`, `src/style.css`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** Kiểm thử Chromium trên `360×640`, `375×667`, `412×915` (`minBottomClearancePx: 12`, `clippedH: false`, `clippedV: false`, `allAligned: true`, `centerHigherThanBarPx: 9–10`, `0` lỗi JS), `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.31-MOBILE-NAV-BALANCE` (Tinh chỉnh cân đối icon, chữ và khoảng lùi hai biên của menu ngang điện thoại)
 - **Phân loại:** `Cập nhật UI/UX (Update)`
 - **Mức độ rủi ro:** `P3` (Điều chỉnh thẩm mỹ và khoảng cách mép hiển thị trên điện thoại)

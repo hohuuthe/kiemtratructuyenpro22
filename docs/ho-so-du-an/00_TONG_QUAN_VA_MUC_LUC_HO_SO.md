@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.31-MOBILE-NAV-BALANCE` (Tinh chỉnh cân đối thanh menu ngang điện thoại: lùi 2 tab ngoài vào vùng an toàn cách viền `16–28px`, đồng bộ icon trong khung nhấn nhẹ, bo tròn nút trung tâm và căn thẳng hàng đáy nhãn trên mọi cỡ màn hình `360–412px`) |
+| **Phiên bản hồ sơ** | `v1.0.32-MOBILE-NAV-BOTTOM-CLEARANCE` (Nâng chữ nhãn menu ngang điện thoại lên cao hơn đáy màn hình `12px` + safe-area, mở rộng chiều cao dòng `leading-[1.35]` để dấu tiếng Việt chữ `Ôn tập kiểm tra` hiển thị trọn vẹn không bị che lấp phía dưới) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |
