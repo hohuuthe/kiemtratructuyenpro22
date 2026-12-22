@@ -9,9 +9,9 @@
  * Không lưu ảnh mặt thô; luôn tắt track camera triệt để khi đóng modal.
  */
 
-export const FACE_MODELS_CACHE = 'kttt-face-models-v1';
+export const FACE_MODELS_CACHE = 'kttt-face-models-v2';
 export const FACE_CROP_SIZE = 256;
-export const FACE_PROBE_SIZE = 160;
+export const FACE_PROBE_SIZE = 256;
 export const BLINK_OPEN_MAX = 0.30;
 export const BLINK_CLOSED_MIN = 0.42;
 export const EAR_CLOSED_MAX = 0.22;
@@ -118,10 +118,13 @@ async function cachedModelFetch(input, init) {
               totalBytes: FACE_API_TOTAL_BYTES,
               cached: true
             });
+            const cleanHeaders = new Headers(hit.headers);
+            cleanHeaders.delete('content-encoding');
+            cleanHeaders.set('Content-Length', String(byteLen));
             return new Response(buf, {
               status: hit.status,
               statusText: hit.statusText,
-              headers: hit.headers
+              headers: cleanHeaders
             });
           }
           // Cache rỗng/hỏng -> xóa và tải lại
@@ -181,6 +184,9 @@ async function cachedModelFetch(input, init) {
   }
 
   const headers = new Headers(res.headers);
+  // QUAN TRỌNG: body đã được giải nén bởi ReadableStream -> bắt buộc xóa content-encoding để tránh lỗi cache
+  headers.delete('content-encoding');
+  headers.delete('content-length');
   headers.set('Content-Length', String(received));
 
   if (cache && received > 0) {
@@ -253,31 +259,25 @@ async function ensureFaceApiInstance() {
 }
 
 /**
- * Chạy 1 lượt warm-up siêu nhẹ để WebGL biên dịch shader ngay trong lúc chờ người dùng nhìn/nháy mắt.
+ * Warm-up siêu nhẹ CHỈ cho tầng detector (không chạy ResNet-34 lúc đang quét tránh nghẽn WebGL).
  */
 function triggerWarmup(faceapi) {
   if (faceApiWarmupPromise || typeof document === 'undefined') return faceApiWarmupPromise;
   faceApiWarmupPromise = (async () => {
     try {
       const dummy = document.createElement('canvas');
-      dummy.width = 160;
-      dummy.height = 160;
+      dummy.width = 224;
+      dummy.height = 224;
       const ctx = dummy.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#808080';
-        ctx.fillRect(0, 0, 160, 160);
+        ctx.fillRect(0, 0, 224, 224);
       }
       if (faceapi.nets.tinyFaceDetector.isLoaded) {
         await faceapi.detectSingleFace(
           dummy,
-          new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.9 })
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.9 })
         ).catch(() => {});
-      }
-      if (faceapi.nets.faceRecognitionNet.isLoaded && typeof faceapi.computeFaceDescriptor === 'function') {
-        const recDummy = document.createElement('canvas');
-        recDummy.width = 150;
-        recDummy.height = 150;
-        await faceapi.computeFaceDescriptor(recDummy).catch(() => {});
       }
     } catch {}
   })();
@@ -507,6 +507,13 @@ export function getAverageEarFromLandmarks(landmarks) {
   return (left + right) / 2;
 }
 
+export function computeAdaptiveEarThresholds(baselineEar) {
+  const safeBase = Math.max(0.16, Math.min(0.42, Number(baselineEar) || 0.25));
+  const closedMax = Math.max(0.125, Math.min(0.24, safeBase * 0.78));
+  const openMin = Math.max(closedMax + 0.015, safeBase * 0.88);
+  return { baseline: safeBase, closedMax, openMin };
+}
+
 export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SIZE) {
   if (!video || !targetCanvas || !video.videoWidth || !video.videoHeight) return false;
   const side = Math.min(video.videoWidth, video.videoHeight);
@@ -520,12 +527,16 @@ export function captureCenterCropSquare(video, targetCanvas, size = FACE_CROP_SI
   return true;
 }
 
-export function estimateBrightness(canvas) {
+export function estimateBrightness(canvas, centerOnly = true) {
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return 128;
     const { width, height } = canvas;
-    const data = ctx.getImageData(0, 0, width, height).data;
+    const x0 = centerOnly ? Math.floor(width * 0.2) : 0;
+    const y0 = centerOnly ? Math.floor(height * 0.2) : 0;
+    const cw = centerOnly ? Math.max(1, Math.floor(width * 0.6)) : width;
+    const ch = centerOnly ? Math.max(1, Math.floor(height * 0.6)) : height;
+    const data = ctx.getImageData(x0, y0, cw, ch).data;
     let total = 0;
     let count = 0;
     for (let i = 0; i < data.length; i += 64) {
@@ -539,8 +550,8 @@ export function estimateBrightness(canvas) {
 }
 
 /**
- * Phát hiện mặt & 68 điểm mắt siêu nhanh (KHÔNG chạy ResNet-34).
- * Nhanh hơn ~15–20 lần so với gọi `extractFaceDescriptor128` trên từng khung hình!
+ * Phát hiện mặt & 68 điểm mắt sắc nét ở 224/256px (KHÔNG chạy ResNet-34).
+ * Cân bằng tối ưu giữa tốc độ WebGL và độ chính xác mí mắt.
  */
 export async function detectFaceLandmarksFast(canvas, options = {}) {
   const faceapi = await loadFaceDetectorFast();
@@ -548,8 +559,8 @@ export async function detectFaceLandmarksFast(canvas, options = {}) {
     .detectSingleFace(
       canvas,
       new faceapi.TinyFaceDetectorOptions({
-        inputSize: options.inputSize || 160,
-        scoreThreshold: options.scoreThreshold || 0.45
+        inputSize: options.inputSize || 224,
+        scoreThreshold: options.scoreThreshold ?? 0.38
       })
     )
     .withFaceLandmarks();

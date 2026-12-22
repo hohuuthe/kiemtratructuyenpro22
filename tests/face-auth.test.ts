@@ -20,6 +20,7 @@ import {
   validateEnrollmentVectors,
   verifyFaceVectorPair
 } from '../src/face-auth-core.ts';
+import { computeAdaptiveEarThresholds } from '../src/face-auth-client.js';
 
 function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -229,7 +230,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   const sw = readRepoFile('public/sw.js');
   const precacheBlock = sw.match(/STATIC_PRECACHE\s*=\s*\[([\s\S]*?)\];/)?.[1] || '';
   assert.equal(precacheBlock.includes('/models/'), false, 'public/sw.js STATIC_PRECACHE must NOT precache AI models');
-  assert.ok(sw.includes("FACE_MODELS_CACHE = 'kttt-face-models-v1'"));
+  assert.ok(sw.includes("FACE_MODELS_CACHE = 'kttt-face-models-v2'"));
   assert.ok(sw.includes('name !== FACE_MODELS_CACHE'), 'sw.js activate must preserve cached AI models');
 
   // Login API enforces feature flag, single-use challenge, active-only 1:N candidates, and excludes privileged roles from 1:N
@@ -263,7 +264,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(httpHelper.includes('isFaceLoginFeatureEnabled'));
   assert.equal(httpHelper.includes("'*'"), false, '_http.ts must not use wildcard CORS');
 
-  // UI modal floats above all app modals (z-index 20000000 > showModal 999999 & style.css 10000000), mounts on fullscreenElement || body, prevents viewport clipping, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, uses fast landmarks-only EAR + background vector_1 pre-extraction, and guards MediaPipe timestamps
+  // UI modal floats above all app modals (z-index 20000000 > showModal 999999 & style.css 10000000), mounts on fullscreenElement || body, prevents viewport clipping, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, uses crisp 256px adaptive baseline EAR without colliding ResNet extraction, and guards MediaPipe timestamps
   const uiJs = readRepoFile('src/face-auth-ui.js');
   assert.ok(uiJs.includes("z-[20000000]"));
   assert.ok(uiJs.includes("overlay.style.zIndex = '20000000'"));
@@ -277,16 +278,19 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('lastMediaPipeTs + 1'));
   assert.ok(uiJs.includes('10_000'));
   assert.ok(uiJs.includes('detectFaceLandmarksFast'));
-  assert.ok(uiJs.includes('schedulePreExtract1'));
+  assert.ok(uiJs.includes('computeAdaptiveEarThresholds'));
   assert.ok(uiJs.includes('loadFaceDetectorFast'));
+  assert.equal(uiJs.includes('schedulePreExtract1'), false, 'must not collide ResNet-34 with live blink tracking');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
-  // AI client resets cached promises on transient load failure and persists models in Cache API
+  // AI client resets cached promises on transient load failure, strips content-encoding before caching, and persists models in Cache API v2
   const clientJs = readRepoFile('src/face-auth-client.js');
   assert.ok(clientJs.includes('faceApiModulePromise = null'));
   assert.ok(clientJs.includes('mediaPipeLandmarkerPromise = null'));
-  assert.ok(clientJs.includes("FACE_MODELS_CACHE = 'kttt-face-models-v1'"));
+  assert.ok(clientJs.includes("FACE_MODELS_CACHE = 'kttt-face-models-v2'"));
+  assert.ok(clientJs.includes("headers.delete('content-encoding')"));
+  assert.ok(clientJs.includes('FACE_PROBE_SIZE = 256'));
   assert.ok(clientJs.includes('preloadFaceModels'));
   assert.ok(clientJs.includes('cachedModelFetch'));
 
@@ -310,4 +314,19 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
       }
     }
   }
+});
+
+test('computeAdaptiveEarThresholds: calibrates reliably across narrow, normal, and wide eyes', () => {
+  const narrow = computeAdaptiveEarThresholds(0.21);
+  assert.ok(narrow.closedMax < narrow.openMin);
+  assert.ok(narrow.openMin <= 0.21, 'resting narrow eye must qualify as open');
+  assert.ok(narrow.closedMax >= 0.14 && narrow.closedMax <= 0.18);
+
+  const normal = computeAdaptiveEarThresholds(0.28);
+  assert.ok(normal.closedMax < normal.openMin);
+  assert.ok(normal.openMin <= 0.28);
+
+  const wide = computeAdaptiveEarThresholds(0.36);
+  assert.equal(wide.closedMax, 0.24, 'wide eye closed threshold should cap at 0.24');
+  assert.ok(wide.openMin < 0.36);
 });

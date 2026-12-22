@@ -38,6 +38,21 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.18-FACE-DETECT-FIX` (Khắc phục lỗi Camera AI nhận diện chậm / không bắt khuôn mặt sau bản v1.0.16–v1.0.17)
+- **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Khắc phục 4 nguyên nhân gốc trong client nhận diện khuôn mặt; giữ nguyên 100% logic xác thực/bảo mật phía server)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  1. **Sửa lỗi cache `content-encoding` bị lưu kèm dữ liệu đã giải nén (`src/face-auth-client.js`, `public/sw.js`):** Xóa `content-encoding` & `content-length` cũ trước khi ghi vào Cache API và nâng tên cache lên `kttt-face-models-v2` để tự dọn sạch mọi bản cache `v1` lỗi.
+  2. **Loại bỏ tình trạng nghẽn GPU/WebGL giữa vòng lặp quét (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Gỡ bỏ `computeFaceDescriptor(150×150)` khỏi warm-up và gỡ bỏ việc chạy song song ResNet-34 (`schedulePreExtract1`) trong lúc người dùng đang nháy mắt; trả về camera trước `640×480` (giảm 2.25× chi phí copy khung hình so với `960×720` mà vẫn nét gấp 1.8× so với crop `256×256`).
+  3. **Sửa lỗi nháy mắt EAR không bắt được mặt/mắt (`src/face-auth-client.js`, `src/face-auth-ui.js`):** Nâng khung dò từ `160×160` (`inputSize: 160`) lên **`256×256` (`inputSize: 224, scoreThreshold: 0.38`)**; thay ngưỡng cứng `EAR_OPEN_MIN = 0.25` bằng **`computeAdaptiveEarThresholds`** (tự hiệu chuẩn đường cơ sở từ 3 khung hình mắt mở tự nhiên của chính người dùng, nhận chuẩn cả mắt hẹp, đeo kính lẫn góc laptop); đo độ sáng ở **60% vùng giữa khuôn mặt** (`>= 28`) thay vì cả tóc/nền tối.
+  4. **Trích xuất tuần tự 2 vector sau khi nháy mắt xong** với cùng ngưỡng `scoreThreshold: 0.38` (cả ở luồng Đăng ký lẫn Đăng nhập) để tránh trượt ở bước cuối.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-ui.js`, `public/sw.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.17-FACE-RING-PROGRESS` (Khung tròn Camera AI lớn hơn & tiến trình `%` siêu gọn)
 - **Phân loại:** `Cập nhật (Update) / UX`
 - **Mức độ rủi ro:** `P2` (Cải tiến hiển thị khung camera và tiến độ tải mô hình; giữ nguyên logic nhận diện/bảo mật)

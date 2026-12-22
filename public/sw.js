@@ -1,7 +1,7 @@
 // Service Worker for HỆ THỐNG KIỂM TRA TRỰC TUYẾN
 // v5: Hỗ trợ đầy đủ PWA Android/iOS + Web Push Notification (push, notificationclick, pushsubscriptionchange, App Badge & Cold-Start recovery)
 const CACHE_NAME = 'online-exam-system-v5';
-const FACE_MODELS_CACHE = 'kttt-face-models-v1';
+const FACE_MODELS_CACHE = 'kttt-face-models-v2';
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
