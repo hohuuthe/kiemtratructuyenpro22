@@ -1,0 +1,298 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  FACE_DIM,
+  FACE_ENROLL_DUPLICATE_ACCOUNT_MAX,
+  FACE_MATCH_THRESHOLD_PRIMARY,
+  euclideanDistance128,
+  findDuplicateFaceOwner,
+  getCachedFaceCandidates,
+  invalidateFaceCandidatesCache,
+  isFaceLoginFeatureEnabled,
+  isPrivilegedFaceRole,
+  isValidFaceVector128,
+  normalizeFaceVectorL2,
+  parseStoredFaceVectors,
+  setCachedFaceCandidates,
+  validateEnrollmentVectors,
+  verifyFaceVectorPair
+} from '../src/face-auth-core.ts';
+
+function readRepoFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+}
+
+function makeUnitVector(seed: number): number[] {
+  const vec = new Array<number>(FACE_DIM);
+  for (let i = 0; i < FACE_DIM; i++) {
+    vec[i] = Math.sin((i + 1) * (seed * 0.73 + 1.17)) + 0.35 * Math.cos((i + 3) * (seed * 1.11 + 0.41));
+  }
+  return normalizeFaceVectorL2(vec, 5);
+}
+
+function perturbVector(base: number[], amplitude: number, seed: number): number[] {
+  const noisy = base.map((val, i) => {
+    const sign = ((i + seed) % 2 === 0 ? 1 : -1);
+    const wave = Math.sin((i + 1) * (seed * 0.37 + 0.91)) * 0.5 + sign * 0.5;
+    return val + wave * amplitude;
+  });
+  return normalizeFaceVectorL2(noisy, 5);
+}
+
+test('isPrivilegedFaceRole: classifies admin & teacher roles strictly', () => {
+  assert.equal(isPrivilegedFaceRole('admin'), true);
+  assert.equal(isPrivilegedFaceRole('superadmin'), true);
+  assert.equal(isPrivilegedFaceRole('teacher'), true);
+  assert.equal(isPrivilegedFaceRole('Giáo viên'), true);
+  assert.equal(isPrivilegedFaceRole('user', 'Giáo viên'), true);
+  assert.equal(isPrivilegedFaceRole('user', 'Quản trị viên'), true);
+
+  assert.equal(isPrivilegedFaceRole('user'), false);
+  assert.equal(isPrivilegedFaceRole('user', 'Học sinh'), false);
+  assert.equal(isPrivilegedFaceRole('student', 'Học sinh'), false);
+  assert.equal(isPrivilegedFaceRole(''), false);
+});
+
+test('isValidFaceVector128 & normalizeFaceVectorL2: enforce length, finiteness and norm bounds', () => {
+  const valid = makeUnitVector(1);
+  assert.equal(valid.length, FACE_DIM);
+  assert.equal(isValidFaceVector128(valid), true);
+
+  const norm = Math.sqrt(valid.reduce((s, x) => s + x * x, 0));
+  assert.ok(Math.abs(norm - 1) < 0.001, `expected unit norm, got ${norm}`);
+
+  // Invalid length
+  assert.equal(isValidFaceVector128(valid.slice(0, 64)), false);
+  // NaN / Infinity
+  const withNaN = [...valid];
+  withNaN[5] = Number.NaN;
+  assert.equal(isValidFaceVector128(withNaN), false);
+  // Norm shrinkage attack (< 0.55)
+  const shrunk = valid.map((x) => x * 0.2);
+  assert.equal(isValidFaceVector128(shrunk), false);
+  // Oversized norm (> 2.2)
+  const huge = valid.map((x) => x * 3.0);
+  assert.equal(isValidFaceVector128(huge), false);
+  // Out-of-bounds single dim (> 5)
+  const spike = [...valid];
+  spike[0] = 6;
+  assert.equal(isValidFaceVector128(spike), false);
+});
+
+test('parseStoredFaceVectors: skips corrupt entries safely', () => {
+  const v = makeUnitVector(2);
+  assert.deepEqual(parseStoredFaceVectors('not-json'), []);
+  assert.deepEqual(parseStoredFaceVectors({}), []);
+  const parsed = parseStoredFaceVectors(JSON.stringify([v, [1, 2, 3], 'bad']));
+  assert.equal(parsed.length, 1);
+  assert.ok(euclideanDistance128(parsed[0], v) < 1e-4);
+});
+
+test('validateEnrollmentVectors: accepts 3 consistent natural samples and rejects invalid sets', () => {
+  const base = makeUnitVector(5);
+  const s1 = base;
+  const s2 = perturbVector(base, 0.012, 1);
+  const s3 = perturbVector(base, 0.015, 2);
+
+  // Valid enrollment
+  const ok = validateEnrollmentVectors([s1, s2, s3], []);
+  assert.equal(ok.valid, true);
+  assert.equal(ok.vectors?.length, 3);
+
+  // Too few samples
+  assert.equal(validateEnrollmentVectors([s1, s2], []).reasonCode, 'INVALID_SAMPLE_COUNT');
+
+  // Static duplicate samples (clone attack)
+  const dup = validateEnrollmentVectors([s1, s1, s2], []);
+  assert.equal(dup.valid, false);
+  assert.equal(dup.reasonCode, 'DUPLICATE_STATIC_SAMPLES');
+
+  // Inconsistent person
+  const stranger = makeUnitVector(42);
+  const inc = validateEnrollmentVectors([s1, s2, stranger], []);
+  assert.equal(inc.valid, false);
+  assert.equal(inc.reasonCode, 'INCONSISTENT_SAMPLES');
+
+  // Bijection invariant: duplicate threshold MUST be >= login primary threshold
+  assert.ok(
+    FACE_ENROLL_DUPLICATE_ACCOUNT_MAX >= FACE_MATCH_THRESHOLD_PRIMARY,
+    `Duplicate threshold (${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}) must be >= primary login threshold (${FACE_MATCH_THRESHOLD_PRIMARY})`
+  );
+
+  // Already registered on another account (even when slightly shifted ~0.40 inside login threshold 0.45)
+  const dupAcct = validateEnrollmentVectors([s1, s2, s3], [
+    { accountId: 'acc-other', role: 'user', vectors: [perturbVector(base, 0.01, 7)] }
+  ]);
+  assert.equal(dupAcct.valid, false);
+  assert.equal(dupAcct.reasonCode, 'FACE_ALREADY_REGISTERED');
+
+  // Craft a vector strictly between 0.38 and 0.45 away from base and confirm findDuplicateFaceOwner catches it
+  const shifted = normalizeFaceVectorL2(base.map((x, i) => (i < 6 ? -x : x)), 5);
+  const shiftDist = euclideanDistance128(base, shifted);
+  assert.ok(shiftDist > 0.38 && shiftDist < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected dist in (0.38, 0.46), got ${shiftDist}`);
+  assert.equal(findDuplicateFaceOwner([base], [{ accountId: 'acc-other', role: 'user', vectors: [shifted] }])?.accountId, 'acc-other');
+});
+
+test('verifyFaceVectorPair: verifies 5-layer checks, 1:N margin, and 1:1 bypass of margin', () => {
+  const studentA = makeUnitVector(10);
+  const studentASample = perturbVector(studentA, 0.008, 1);
+  const probe1 = perturbVector(studentA, 0.011, 2);
+  const probe2 = perturbVector(studentA, 0.014, 3);
+
+  const studentB = makeUnitVector(99);
+  const candidates = [
+    { accountId: 'acc-a', role: 'user', vectors: [studentA, studentASample] },
+    { accountId: 'acc-b', role: 'user', vectors: [studentB] }
+  ];
+
+  // Valid live match in 1:N
+  const match = verifyFaceVectorPair(probe1, probe2, candidates, { requireSeparation: true });
+  assert.equal(match.valid, true);
+  assert.equal(match.accountId, 'acc-a');
+
+  // Static replay frame rejected
+  const staticRes = verifyFaceVectorPair(probe1, probe1, candidates);
+  assert.equal(staticRes.valid, false);
+  assert.equal(staticRes.reasonCode, 'STATIC_FRAME_DETECTED');
+
+  // Person swapped during blink rejected
+  const swapRes = verifyFaceVectorPair(probe1, studentB, candidates);
+  assert.equal(swapRes.valid, false);
+  assert.equal(swapRes.reasonCode, 'FACE_CHANGED_DURING_LIVENESS');
+
+  // Unmatched stranger rejected
+  const stranger1 = makeUnitVector(200);
+  const stranger2 = perturbVector(stranger1, 0.01, 4);
+  const noMatch = verifyFaceVectorPair(stranger1, stranger2, candidates);
+  assert.equal(noMatch.valid, false);
+  assert.equal(noMatch.reasonCode, 'FACE_NOT_MATCHED');
+
+  // Ambiguous match (< 0.04 margin) rejected in 1:N but accepted in 1:1
+  const closeToA = perturbVector(studentA, 0.009, 9);
+  const closeCandidates = [
+    { accountId: 'acc-a', role: 'user', vectors: [studentA] },
+    { accountId: 'acc-twin', role: 'user', vectors: [closeToA] }
+  ];
+  const ambig = verifyFaceVectorPair(probe1, probe2, closeCandidates, { requireSeparation: true });
+  assert.equal(ambig.valid, false);
+  assert.equal(ambig.reasonCode, 'AMBIGUOUS_MATCH');
+
+  const directOneToOne = verifyFaceVectorPair(probe1, probe2, [closeCandidates[0]], { requireSeparation: false });
+  assert.equal(directOneToOne.valid, true);
+  assert.equal(directOneToOne.accountId, 'acc-a');
+});
+
+test('candidate cache & feature flag helpers behave deterministically', () => {
+  invalidateFaceCandidatesCache();
+  assert.equal(getCachedFaceCandidates('tenant-x'), null);
+  setCachedFaceCandidates('tenant-x', [{ accountId: 'u1', role: 'user', vectors: [makeUnitVector(3)] }]);
+  assert.equal(getCachedFaceCandidates('tenant-x')?.length, 1);
+  assert.equal(getCachedFaceCandidates('tenant-y'), null);
+  invalidateFaceCandidatesCache('tenant-x');
+  assert.equal(getCachedFaceCandidates('tenant-x'), null);
+
+  assert.equal(isFaceLoginFeatureEnabled(null), false);
+  assert.equal(isFaceLoginFeatureEnabled({ face_login_enabled: 0 }), false);
+  assert.equal(isFaceLoginFeatureEnabled({ face_login_enabled: '0' }), false);
+  assert.equal(isFaceLoginFeatureEnabled({ face_login_enabled: 1 }), true);
+  assert.equal(isFaceLoginFeatureEnabled({ face_login_enabled: true }), true);
+  assert.equal(isFaceLoginFeatureEnabled({ face_login_enabled: '1' }), true);
+});
+
+test('structural guards: routing, server mounts, free-tier caching, security & lazy loading', () => {
+  const routes = ['face/challenge', 'face/enroll', 'face/login', 'face/status', 'face/remove'];
+  const slugRouter = readRepoFile('functions/[slug]/api/[[path]].ts');
+  const serverTs = readRepoFile('server.ts');
+
+  for (const r of routes) {
+    assert.ok(slugRouter.includes(`'${r}'`) || slugRouter.includes(`"${r}"`), `Missing multi-tenant route ${r}`);
+    assert.ok(serverTs.includes(`/api/${r}`), `Missing Express mount /api/${r}`);
+  }
+
+  // Migration keeps accounts(id) TEXT compatibility and defaults flag OFF
+  const migration = readRepoFile('migrations/20261221_face_auth.sql');
+  assert.ok(migration.includes('face_login_enabled INTEGER NOT NULL DEFAULT 0'));
+  assert.ok(migration.includes('REFERENCES accounts(id) ON DELETE CASCADE'));
+  assert.ok(migration.includes('ENABLE ROW LEVEL SECURITY'));
+
+  // Cloudflare Pages _headers caches /models/* immutably; sw.js does NOT precache models
+  const headers = readRepoFile('public/_headers');
+  assert.ok(headers.includes('/models/*'));
+  assert.ok(headers.includes('immutable'));
+
+  const sw = readRepoFile('public/sw.js');
+  assert.equal(sw.includes('/models/'), false, 'public/sw.js must NOT precache AI models');
+
+  // Login API enforces feature flag, single-use challenge, active-only 1:N candidates, and excludes privileged roles from 1:N
+  const loginFn = readRepoFile('functions/api/face/login.ts');
+  assert.ok(loginFn.includes('readFaceFeatureEnabled'));
+  assert.ok(loginFn.includes('isPrivilegedFaceRole'));
+  assert.ok(loginFn.includes('used_at IS NULL'));
+  assert.ok(loginFn.includes('getAccountAccessStatus'));
+  assert.ok(loginFn.includes('COALESCE(a.is_active, 1) != 0'));
+  assert.ok(loginFn.includes('maxAttempts: 30'));
+
+  // Challenge API uses NAT-safe 1:N rate limit and probabilistic cleanup
+  const challengeFn = readRepoFile('functions/api/face/challenge.ts');
+  assert.ok(challengeFn.includes('__anon_1n__'));
+  assert.ok(challengeFn.includes('Math.random() < 0.15'));
+
+  // Enroll API guarantees 1-to-1 bijection with pre-check + post-upsert concurrent race rollback
+  const enrollFn = readRepoFile('functions/api/face/enroll.ts');
+  assert.ok(enrollFn.includes('findDuplicateFaceOwner'));
+  assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
+  assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
+
+  // Express server re-signs /api/face/login tokens with auth_state and checks profile_active/profile_expiry_date
+  assert.ok(serverTs.includes('auth_state: crypto.createHash'));
+  assert.ok(serverTs.includes('profile_expiry_date'));
+  assert.ok(serverTs.includes('login_method: \'face_ai\''));
+
+  // Origin-allowlisted CORS helper (never wildcard *) & feature-flag delegation
+  const httpHelper = readRepoFile('functions/api/face/_http.ts');
+  assert.ok(httpHelper.includes('isAllowedApiOrigin'));
+  assert.ok(httpHelper.includes('isFaceLoginFeatureEnabled'));
+  assert.equal(httpHelper.includes("'*'"), false, '_http.ts must not use wildcard CORS');
+
+  // UI modal floats above all app modals (z-index 20000000 > showModal 999999 & style.css 10000000), mounts on fullscreenElement || body, prevents viewport clipping, safely assigns title/subtitle via textContent, cleans up on tab hide/Escape, and guards MediaPipe timestamps
+  const uiJs = readRepoFile('src/face-auth-ui.js');
+  assert.ok(uiJs.includes("z-[20000000]"));
+  assert.ok(uiJs.includes("overlay.style.zIndex = '20000000'"));
+  assert.ok(uiJs.includes('document.fullscreenElement || document.body'));
+  assert.ok(uiJs.includes('max-h-[calc(100dvh-1.25rem)]'));
+  assert.ok(uiJs.includes("ev.key === 'Escape'"));
+  assert.ok(uiJs.includes('autoplay playsinline muted'));
+  assert.ok(uiJs.includes('titleEl.textContent'));
+  assert.ok(uiJs.includes('subtitleEl.textContent'));
+  assert.ok(uiJs.includes('visibilitychange'));
+  assert.ok(uiJs.includes('lastMediaPipeTs + 1'));
+  assert.ok(uiJs.includes('10_000'));
+  assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
+  assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
+
+  // AI client resets cached promises on transient load failure
+  const clientJs = readRepoFile('src/face-auth-client.js');
+  assert.ok(clientJs.includes('faceApiModulePromise = null'));
+  assert.ok(clientJs.includes('mediaPipeLandmarkerPromise = null'));
+
+  // Main bundle lazy-loads face-auth-ui.js, confirms before deleting face biometrics, and keeps password login intact
+  const mainJs = readRepoFile('src/main.js');
+  assert.ok(mainJs.includes("import('./face-auth-ui.js')"));
+  assert.ok(mainJs.includes('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?'));
+  assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');
+  assert.equal(mainJs.includes('@mediapipe/tasks-vision'), false, 'src/main.js must not statically import mediapipe');
+
+  // Verify every face-api manifest references an existing .bin asset under public/models/face_api
+  for (const name of ['tiny_face_detector_model', 'face_landmark_68_model', 'face_recognition_model']) {
+    const manifest = JSON.parse(readRepoFile(`public/models/face_api/${name}-weights_manifest.json`));
+    for (const group of manifest) {
+      for (const binFile of group.paths || []) {
+        const full = path.resolve(process.cwd(), 'public/models/face_api', binFile);
+        assert.ok(fs.existsSync(full) && fs.statSync(full).size > 1000, `Missing or empty model file ${binFile}`);
+      }
+    }
+  }
+});

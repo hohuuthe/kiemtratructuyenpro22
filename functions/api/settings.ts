@@ -48,12 +48,14 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         ai_prompt: '',
         ai_appraise_prompt: '',
         ai_grading_key: '',
-        qr_code_url: ''
+        qr_code_url: '',
+        face_login_enabled: 0
       };
     } else {
       if (data.qr_code_url === undefined || data.qr_code_url === null) {
         data.qr_code_url = '';
       }
+      data.face_login_enabled = Number(data.face_login_enabled || 0) === 1 ? 1 : 0;
     }
 
     // BẢO MẬT: Chỉ tài khoản Quản trị viên (Admin) mới có quyền đọc ai_grading_key của hệ thống
@@ -131,12 +133,15 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
         immediate_feedback, sq_case_sensitive, sq_punctuation_sensitive, 
         question_font_size, answer_font_size, display_mode, app_title, 
         author_info, ai_prompt, ai_appraise_prompt, ai_grading_key, qr_code_url,
-        application_mode
+        application_mode, face_login_enabled
     } = body;
     
     if (application_mode !== undefined && !['school','contest'].includes(application_mode)) {
       return new Response(JSON.stringify({error:'Chế độ ứng dụng không hợp lệ.'}), {status:400,headers:corsHeaders});
     }
+    try {
+      await db.prepare('ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS face_login_enabled INTEGER NOT NULL DEFAULT 0').run();
+    } catch {}
     const finalApplicationMode = application_mode ?? currentSettings?.application_mode ?? 'school';
     const finalShowResults = show_results_details !== undefined ? (show_results_details ? 1 : 0) : (currentSettings?.show_results_details ?? 1);
     const finalAllowRanking = allow_ranking_details !== undefined ? (allow_ranking_details ? 1 : 0) : (currentSettings?.allow_ranking_details ?? 1);
@@ -153,6 +158,9 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
     const finalAiAppraisePrompt = ai_appraise_prompt !== undefined ? ai_appraise_prompt : (currentSettings?.ai_appraise_prompt ?? '');
     const finalAiGradingKey = ai_grading_key !== undefined ? ai_grading_key : (currentSettings?.ai_grading_key ?? '');
     const finalQrCodeUrl = qr_code_url !== undefined ? qr_code_url : (currentSettings?.qr_code_url ?? '');
+    const finalFaceLoginEnabled = face_login_enabled !== undefined
+      ? (face_login_enabled === true || face_login_enabled === 1 || face_login_enabled === '1' || face_login_enabled === 'true' ? 1 : 0)
+      : (Number(currentSettings?.face_login_enabled || 0) === 1 ? 1 : 0);
 
     const stmt = db.prepare(`
         UPDATE app_settings 
@@ -160,7 +168,7 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
             immediate_feedback = ?, sq_case_sensitive = ?, sq_punctuation_sensitive = ?, 
             question_font_size = ?, answer_font_size = ?, display_mode = ?, 
             app_title = ?, author_info = ?, ai_prompt = ?, ai_appraise_prompt = ?, ai_grading_key = ?,
-            qr_code_url = ?, application_mode = ?
+            qr_code_url = ?, application_mode = ?, face_login_enabled = ?
         WHERE id = 1
     `).bind(
         finalShowResults, 
@@ -178,7 +186,8 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
         finalAiAppraisePrompt,
         finalAiGradingKey,
         finalQrCodeUrl,
-        finalApplicationMode
+        finalApplicationMode,
+        finalFaceLoginEnabled
     );
     
     await stmt.run();

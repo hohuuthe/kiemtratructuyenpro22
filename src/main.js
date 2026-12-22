@@ -2008,6 +2008,16 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                             <button type="button" onclick="closeModal()" class="px-4 py-2.5 bg-gray-200 text-gray-700 rounded-xl hover:bg-gray-300 transition font-semibold cursor-pointer active:scale-95">Hủy</button>
                             <button type="submit" id="login-submit-btn" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-md transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95">Đăng nhập</button>
                         </div>
+                        ${Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 ? `
+                        <div class="pt-3 mt-3 border-t border-gray-100">
+                            <button type="button" id="login-face-ai-btn" onclick="window.startFaceAILogin?.()" class="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 rounded-xl transition font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-sm">
+                                <span>📷</span> Đăng nhập bằng khuôn mặt AI
+                            </button>
+                            <p class="text-[11px] text-gray-500 mt-1.5 text-center leading-snug">
+                                Học sinh quét trực tiếp. Giáo viên / Quản trị viên nhập tên đăng nhập trước khi quét.
+                            </p>
+                        </div>
+                        ` : ''}
                     </form>
                 </div>
             `;
@@ -2099,6 +2109,20 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                         </div>
                     </div>
                     
+                    ${(Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 || currentUser?.role === 'admin') ? `
+                    <div id="user-face-ai-box" class="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-left shrink-0">
+                        <div class="flex items-center justify-between gap-2">
+                            <div>
+                                <p class="text-xs font-black text-indigo-950">📷 Đăng nhập bằng khuôn mặt AI</p>
+                                <p id="user-face-ai-status-text" class="text-[11px] text-indigo-700 mt-0.5">Đang kiểm tra trạng thái...</p>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="window.openMyFaceEnroll?.()" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer">Đăng ký</button>
+                                <button type="button" id="user-face-ai-remove-btn" onclick="window.removeMyFaceEnrollment?.()" class="hidden px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold cursor-pointer">Xóa</button>
+                            </div>
+                        </div>
+                    </div>
+                    ` : ''}
                     <div class="flex gap-2 sm:gap-3 shrink-0">
                         <button onclick="showChangePasswordModal()" class="flex-1 px-3 py-2.5 sm:px-4 sm:py-3 bg-white border border-emerald-500 text-emerald-600 rounded-xl hover:bg-emerald-50 transition font-bold flex items-center justify-center gap-1.5 text-xs sm:text-sm cursor-pointer">
                              <span>🔑</span> Đổi MK
@@ -2123,6 +2147,9 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
                     closeBtn.style.top = '10px';
                     closeBtn.style.right = '10px';
                 }
+            }
+            if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 || currentUser?.role === 'admin') {
+                void window.refreshMyFaceStatus?.();
             }
         }
 
@@ -2584,6 +2611,189 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                 if (!isAutoLogin) showToast('❌ Lỗi kết nối máy chủ!', 'error');
             }
         }
+
+        window.startFaceAILogin = async function startFaceAILogin() {
+            if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) !== 1) {
+                showToast('Tính năng đăng nhập khuôn mặt AI hiện đang tắt.', 'warning');
+                return;
+            }
+            const usernameInput = document.getElementById('login-username');
+            const rememberEl = document.getElementById('login-remember');
+            const username = usernameInput ? String(usernameInput.value || '').trim() : '';
+            const shouldPersistSession = isNativeAndroidApk() ? true : (rememberEl ? Boolean(rememberEl.checked) : true);
+            try {
+                const { openFaceLoginModal } = await import('./face-auth-ui.js');
+                await openFaceLoginModal({
+                    username,
+                    persistent: shouldPersistSession,
+                    onSuccess: async (resJson) => {
+                        const data = resJson?.data;
+                        const token = resJson?.token;
+                        if (!data || !token) {
+                            showToast('Phản hồi đăng nhập không hợp lệ.', 'error');
+                            return;
+                        }
+                        const finalUsername = String(data.username || username || '').trim();
+                        if (finalUsername) {
+                            localStorage.setItem(window.tenantStorageKey('remember_username'), finalUsername);
+                        }
+                        localStorage.removeItem(window.tenantStorageKey('remember_password'));
+                        if (shouldPersistSession) {
+                            await persistAuthSessionEverywhere(token, data, finalUsername);
+                        } else {
+                            localStorage.setItem(window.tenantStorageKey('is_auto_login'), 'false');
+                            localStorage.setItem(window.tenantStorageKey('auth_token'), token);
+                            localStorage.removeItem(window.tenantStorageKey('saved_user_profile'));
+                            if (isNativeAndroidApk()) {
+                                clearAndroidNativeSession(getCurrentTenantVaultKey(), true).catch(() => {});
+                            }
+                        }
+                        applyUserSessionRoles(data);
+                        await handleSuccessfulLogin();
+                        showToast('✅ Đăng nhập bằng khuôn mặt AI thành công!', 'success');
+                    }
+                });
+            } catch (err) {
+                showToast(err?.message || 'Không thể mở Camera AI.', 'error');
+            }
+        };
+
+        window.refreshMyFaceStatus = async function refreshMyFaceStatus() {
+            const statusEl = document.getElementById('user-face-ai-status-text');
+            const removeBtn = document.getElementById('user-face-ai-remove-btn');
+            const token = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+            if (!statusEl || !token) return;
+            try {
+                const res = await fetch('/api/face/status', {
+                    headers: { Authorization: 'Bearer ' + token },
+                    cache: 'no-store'
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    statusEl.textContent = 'Không kiểm tra được trạng thái.';
+                    return;
+                }
+                if (json.enrolled) {
+                    const roleNote = json.requires_username_for_login
+                        ? ' • Khi đăng nhập cần nhập tên tài khoản'
+                        : ' • Có thể quét trực tiếp trên máy khác';
+                    statusEl.textContent = `Đã đăng ký (${json.sample_count || 0} mẫu)${roleNote}`;
+                    removeBtn?.classList.remove('hidden');
+                } else {
+                    statusEl.textContent = json.requires_username_for_login
+                        ? 'Chưa đăng ký (GV/Admin dùng 1:1 với tên đăng nhập).'
+                        : 'Chưa đăng ký khuôn mặt.';
+                    removeBtn?.classList.add('hidden');
+                }
+            } catch {
+                statusEl.textContent = 'Không kiểm tra được trạng thái.';
+            }
+        };
+
+        window.openMyFaceEnroll = async function openMyFaceEnroll() {
+            try {
+                const { openFaceEnrollModal } = await import('./face-auth-ui.js');
+                await openFaceEnrollModal({
+                    getAuthToken: () => localStorage.getItem(window.tenantStorageKey('auth_token')) || '',
+                    onSuccess: () => {
+                        showToast('✅ Đã đăng ký khuôn mặt AI thành công!', 'success');
+                        if (typeof window.showUserInfoModal === 'function' && currentUser) {
+                            window.showUserInfoModal();
+                        }
+                    }
+                });
+            } catch (err) {
+                showToast(err?.message || 'Không thể mở camera đăng ký khuôn mặt.', 'error');
+            }
+        };
+
+        window.removeMyFaceEnrollment = async function removeMyFaceEnrollment() {
+            const token = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+            if (!token) return;
+            const doRemove = async () => {
+                try {
+                    const res = await fetch('/api/face/remove', {
+                        method: 'DELETE',
+                        headers: { Authorization: 'Bearer ' + token }
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        showToast(json.error || 'Không thể xóa dữ liệu khuôn mặt.', 'error');
+                        return;
+                    }
+                    showToast('Đã xóa dữ liệu khuôn mặt khỏi tài khoản.', 'success');
+                    if (typeof window.showUserInfoModal === 'function' && currentUser) {
+                        window.showUserInfoModal();
+                    }
+                } catch {
+                    showToast('Lỗi kết nối máy chủ khi xóa dữ liệu khuôn mặt.', 'error');
+                }
+            };
+            if (typeof window.showConfirmModal === 'function') {
+                window.showConfirmModal('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?', () => { void doRemove(); }, '⚠️ Xác nhận', 'Xóa', 'Hủy', true);
+            } else {
+                await doRemove();
+            }
+        };
+
+        window.refreshAdminFaceSummary = async function refreshAdminFaceSummary() {
+            const badgeEl = document.getElementById('settings-face-enrolled-badge');
+            const token = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+            if (!badgeEl || !token || !isAdminLoggedIn) return;
+            try {
+                const res = await fetch('/api/face/status?summary=1', {
+                    headers: { Authorization: 'Bearer ' + token },
+                    cache: 'no-store'
+                });
+                const json = await res.json().catch(() => ({}));
+                if (res.ok && typeof json.enrolled_count === 'number') {
+                    badgeEl.textContent = `Đã đăng ký: ${json.enrolled_count} tài khoản`;
+                }
+            } catch {}
+        };
+
+        window.saveFaceLoginSetting = async function saveFaceLoginSetting() {
+            const checkbox = document.getElementById('settings-face-login-enabled');
+            const statusEl = document.getElementById('settings-face-login-status');
+            const btn = document.getElementById('btn-save-face-login-setting');
+            const token = localStorage.getItem(window.tenantStorageKey('auth_token')) || '';
+            if (!checkbox || !token || !isAdminLoggedIn) return;
+            const enabledVal = checkbox.checked ? 1 : 0;
+            if (btn) btn.disabled = true;
+            if (statusEl) statusEl.textContent = 'Đang lưu...';
+            try {
+                const res = await fetch('/api/settings', {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: 'Bearer ' + token
+                    },
+                    body: JSON.stringify({ face_login_enabled: enabledVal })
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || json.error) {
+                    throw new Error(json.error || 'Không thể lưu cài đặt.');
+                }
+                appSettings.faceLoginEnabled = enabledVal;
+                appSettings.face_login_enabled = enabledVal;
+                if (window.appSettings) {
+                    window.appSettings.faceLoginEnabled = enabledVal;
+                    window.appSettings.face_login_enabled = enabledVal;
+                }
+                if (statusEl) {
+                    statusEl.textContent = enabledVal === 1
+                        ? '✅ Đã BẬT đăng nhập bằng khuôn mặt AI.'
+                        : '✅ Đã TẮT đăng nhập bằng khuôn mặt AI.';
+                }
+                showToast(enabledVal === 1 ? 'Đã bật đăng nhập khuôn mặt AI.' : 'Đã tắt đăng nhập khuôn mặt AI.', 'success');
+                void window.refreshAdminFaceSummary?.();
+            } catch (err) {
+                if (statusEl) statusEl.textContent = '❌ ' + (err?.message || 'Lỗi lưu cài đặt.');
+                showToast(err?.message || 'Không thể lưu cài đặt Camera AI.', 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        };
 
         async function preloadRoleScopedIdentityOnLogin() {
             if (!currentUser) return false;
@@ -3417,7 +3627,9 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
               headerBannerAlt:d.header_banner_alt||'',
               authorInfo:d.author_info||appSettings.authorInfo,
               aiPrompt:d.ai_prompt||'',aiAppraisePrompt:d.ai_appraise_prompt||'',
-              aiGradingKey:d.ai_grading_key||'',qrCodeUrl:d.qr_code_url||''};
+              aiGradingKey:d.ai_grading_key||'',qrCodeUrl:d.qr_code_url||'',
+              faceLoginEnabled:Number(d.face_login_enabled||0)===1?1:0,
+              face_login_enabled:Number(d.face_login_enabled||0)===1?1:0};
             window.appSettings=appSettings;
             adminSettingsLoaded=true;
           })();
@@ -3450,6 +3662,11 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             if (settingsAppTitle) settingsAppTitle.value = appSettings.appTitle || "HỆ THỐNG KIỂM TRA TRỰC TUYẾN";
             populateBrandingSettings(appSettings);
             refreshAppHeaderTitle();
+            const elFaceLoginEnabled = document.getElementById('settings-face-login-enabled');
+            if (elFaceLoginEnabled) {
+                elFaceLoginEnabled.checked = Number(appSettings.faceLoginEnabled || appSettings.face_login_enabled || 0) === 1;
+            }
+            if (isAdminLoggedIn) void window.refreshAdminFaceSummary?.();
             
             // Load Font Size
             const qSize = appSettings.questionFontSize || 24;
@@ -4580,7 +4797,9 @@ if (contentType && contentType.includes("application/json")) {
                 displayMode:d.display_mode||appSettings.displayMode,
                 showResultsDetails:d.show_results_details,allowRankingDetails:d.allow_ranking_details,
                 immediateFeedback:d.immediate_feedback,sqCaseSensitive:d.sq_case_sensitive,
-                sqPunctuationSensitive:d.sq_punctuation_sensitive,qrCodeUrl:d.qr_code_url||''};
+                sqPunctuationSensitive:d.sq_punctuation_sensitive,qrCodeUrl:d.qr_code_url||'',
+                faceLoginEnabled:Number(d.face_login_enabled||0)===1?1:0,
+                face_login_enabled:Number(d.face_login_enabled||0)===1?1:0};
               try{const p=JSON.parse(localStorage.getItem('userPreferences')||'{}');
                 for(const k of ['questionFontSize','answerFontSize','displayMode'])
                   if(p[k]!==undefined)appSettings[k]=p[k];
@@ -4838,7 +5057,8 @@ if (contentType && contentType.includes("application/json")) {
                                 ai_prompt: appSettings.aiPrompt,
                                 ai_appraise_prompt: appSettings.aiAppraisePrompt,
                                 ai_grading_key: appSettings.aiGradingKey,
-                                qr_code_url: appSettings.qrCodeUrl || ''
+                                qr_code_url: appSettings.qrCodeUrl || '',
+                                face_login_enabled: Number(appSettings.faceLoginEnabled || appSettings.face_login_enabled || 0) === 1 ? 1 : 0
                             })
                         });
                         let data;

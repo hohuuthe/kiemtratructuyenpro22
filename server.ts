@@ -49,6 +49,11 @@ import { onRequestPost as sendPushNotificationPost } from './functions/api/send-
 import { onRequestGet as notificationsGet, onRequestPost as notificationsPost, onRequestDelete as notificationsDelete } from './functions/api/notifications';
 import { onRequestGet as androidApkVersionGet, onRequestPost as androidApkVersionPost, onRequestOptions as androidApkVersionOptions } from './functions/api/android-apk-version';
 import { onRequestGet as examPushRemindersGet, onRequestPost as examPushRemindersPost, onRequestOptions as examPushRemindersOptions } from './functions/api/exam-push-reminders';
+import { onRequestPost as faceChallengePost, onRequestOptions as faceChallengeOptions } from './functions/api/face/challenge';
+import { onRequestPost as faceEnrollPost, onRequestOptions as faceEnrollOptions } from './functions/api/face/enroll';
+import { onRequestPost as faceLoginPost, onRequestOptions as faceLoginOptions } from './functions/api/face/login';
+import { onRequestGet as faceStatusGet, onRequestOptions as faceStatusOptions } from './functions/api/face/status';
+import { onRequestDelete as faceRemoveDelete, onRequestOptions as faceRemoveOptions } from './functions/api/face/remove';
 import { normalizeExamPushConfig } from './src/exam-push-config.js';
 import { normalizedHeaderBranding } from './src/header-branding-policy.js';
 import { signAuthSession as signCloudflareAuthSession, PERSISTENT_AUTH_SESSION_TTL_SECONDS, DEFAULT_AUTH_SESSION_TTL_SECONDS } from './functions/api/exam/utils';
@@ -629,6 +634,7 @@ async function startServer() {
 
       // Cập nhật cấu trúc cột bảng (nếu cần)
       try { await executeSqlQuery("ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS qr_code_url TEXT DEFAULT ''", []); } catch (e) {}
+      try { await executeSqlQuery("ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS face_login_enabled INTEGER NOT NULL DEFAULT 0", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE results ADD COLUMN IF NOT EXISTS exam_id TEXT", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE results ADD COLUMN IF NOT EXISTS user_id TEXT", []); } catch (e) {}
       try { await executeSqlQuery("ALTER TABLE results ADD COLUMN IF NOT EXISTS lop TEXT", []); } catch (e) {}
@@ -4129,12 +4135,14 @@ async function startServer() {
           ai_prompt: '',
           ai_appraise_prompt: '',
           ai_grading_key: '',
-          qr_code_url: ''
+          qr_code_url: '',
+          face_login_enabled: 0
         };
       } else {
         if (data.qr_code_url === undefined || data.qr_code_url === null) {
           data.qr_code_url = '';
         }
+        data.face_login_enabled = Number(data.face_login_enabled || 0) === 1 ? 1 : 0;
       }
 
       // BẢO MẬT: Chỉ tài khoản Quản trị viên (Admin) mới có quyền đọc ai_grading_key của hệ thống
@@ -4217,8 +4225,12 @@ async function startServer() {
         immediate_feedback, sq_case_sensitive, sq_punctuation_sensitive, 
         question_font_size, answer_font_size, display_mode, app_title, 
         author_info, ai_prompt, ai_appraise_prompt, ai_grading_key,
-        qr_code_url
+        qr_code_url, face_login_enabled
       } = req.body;
+
+      try {
+        await executeSqlQuery("ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS face_login_enabled INTEGER NOT NULL DEFAULT 0", []);
+      } catch (e) {}
 
       const finalShowResults = show_results_details !== undefined ? (show_results_details ? 1 : 0) : (currentSettings?.show_results_details ?? 1);
       const finalAllowRanking = allow_ranking_details !== undefined ? (allow_ranking_details ? 1 : 0) : (currentSettings?.allow_ranking_details ?? 1);
@@ -4235,6 +4247,9 @@ async function startServer() {
       const finalAiAppraisePrompt = ai_appraise_prompt !== undefined ? ai_appraise_prompt : (currentSettings?.ai_appraise_prompt ?? '');
       const finalAiGradingKey = ai_grading_key !== undefined ? ai_grading_key : (currentSettings?.ai_grading_key ?? '');
       const finalQrCodeUrl = qr_code_url !== undefined ? qr_code_url : (currentSettings?.qr_code_url ?? '');
+      const finalFaceLoginEnabled = face_login_enabled !== undefined
+        ? (face_login_enabled === true || face_login_enabled === 1 || face_login_enabled === '1' || face_login_enabled === 'true' ? 1 : 0)
+        : (Number(currentSettings?.face_login_enabled || 0) === 1 ? 1 : 0);
       
       const updateQuery = `
         UPDATE app_settings 
@@ -4242,7 +4257,7 @@ async function startServer() {
             immediate_feedback = ?, sq_case_sensitive = ?, sq_punctuation_sensitive = ?, 
             question_font_size = ?, answer_font_size = ?, display_mode = ?, 
             app_title = ?, author_info = ?, ai_prompt = ?, ai_appraise_prompt = ?, ai_grading_key = ?,
-            qr_code_url = ?
+            qr_code_url = ?, face_login_enabled = ?
         WHERE id = 1
       `;
       
@@ -4261,7 +4276,8 @@ async function startServer() {
         finalAiPrompt,
         finalAiAppraisePrompt,
         finalAiGradingKey,
-        finalQrCodeUrl
+        finalQrCodeUrl,
+        finalFaceLoginEnabled
       ]);
 
       return res.status(200).json({ data: { success: true }, error: null });
@@ -4722,7 +4738,8 @@ async function startServer() {
         FIREBASE_SERVICE_ACCOUNT_JSON: getConfig('FIREBASE_SERVICE_ACCOUNT_JSON') || process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
         FCM_SERVICE_ACCOUNT_JSON: getConfig('FCM_SERVICE_ACCOUNT_JSON') || process.env.FCM_SERVICE_ACCOUNT_JSON,
         APK_RELEASE_SECRET: getConfig('APK_RELEASE_SECRET') || process.env.APK_RELEASE_SECRET,
-        PUSH_CRON_SECRET: getConfig('PUSH_CRON_SECRET') || process.env.PUSH_CRON_SECRET
+        PUSH_CRON_SECRET: getConfig('PUSH_CRON_SECRET') || process.env.PUSH_CRON_SECRET,
+        JWT_SECRET: getConfig('JWT_SECRET') || process.env.JWT_SECRET
       };
       const result = await handler({ request: webReq, env } as any);
       res.status(result.status);
@@ -4750,6 +4767,82 @@ async function startServer() {
   app.get('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersGet); });
   app.post('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersPost); });
   app.options('/api/exam-push-reminders', (req, res) => { void callPushPagesHandler(req, res, examPushRemindersOptions); });
+  app.post('/api/face/challenge', (req, res) => { void callPushPagesHandler(req, res, faceChallengePost); });
+  app.options('/api/face/challenge', (req, res) => { void callPushPagesHandler(req, res, faceChallengeOptions); });
+  app.post('/api/face/enroll', (req, res) => { void callPushPagesHandler(req, res, faceEnrollPost); });
+  app.options('/api/face/enroll', (req, res) => { void callPushPagesHandler(req, res, faceEnrollOptions); });
+  app.post('/api/face/login', async (req, res) => {
+    try {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers || {})) {
+        const lower = name.toLowerCase();
+        if (lower === 'content-length' || lower === 'transfer-encoding') continue;
+        if (Array.isArray(value)) for (const part of value) headers.append(name, String(part));
+        else if (value !== undefined) headers.set(name, String(value));
+      }
+      headers.set('Content-Type', 'application/json');
+      const host = req.get('host') || 'localhost:' + PORT;
+      const webReq = new Request('https://' + host + (req.originalUrl || req.url), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(req.body || {})
+      });
+      const env = {
+        ...process.env,
+        NEON_DATABASE_URL: tenantStorage.getStore()?.databaseUrl || getConfig('NEON_DATABASE_URL') || process.env.NEON_DATABASE_URL,
+        JWT_SECRET: getConfig('JWT_SECRET') || process.env.JWT_SECRET
+      };
+      const result = await faceLoginPost({ request: webReq, env } as any);
+      const rawText = await result.text();
+      res.status(result.status);
+      result.headers.forEach((v: string, k: string) => {
+        if (k.toLowerCase() !== 'content-length') res.setHeader(k, v);
+      });
+      if (result.status === 200) {
+        const parsed = JSON.parse(rawText);
+        const acct = parsed?.data;
+        if (acct?.id) {
+          const freshRow = (await executeSqlQuery(`
+            SELECT a.id, a.user_id, a.username, a.password, a.role, a.is_active, a.expiry_date,
+                   u.full_name, u.target_audience, u.donvi, u.lop,
+                   u.is_active AS profile_active, u.expiry_date AS profile_expiry_date
+            FROM accounts a LEFT JOIN users u ON u.id = COALESCE(a.user_id, a.id)
+            WHERE a.id = ? LIMIT 1
+          `, [acct.id])).results?.[0];
+          if (!freshRow || !getAccountAccessStatus(freshRow).allowed) {
+            return res.status(403).json({ error: 'Tài khoản không còn hiệu lực hoặc đã bị khóa.' });
+          }
+          const isPersistent = Boolean(req.body?.persistent === true || req.body?.remember === true);
+          const sessionTtl = isPersistent ? PERSISTENT_AUTH_SESSION_TTL_SECONDS : DEFAULT_AUTH_SESSION_TTL_SECONDS;
+          const secret = await getServerSecret();
+          parsed.token = signJWTSync({
+            id: freshRow.id,
+            auth_state: crypto.createHash('sha256').update(accountSessionMaterial(freshRow)).digest('hex'),
+            exp: Math.floor(Date.now() / 1000) + sessionTtl,
+            user_id: freshRow.user_id || freshRow.id,
+            role: freshRow.role,
+            target_audience: acct.target_audience || freshRow.target_audience || '',
+            full_name: acct.full_name || freshRow.full_name || freshRow.username,
+            username: freshRow.username,
+            donvi: freshRow.donvi || '',
+            lop: freshRow.lop || '',
+            persistent: isPersistent,
+            login_method: 'face_ai'
+          }, secret);
+          return res.send(JSON.stringify(parsed));
+        }
+      }
+      return res.send(rawText);
+    } catch (e: any) {
+      console.error('[FaceLogin local adapter]', e?.message || e);
+      return res.status(500).json({ error: 'Lỗi xác thực khuôn mặt.' });
+    }
+  });
+  app.options('/api/face/login', (req, res) => { void callPushPagesHandler(req, res, faceLoginOptions); });
+  app.get('/api/face/status', (req, res) => { void callPushPagesHandler(req, res, faceStatusGet); });
+  app.options('/api/face/status', (req, res) => { void callPushPagesHandler(req, res, faceStatusOptions); });
+  app.delete('/api/face/remove', (req, res) => { void callPushPagesHandler(req, res, faceRemoveDelete); });
+  app.options('/api/face/remove', (req, res) => { void callPushPagesHandler(req, res, faceRemoveOptions); });
 
   // Helper to bridge Express requests (with Express JWT or Cloudflare JWT) to Cloudflare Pages handlers
   const invokeStaffCloudflarePostHandler = async (req: any, res: any, handler: any, defaultPath: string, errorLabel: string) => {

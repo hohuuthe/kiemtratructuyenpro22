@@ -56,6 +56,11 @@ import * as sendPushNotification from '../../api/send-push-notification';
 import * as notificationsApi from '../../api/notifications';
 import * as androidApkVersion from '../../api/android-apk-version';
 import * as examPushReminders from '../../api/exam-push-reminders';
+import * as faceChallenge from '../../api/face/challenge';
+import * as faceEnroll from '../../api/face/enroll';
+import * as faceLogin from '../../api/face/login';
+import * as faceStatus from '../../api/face/status';
+import * as faceRemove from '../../api/face/remove';
 
 const handlers: Record<string, any> = {
   'contest/exams': contestExams,
@@ -111,6 +116,11 @@ const handlers: Record<string, any> = {
   'notifications': notificationsApi,
   'android-apk-version': androidApkVersion,
   'exam-push-reminders': examPushReminders,
+  'face/challenge': faceChallenge,
+  'face/enroll': faceEnroll,
+  'face/login': faceLogin,
+  'face/status': faceStatus,
+  'face/remove': faceRemove,
 };
 const ALLOWED_METHODS = new Set(['GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD']);
 

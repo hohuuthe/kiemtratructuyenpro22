@@ -58,6 +58,12 @@ export const onRequestGet: PagesFunction = async (context) => {
       if (['text','banner','both'].includes(appearance?.exam_header_display_mode))
         examHeaderMode = appearance.exam_header_display_mode;
     } catch { /* Additive migration not yet present on this tenant. */ }
+    // Camera AI face login feature flag (default OFF / 0 on legacy tenants).
+    let faceLoginEnabled = 0;
+    try {
+      const faceRow: any = await db.prepare('SELECT face_login_enabled FROM app_settings WHERE id = 1').first();
+      faceLoginEnabled = Number(faceRow?.face_login_enabled || 0) === 1 ? 1 : 0;
+    } catch { /* Additive migration not yet present on this tenant. */ }
     const branding = normalizedHeaderBranding(header);
     const data = {
       application_mode: applicationMode,
@@ -78,7 +84,8 @@ export const onRequestGet: PagesFunction = async (context) => {
       immediate_feedback: row?.immediate_feedback ?? false,
       sq_case_sensitive: row?.sq_case_sensitive ?? false,
       sq_punctuation_sensitive: row?.sq_punctuation_sensitive ?? false,
-      qr_code_url: row?.qr_code_url || ''
+      qr_code_url: row?.qr_code_url || '',
+      face_login_enabled: faceLoginEnabled
     };
     return new Response(JSON.stringify({ data, error: null }), { status: 200, headers });
   } catch {

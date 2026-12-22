@@ -38,6 +38,66 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.12-FACE-BIJECTION-GUARD` (Siết chặt quy tắc 1 tài khoản ↔ 1 khuôn mặt & chống đăng ký trùng đồng thời)
+- **Phân loại:** `Bảo mật (Security) + Sửa lỗi (Fix)`
+- **Mức độ rủi ro:** `P0` (Đảm bảo bất biến 1 tài khoản chỉ giữ 1 khuôn mặt và 1 khuôn mặt không thể đăng ký lên 2 tài khoản, kể cả khi đổi ánh sáng nhẹ hoặc bấm đăng ký cùng lúc)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Nâng ngưỡng chặn trùng khuôn mặt giữa 2 tài khoản (`FACE_ENROLL_DUPLICATE_ACCOUNT_MAX`) từ `0.38` lên `0.46` (lớn hơn ngưỡng khớp chính khi đăng nhập `0.45`) để lấp khoảng hở `0.38–0.45` khi cùng một người đổi ánh sáng/góc mặt đăng ký sang tài khoản khác.
+  - Tách hàm `findDuplicateFaceOwner` dùng chung trong `src/face-auth-core.ts` và bổ sung hậu kiểm chống tranh chấp đồng thời (race condition) ngay sau lệnh upsert trong `functions/api/face/enroll.ts`: nếu 2 tài khoản cùng đăng ký 1 khuôn mặt ở đúng 1 mili-giây, giữ lại bản ghi sớm hơn theo `(updated_at, account_id)`, tự hoàn tác bản ghi thua cuộc (khôi phục mẫu cũ nếu là cập nhật lại), xóa cache và trả `409 FACE_ALREADY_REGISTERED`.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-core.ts`, `functions/api/face/enroll.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.11-FACE-MODAL-TOPMOST` (Đảm bảo hộp thoại Camera AI luôn nổi trên cùng toàn màn hình, không bị che khuất)
+- **Phân loại:** `Sửa lỗi (Fix) / UI`
+- **Mức độ rủi ro:** `P1` (Trước đó `z-[100020]` thấp hơn `#modal-container` `z-[999999]` khiến hộp thoại Đăng ký / Đăng nhập khuôn mặt AI bị che phía sau hộp thoại Thông tin tài khoản hoặc Đăng nhập)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Nâng `z-index` của `#face-ai-modal-overlay` lên `20000000` (cao hơn toàn bộ lớp phủ hiện có trong app: `#modal-container` `999999`, modal tiện ích `1000010`, push/APK `9999998`, toast `9999999` và `style.css` `10000000`).
+  - Gắn modal vào `document.fullscreenElement || document.body` để hiển thị được cả khi trình duyệt đang toàn màn hình.
+  - Chuyển khung modal sang bố cục `flex flex-col max-h-[calc(100dvh-1.25rem)]` với phần tiêu đề và nút **Hủy / Bắt đầu quét** cố định (`shrink-0`), phần thân cuộn độc lập (`overflow-y-auto`), thu gọn nhẹ vòng camera trên di động (`w-48 h-48 sm:w-56 sm:h-56`), khóa cuộn nền và hỗ trợ nhấn `Escape` để đóng sạch camera.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts tests/exam-config-integrity.test.ts tests/student-immediate-feedback.test.mjs`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.10-FACE-AUTH-AUDIT` (Rà soát chuyên sâu & gia cố thực chiến trước triển khai Camera AI)
+- **Phân loại:** `Sửa lỗi (Fix) + Bảo mật (Security) + Tối ưu (Perf)`
+- **Mức độ rủi ro:** `P0` (Khắc phục đồng bộ phiên JWT Express/Node, chống khóa nhầm mạng Wi-Fi phòng máy, hiệu chỉnh ngưỡng nhận diện đa thiết bị và vòng đời camera trên iOS/Android)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Đồng bộ JWT Express (`server.ts`):** `POST /api/face/login` trên Express/Node nay ký lại token bằng `auth_state` (kèm kiểm tra lại `profile_active`/`profile_expiry_date`, fail-closed `403` nếu tài khoản bị khóa sát lúc đăng nhập) và truyền `JWT_SECRET` vào adapter `callPushPagesHandler`.
+  - **Chống khóa nhầm mạng NAT phòng máy & giảm ghi Neon:** `challenge.ts` nâng giới hạn 1:N ẩn danh lên `60/5 phút` (giữ `20/5 phút` cho 1:1/đăng ký) và dọn challenge hết hạn theo xác suất `15%` (giảm ~85% lượt ghi DB). `login.ts` nâng giới hạn 1:N lên `30/5 phút` (khóa 3 phút), giữ chặt 1:1 ở `8/5 phút` (khóa 10 phút), và lọc `COALESCE(a.is_active, 1) != 0` ngay trong truy vấn ứng viên 1:N.
+  - **Hiệu chỉnh ngưỡng ResNet-34 đa thiết bị & nháy mắt kính cận:** `face-auth-core.ts` hiệu chỉnh `PRIMARY=0.45`, `SECONDARY=0.48`, `LIVENESS_SAME_PERSON_MAX=0.46`, `SAFE_MARGIN=0.05`, `SELF_CONSISTENCY_MAX=0.50`, `DUPLICATE_ACCOUNT_MAX=0.38`; `face-auth-client.js` tinh chỉnh `BLINK_OPEN_MAX=0.30`, `BLINK_CLOSED_MIN=0.42`, `EAR_CLOSED_MAX=0.22` và reset cache promise khi lỗi mạng để **Thử lại** hoạt động thật.
+  - **Gia cố vòng đời camera & UX:** `face-auth-ui.js` đảm bảo timestamp `detectForVideo` luôn tăng đơn điệu (tránh crash iOS/Safari), thêm timeout 10s khi chờ camera sẵn sàng, tự đóng camera khi ẩn tab/`pagehide`, đồng bộ ngưỡng `0.50` khi đăng ký; `src/main.js` thêm hộp thoại xác nhận `showConfirmModal` trước khi xóa dữ liệu khuôn mặt.
+- **Tệp / Module mã nguồn chính liên quan:** `server.ts`, `src/face-auth-core.ts`, `src/face-auth-client.js`, `src/face-auth-ui.js`, `src/main.js`, `functions/api/face/challenge.ts`, `functions/api/face/login.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts tests/exam-config-integrity.test.ts tests/student-immediate-feedback.test.mjs`, `compile_applet`, `lint_applet`. *(Chưa thử nghiệm trực tiếp bằng webcam thật trên thiết bị vật lý iOS/Android & Production.)*
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
+### [2026-12-21] — Phiên bản / Mốc: `v1.0.9-CAMERA-AI-FACE-LOGIN` (Tích hợp đăng nhập bằng khuôn mặt Camera AI đa thiết bị, tối ưu gói miễn phí)
+- **Phân loại:** `Bổ sung (Feat) + CSDL (DB/Migration) + Bảo mật (Security)`
+- **Mức độ rủi ro:** `P0` (Bổ sung phương thức xác thực đăng nhập thứ hai qua Camera AI; bắt buộc giữ nguyên 100% `/api/auth/login` và đặt sau công tắc `face_login_enabled` mặc định TẮT `0`)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Cài đặt `@vladmandic/face-api` và `@mediapipe/tasks-vision`, đặt toàn bộ trọng số mô hình tối giản cục bộ tại `/public/models/` (~24,4 MB; tệp lớn nhất 14 MB nằm dưới giới hạn 25 MiB/tệp của Cloudflare Pages), cấu hình `Cache-Control: immutable` 1 năm tại `/public/_headers` và **không** precache vào `public/sw.js`.
+  - Tạo migration bổ sung không phá hủy `migrations/20261221_face_auth.sql` (dùng `TEXT` khóa ngoại `accounts(id)`): thêm cột `app_settings.face_login_enabled INTEGER NOT NULL DEFAULT 0`, 3 bảng `face_biometrics`, `face_challenges`, `face_auth_logs` (bật RLS). Chỉ lưu vector số L2 128 chiều làm tròn 5 chữ số (~2,7 KB/người dùng), không lưu ảnh mặt thô.
+  - Xây dựng lõi kiểm định `src/face-auth-core.ts` (so khớp Euclidean đa lớp, chống ảnh tĩnh/replay, kiểm tra trùng khuôn mặt tài khoản khác, cache ứng viên 60s theo tenant trong bộ nhớ isolate và khởi tạo schema 1 lần mỗi isolate).
+  - Bổ sung 5 endpoint API kép (Cloudflare Pages `functions/api/face/*`, định tuyến đa tenant `functions/[slug]/api/[[path]].ts`, Express `server.ts`): `challenge`, `enroll`, `login`, `status`, `remove`. Thực thi chính sách: **Admin/Giáo viên bắt buộc nhập tên đăng nhập (1:1)** và luôn bị loại khỏi tập ứng viên 1:N phía server; **Học sinh quét 1:N** không cần nhập tên; phát JWT phiên chuẩn sau khi kiểm tra lại quyền truy cập hiện hành từ DB.
+  - Tích hợp lazy-load (`src/face-auth-client.js`, `src/face-auth-ui.js` — chỉ tải mô hình khi người dùng bấm mở camera, chống XSS qua `.textContent` cho tiêu đề/phụ đề, hỗ trợ `autoplay playsinline muted` trên iOS/Android/PC) và nối giao diện đăng nhập (`showAdminLoginModal`), tự đăng ký trong Hồ sơ cá nhân (`showUserInfoModal`), và công tắc Admin tại `public/components/tab-settings.html`.
+- **Tệp / Module mã nguồn chính liên quan:** `migrations/20261221_face_auth.sql`, `public/_headers`, `public/models/*`, `src/face-auth-core.ts`, `src/face-auth-client.js`, `src/face-auth-ui.js`, `functions/api/face/*`, `functions/[slug]/api/[[path]].ts`, `functions/api/settings.ts`, `functions/api/bootstrap.ts`, `server.ts`, `public/components/tab-settings.html`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Nâng mốc phiên bản lên `v1.0.9-CAMERA-AI-FACE-LOGIN`.
+  - `CHANGELOG_HO_SO.md`: Ghi nhận mốc thay đổi này.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts tests/exam-config-integrity.test.ts tests/student-immediate-feedback.test.mjs`, `npm audit --omit=dev`, `compile_applet` và `lint_applet`. *(Chưa xác minh Production — cần Admin bật `face_login_enabled` sau khi deploy và kiểm tra quyền `CAMERA` khi đóng gói lại Android APK.)*
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-21] — Phiên bản / Mốc: `v1.0.8-EXAM-MILLIONAIRE-DELAY` (Cấu hình thời gian chờ công bố đáp án 0–10 giây, mặc định 2 giây, cho chế độ Ai là triệu phú)
 - **Phân loại:** `Bổ sung (Feat) + CSDL (DB/Migration)`
 - **Mức độ rủi ro:** `P1` (Thêm cột số nguyên `immediate_feedback_delay_sec` đồng bộ qua dual-runtime Edge/Express, contract chuẩn hóa, JWT phiên thi và thời gian chờ công bố đáp án phía học sinh)
