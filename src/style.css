@@ -28,6 +28,9 @@ body:has(#exam-interface:not(.hidden)) #mobile-bottom-nav {
 #mobile-bottom-nav .mobile-bottom-tab.is-active:not(.mobile-bottom-tab-center) {
   color: #047857;
 }
+#mobile-bottom-nav .mobile-bottom-tab.is-active:not(.mobile-bottom-tab-center) .mobile-tab-icon-wrap {
+  background-color: #ecfdf5;
+}
 #mobile-bottom-nav .mobile-bottom-tab.is-active:not(.mobile-bottom-tab-center) .mobile-bottom-label {
   font-weight: 700;
 }

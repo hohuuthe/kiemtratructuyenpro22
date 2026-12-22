@@ -38,6 +38,17 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.31-MOBILE-NAV-BALANCE` (Tinh chỉnh cân đối icon, chữ và khoảng lùi hai biên của menu ngang điện thoại)
+- **Phân loại:** `Cập nhật UI/UX (Update)`
+- **Mức độ rủi ro:** `P3` (Điều chỉnh thẩm mỹ và khoảng cách mép hiển thị trên điện thoại)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Tăng khoảng lùi lề hai bên (`px-2.5 min-[375px]:px-3.5`) kết hợp phân bổ cột đối xứng `0.8 / 1.2 / 1 / 1.2 / 0.8` để kéo 2 tab ngoài (`Kết quả` và `Tài khoản`) vào trong vùng an toàn cách mép màn hình (`16–28px`), tránh sát viền cong điện thoại mà vẫn giữ nút trung tâm lệch tâm `0px`.
+  - Đồng bộ chiều cao & kiểu dáng icon bên cạnh (khung bo góc `w-8 h-6`, nền xanh ngọc nhạt khi active), chuyển nút nổi bật chính giữa sang hình tròn bo trắng cân đối và căn tất cả nhãn chữ thẳng hàng đáy không cắt chữ ở cả `360px`, `375px` và `412px`.
+- **Tệp / Module mã nguồn chính liên quan:** `index.html`, `src/style.css`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** Kiểm thử Chromium trên `360×640`, `375×667`, `412×915` (`allAligned: true`, `allUnclipped: true`, `centerBadgeCenterDiffPx: 0`, lề trái/phải vào trong `16–28px`, `0` lỗi JS), `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.30-MOBILE-BOTTOM-NAV` (Menu ngang phía dưới tối ưu cho giao diện điện thoại)
 - **Phân loại:** `Cập nhật UI/UX (Update)`
 - **Mức độ rủi ro:** `P2` (Bổ sung điều hướng di động `< 768px`, tự động ẩn khi làm bài thi/toàn màn hình)
