@@ -38,6 +38,22 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.23-FACE-ANDROID-SINGLE-GPU` (Loại bỏ lỗi "Trích xuất khuôn mặt quá chậm trên thiết bị này" trên Android)
+- **Phân loại:** `Sửa lỗi (Fix) / Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Tối ưu phân bổ GPU/WASM giữa MediaPipe và `face-api` trên Android; giữ nguyên 100% độ chính xác 128-D và bảo mật máy chủ)
+- **Tóm tắt thay đổi kỹ thuật (Root Cause & Fix):**
+  - **Bằng chứng xác nhận:** Ở `v1.0.22`, thiết bị chạm đúng thông báo `Trích xuất khuôn mặt quá chậm trên thiết bị này.` — tức sau `6s` WebGL bị ngắt sớm (khi đang tranh chấp 2 ngữ cảnh WebGL với MediaPipe `delegate: 'GPU'` và biên dịch shader lần đầu), sau đó rơi về `cpu` (chậm do chạy thuần JS ResNet-34) và vượt ngưỡng `18s`.
+  - **Giải pháp triệt để (`src/face-auth-client.js`):**
+    1. Trên **Android (`isAndroidDevice()`)**, chạy MediaPipe `FaceLandmarker` bằng **`delegate: 'CPU'` (WASM SIMD)** để **nhường trọn 100% GPU cho `face-api` ResNet-34** (triệt tiêu hoàn toàn xung đột 2 ngữ cảnh WebGL). Máy tính vẫn ưu tiên `GPU → fallback CPU`.
+    2. Nâng giới hạn `EXTRACT_WEBGL_TIMEOUT_MS` từ `6s` → **`15s`** (tránh cắt ngang lần biên dịch shader WebGL đầu tiên) và `EXTRACT_CPU_TIMEOUT_MS` từ `18s` → **`35s`**.
+    3. Gắn nhãn chẩn đoán ngắn gọn `(${mode}, ${secs}s)` **chỉ** trong thông báo lỗi timeout để truy nguyên ngay nếu còn thiết bị đặc thù gặp sự cố.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent.
+
+---
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.22-FACE-EXTRACT-SAFE-FALLBACK` (Khắc phục đứng ở "Đang phân tích mẫu 1/3..." do kẹt WebGL sau MediaPipe)
 - **Phân loại:** `Sửa lỗi (Fix) / Độ tin cậy (Reliability)`
 - **Mức độ rủi ro:** `P1` (Bảo vệ quá trình trích xuất vector 128-D cho cả Đăng ký lẫn Đăng nhập khuôn mặt AI; giữ nguyên 100% độ tương thích vector và kiểm tra bảo mật phía máy chủ)

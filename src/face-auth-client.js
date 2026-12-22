@@ -38,8 +38,12 @@ let faceApiForcedCpu = false;
 let mediaPipeLandmarkerPromise = null;
 let mediaPipeLoading = false;
 
-const EXTRACT_WEBGL_TIMEOUT_MS = 6_000;
-const EXTRACT_CPU_TIMEOUT_MS = 18_000;
+const EXTRACT_WEBGL_TIMEOUT_MS = 15_000;
+const EXTRACT_CPU_TIMEOUT_MS = 35_000;
+
+function isAndroidDevice() {
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+}
 
 let activeTotalBytes = FACE_API_TOTAL_BYTES;
 const progressListeners = new Set();
@@ -442,6 +446,19 @@ export async function loadMediaPipeLandmarker({ onProgress } = {}) {
         const taskBuffer = new Uint8Array(await taskRes.arrayBuffer());
         const { FilesetResolver, FaceLandmarker } = visionPkg;
         const vision = await FilesetResolver.forVisionTasks('/models/mediapipe_wasm');
+        // Trên Android Chrome/WebView: chạy MediaPipe bằng WASM SIMD (CPU) để nhường 100% GPU cho face-api ResNet-34,
+        // tránh 2 ngữ cảnh WebGL tranh chấp gây treo/lỗi mất ngữ cảnh GPU. Máy tính vẫn ưu tiên GPU -> fallback CPU.
+        if (isAndroidDevice()) {
+          return await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetBuffer: taskBuffer,
+              delegate: 'CPU'
+            },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+            outputFaceBlendshapes: true
+          });
+        }
         try {
           return await FaceLandmarker.createFromOptions(vision, {
             baseOptions: {
@@ -756,6 +773,11 @@ export async function extractFaceDescriptor128(canvas, options = {}) {
 
   const onCpuFallback = typeof options.onFallback === 'function' ? options.onFallback : null;
   const usingWebgl = faceapi?.tf?.getBackend?.() === 'webgl' && !faceApiForcedCpu;
+  const startedAt = Date.now();
+  const buildSlowMsg = (mode) => {
+    const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    return `Trích xuất khuôn mặt quá chậm trên thiết bị này (${mode}, ${secs}s). Vui lòng thử lại.`;
+  };
 
   let det = null;
   if (usingWebgl && isWebglContextLost(faceapi)) {
@@ -764,7 +786,7 @@ export async function extractFaceDescriptor128(canvas, options = {}) {
     det = await withExtractTimeout(
       runOnce(faceapi),
       EXTRACT_CPU_TIMEOUT_MS,
-      'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+      buildSlowMsg('cpu-lost')
     );
   } else if (usingWebgl) {
     try {
@@ -773,20 +795,20 @@ export async function extractFaceDescriptor128(canvas, options = {}) {
         EXTRACT_WEBGL_TIMEOUT_MS,
         'WebGL phân tích quá thời gian chờ.'
       );
-    } catch {
+    } catch (webglErr) {
       onCpuFallback?.('cpu');
       faceapi = await switchFaceApiToCpu(faceapi);
       det = await withExtractTimeout(
         runOnce(faceapi),
         EXTRACT_CPU_TIMEOUT_MS,
-        'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+        buildSlowMsg(webglErr?.message?.includes('thời gian') ? 'cpu-after-webgl-timeout' : 'cpu-after-webgl-err')
       );
     }
   } else {
     det = await withExtractTimeout(
       runOnce(faceapi),
       EXTRACT_CPU_TIMEOUT_MS,
-      'Trích xuất khuôn mặt quá chậm trên thiết bị này. Vui lòng thử lại.'
+      buildSlowMsg('cpu')
     );
   }
 

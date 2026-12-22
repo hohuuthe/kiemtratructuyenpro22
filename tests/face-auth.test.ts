@@ -308,6 +308,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('copyToCleanCanvas'));
   assert.ok(clientJs.includes('switchFaceApiToCpu'));
   assert.ok(clientJs.includes('EXTRACT_WEBGL_TIMEOUT_MS'));
+  assert.ok(clientJs.includes('isAndroidDevice'));
 
   // Main bundle lazy-loads face-auth-ui.js, offers password/face switcher in login modal, confirms before deleting face biometrics, and keeps password login intact
   const mainJs = readRepoFile('src/main.js');
