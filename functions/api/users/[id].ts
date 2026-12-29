@@ -1,4 +1,5 @@
 import { verifyAuthSession, getDynamicSecret, getDatabase } from '../exam/utils';
+import { invalidateFaceCandidatesCache } from '../../../src/face-auth-core';
 import { TEACHER_DELETE_CASCADE_SQL, TEACHER_DELETE_CALL_SQL, parseTeacherDeletionResult, teacherDeleteHttpError } from '../../../src/teacher-delete-cascade';
 import { STUDENT_DELETE_CASCADE_SQL, STUDENT_DELETE_CALL_SQL, parseStudentDeletionResult, studentDeleteHttpError } from '../../../src/student-delete-cascade';
 import { USER_DELETE_CASCADE_SQL, USER_DELETE_CALL_SQL, parseUserDeletionResult, userDeleteHttpError } from '../../../src/user-delete-cascade';
@@ -68,6 +69,9 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
     if (updates.length > 0) {
       sqlParams.push(userId);
       await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).bind(...sqlParams).run();
+      if (is_active !== undefined || expiry_date !== undefined || target_audience !== undefined) {
+        invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
+      }
     }
 
     return new Response(JSON.stringify({ data: { id: userId }, error: null }), { status: 200, headers: corsHeaders });
@@ -137,6 +141,7 @@ export const onRequestDelete: PagesFunction<Env> = async (context) => {
       const row: any = await db.prepare(TEACHER_DELETE_CALL_SQL).bind(userId).first();
       const deletion = parseTeacherDeletionResult(row);
       if (!deletion?.success) throw new Error('TEACHER_DELETE_EMPTY_RESULT');
+      invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
       return new Response(JSON.stringify({ data: deletion, error: null }), { status: 200, headers: corsHeaders });
     }
 
@@ -145,6 +150,7 @@ export const onRequestDelete: PagesFunction<Env> = async (context) => {
       const row: any = await db.prepare(STUDENT_DELETE_CALL_SQL).bind(userId).first();
       const deletion = parseStudentDeletionResult(row);
       if (!deletion?.success) throw new Error('STUDENT_DELETE_EMPTY_RESULT');
+      invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
       return new Response(JSON.stringify({ data: deletion, error: null }), { status: 200, headers: corsHeaders });
     }
 
@@ -153,6 +159,7 @@ export const onRequestDelete: PagesFunction<Env> = async (context) => {
     const row: any = await db.prepare(USER_DELETE_CALL_SQL).bind(userId).first();
     const deletion = parseUserDeletionResult(row);
     if (!deletion?.success) throw new Error('USER_DELETE_EMPTY_RESULT');
+    invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
     return new Response(JSON.stringify({ data: deletion, error: null }), { status: 200, headers: corsHeaders });
   } catch (e: any) {
     const message = String(e?.message || e || '');

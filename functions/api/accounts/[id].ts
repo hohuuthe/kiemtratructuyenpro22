@@ -1,4 +1,5 @@
 import { normalizeVietnamExpiryForStorage } from '../../../src/account-expiry';
+import { invalidateFaceCandidatesCache } from '../../../src/face-auth-core';
 import { verifyAuthSession, getDynamicSecret, hashPasswordPBKDF2, getDatabase } from '../exam/utils';
 
 export async function onRequestPut(context: any) {
@@ -60,6 +61,9 @@ export async function onRequestPut(context: any) {
             sqlParams.push(accountId);
             const sql = `UPDATE accounts SET ${updates.join(', ')} WHERE id = ?`;
             await db.prepare(sql).bind(...sqlParams).run();
+            if (is_active !== undefined || expiry_date !== undefined || role !== undefined) {
+                invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
+            }
         }
 
         return new Response(JSON.stringify({ data: { id: accountId }, error: null }), { status: 200, headers: corsHeaders });
@@ -96,6 +100,7 @@ export async function onRequestDelete(context: any) {
 
     try {
         await db.prepare("DELETE FROM accounts WHERE id = ?").bind(accountId).run();
+        invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
         return new Response(JSON.stringify({ data: { success: true }, error: null }), { status: 200, headers: corsHeaders });
     } catch (e: any) {
         return new Response(JSON.stringify({ error: e.message || "Lỗi DB" }), { status: 500, headers: corsHeaders });

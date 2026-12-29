@@ -27,20 +27,62 @@ export const FACE_ENROLL_SELF_CONSISTENCY_MAX = 0.50;
 // đều bị chặn không thể đăng ký trùng sang tài khoản B (kể cả khi đổi góc/ánh sáng nhẹ)
 export const FACE_ENROLL_DUPLICATE_ACCOUNT_MAX = 0.46;
 
+// Ngưỡng siêu chặt cho Tầng 1 Passive Fast-Pass (0-blink) — luôn khắt khe hơn ngưỡng chính 0.45
+export const FACE_FASTPASS_THRESHOLD_PRIMARY = 0.42;
+export const FACE_FASTPASS_AVG_TOP3_MAX = 0.445;
+export const FACE_FASTPASS_CENTROID_MAX = 0.435;
+export const FACE_FASTPASS_COSINE_MIN = 0.90;
+export const FACE_TIER2_COSINE_MIN = 0.88;
+
+// Ngưỡng kiểm tra đa dạng vector liên khung (chống phát lại 1 ảnh tĩnh & chống trộn 2 người)
+export const FACE_MIN_INTER_PROBE_DIST = 0.0005;
+export const FACE_MAX_INTER_PROBE_DIST = 0.52;
+
+// Mỏ neo ánh sáng tạm thời trên RAM (TTL 30 phút, luôn bị khóa bởi tâm cụm gốc bất biến)
+export const FACE_SESSION_ANCHOR_TTL_MS = 30 * 60_000;
+export const FACE_SESSION_ANCHOR_SAVE_CENTROID_MAX = 0.41;
+export const FACE_SESSION_ANCHOR_SAVE_COSINE_MIN = 0.915;
+export const FACE_SESSION_ANCHOR_MATCH_DIST_MAX = 0.36;
+export const FACE_SESSION_ANCHOR_MATCH_COSINE_MIN = 0.925;
+export const FACE_SESSION_ANCHOR_ROOT_CENTROID_MAX = 0.465;
+export const FACE_SESSION_ANCHOR_ROOT_COSINE_MIN = 0.89;
+
 export interface FaceCandidate {
   accountId: string;
   role: string;
   vectors: number[][];
 }
 
+export interface FacePassiveLivenessInput {
+  mode?: 'passive' | 'blink';
+  passiveLiveness?: boolean;
+  blinkCount?: number;
+  durationMs?: number;
+  avgMotion?: number;
+  lumaStd?: number;
+  clippedRatio?: number;
+  poseDelta?: number;
+}
+
+export interface FaceSessionAnchorEntry {
+  vector: number[];
+  expiresAt: number;
+}
+
 export interface FaceVerificationResult {
   valid: boolean;
+  requireBlink?: boolean;
+  fastPass?: boolean;
   accountId?: string;
   distance?: number;
   secondaryDistance?: number;
   centroidDistance?: number;
+  cosine?: number;
+  confidencePct?: number;
   reasonCode?: string;
   error?: string;
+  canSaveAnchor?: boolean;
+  anchorVector?: number[];
 }
 
 export interface FaceEnrollmentValidationResult {
@@ -127,6 +169,27 @@ export function hasNaturalCameraVariation(a: number[], b: number[]): boolean {
   return variedDims >= 20 && positive >= 4 && negative >= 4;
 }
 
+export function cosineSimilarity128(a: number[], b: number[]): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < FACE_DIM; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA * normB);
+  if (!Number.isFinite(denom) || denom <= 0) return 0;
+  return Math.max(-1, Math.min(1, dot / denom));
+}
+
+function medianValue(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 /**
  * Tính tâm cụm (centroid) đã chuẩn hóa L2 từ tập mẫu khuôn mặt của 1 tài khoản.
  * Giúp ổn định xếp hạng/phân xử hòa mà không nới lỏng các ngưỡng chống giả mạo gốc.
@@ -144,6 +207,128 @@ export function computeFaceCentroid128(vectors: number[][], decimals = 5): numbe
   if (validCount === 0) return [];
   const avg = sum.map((x) => x / validCount);
   return normalizeFaceVectorL2(avg, decimals);
+}
+
+/**
+ * Tâm cụm bền vững trọng số Huber (Huber-Weighted Robust Centroid):
+ * Giảm trọng số của mẫu lệch góc/nhiễu (outlier) để neo tâm vào cụm chính diện ổn định hơn trung bình cộng.
+ * scale = max(0.10, 1.25 * median(d_i)); w_i = 1 / (1 + (d_i / scale)^2)
+ */
+export function computeHuberFaceCentroid128(vectors: number[][], decimals = 5): number[] {
+  const clean = (Array.isArray(vectors) ? vectors : []).filter(
+    (v) => Array.isArray(v) && v.length === FACE_DIM
+  );
+  if (clean.length === 0) return [];
+  if (clean.length <= 2) return computeFaceCentroid128(clean, decimals);
+
+  const initialMean = computeFaceCentroid128(clean, 0);
+  const distances = clean.map((v) => euclideanDistance128(v, initialMean));
+  const scale = Math.max(0.10, 1.25 * medianValue(distances));
+
+  const weighted = new Array<number>(FACE_DIM).fill(0);
+  for (let idx = 0; idx < clean.length; idx++) {
+    const ratio = distances[idx] / scale;
+    const w = 1 / (1 + ratio * ratio);
+    const vec = clean[idx];
+    for (let i = 0; i < FACE_DIM; i++) weighted[i] += vec[i] * w;
+  }
+  return normalizeFaceVectorL2(weighted, decimals);
+}
+
+/**
+ * Kiểm tra đa dạng vector liên khung (Temporal Probe Diversity):
+ * Chặn gửi lặp lại cùng 1 ảnh tĩnh bit-identical (`< 0.0005`) và chặn trộn 2 khuôn mặt khác nhau (`> 0.52`).
+ */
+export function verifyTemporalProbeDiversity(
+  probes: number[][]
+): { ok: boolean; maxInterDist: number; minInterDist: number; reasonCode?: string } {
+  if (!Array.isArray(probes) || probes.length < 2) {
+    return { ok: false, maxInterDist: 0, minInterDist: 0, reasonCode: 'INSUFFICIENT_PROBES' };
+  }
+  let maxInterDist = 0;
+  let minInterDist = Infinity;
+  let naturalPairFound = false;
+
+  for (let i = 0; i < probes.length; i++) {
+    for (let j = i + 1; j < probes.length; j++) {
+      const d = euclideanDistance128(probes[i], probes[j]);
+      if (d > maxInterDist) maxInterDist = d;
+      if (d < minInterDist) minInterDist = d;
+      if (d >= FACE_CLONE_MIN_DISTANCE && hasNaturalCameraVariation(probes[i], probes[j])) {
+        naturalPairFound = true;
+      }
+    }
+  }
+
+  if (maxInterDist < FACE_MIN_INTER_PROBE_DIST || !naturalPairFound) {
+    return { ok: false, maxInterDist, minInterDist, reasonCode: 'STATIC_FRAME_DETECTED' };
+  }
+  if (maxInterDist > FACE_MAX_INTER_PROBE_DIST) {
+    return { ok: false, maxInterDist, minInterDist, reasonCode: 'FACE_CHANGED_DURING_LIVENESS' };
+  }
+  return { ok: true, maxInterDist, minInterDist };
+}
+
+/**
+ * Kiểm tra các chỉ số sống thụ động (Passive Liveness Tier-1) do client gửi kèm.
+ * Chỉ đóng vai trò cổng phòng thủ bổ sung bên cạnh đa dạng vector, ngưỡng siêu chặt và margin 1:N phía server.
+ */
+export function validatePassiveLivenessPayload(
+  liveness?: FacePassiveLivenessInput | null
+): { ok: boolean; reasonCode?: string } {
+  if (!liveness || typeof liveness !== 'object') {
+    return { ok: false, reasonCode: 'PASSIVE_MISSING' };
+  }
+  const durationMs = Number(liveness.durationMs);
+  const avgMotion = Number(liveness.avgMotion);
+  const lumaStd = Number(liveness.lumaStd);
+  const clippedRatio = Number(liveness.clippedRatio);
+  const poseDelta = Number(liveness.poseDelta ?? 0);
+
+  if (!Number.isFinite(durationMs) || durationMs < 95) {
+    return { ok: false, reasonCode: 'PASSIVE_DURATION_TOO_SHORT' };
+  }
+  if (!Number.isFinite(avgMotion) || avgMotion < 0.22 || avgMotion > 28) {
+    return { ok: false, reasonCode: 'PASSIVE_MOTION_OUT_OF_RANGE' };
+  }
+  if (!Number.isFinite(lumaStd) || lumaStd < 9.0) {
+    return { ok: false, reasonCode: 'PASSIVE_FLAT_SURFACE' };
+  }
+  if (!Number.isFinite(clippedRatio) || clippedRatio > 0.20) {
+    return { ok: false, reasonCode: 'PASSIVE_GLARE_DETECTED' };
+  }
+  if (avgMotion < 0.42 && (!Number.isFinite(poseDelta) || poseDelta < 0.0006)) {
+    return { ok: false, reasonCode: 'PASSIVE_LOW_PARALLAX' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Tạo tập ứng viên vector hợp nhất theo trọng số chất lượng (Quality-Weighted Multi-Probe Fusion):
+ * 1) Vector hợp nhất `w_p = 1 / (1 + 0.45 * p)` (giảm nhiễu cảm biến camera).
+ * 2) Vector trung bình đều.
+ * 3) Từng probe sắc nét riêng lẻ.
+ */
+export function buildMultiProbeVectors(probes: number[][]): {
+  fusedWeighted: number[];
+  uniformMean: number[];
+  probeList: number[][];
+} {
+  const weighted = new Array<number>(FACE_DIM).fill(0);
+  const uniform = new Array<number>(FACE_DIM).fill(0);
+  for (let p = 0; p < probes.length; p++) {
+    const w = 1 / (1 + 0.45 * p);
+    const vec = probes[p];
+    for (let i = 0; i < FACE_DIM; i++) {
+      weighted[i] += vec[i] * w;
+      uniform[i] += vec[i];
+    }
+  }
+  return {
+    fusedWeighted: normalizeFaceVectorL2(weighted, 0),
+    uniformMean: normalizeFaceVectorL2(uniform, 0),
+    probeList: probes
+  };
 }
 
 const FACE_VAULT_PREFIX = 'v1.';
@@ -262,23 +447,55 @@ export async function decodeStoredFaceVectors(raw: unknown, secret?: string): Pr
 }
 
 /**
- * Tìm xem bộ vector mới có trùng (hoặc quá gần ngưỡng đăng nhập) với bất kỳ tài khoản nào khác không.
+ * Tìm xem bộ vector mới có thực sự trùng với một tài khoản đang hoạt động khác không.
+ * - Khi bộ mẫu mới có >= 2 vector (đăng ký chuẩn 3–5 mẫu), yêu cầu có ít nhất 2 mẫu khớp < 0.46
+ *   VÀ (tâm cụm gần < 0.48 hoặc có cặp khớp rất chặt < 0.42), tránh 1 khung hình nhiễu/mờ đơn lẻ
+ *   gây báo trùng nhầm với người chưa từng đăng ký.
+ * - Giữ tương thích tuyệt đối khi truyền 1 vector (minRequired = 1).
  */
 export function findDuplicateFaceOwner(
   newVectors: number[][],
   otherAccountCandidates: FaceCandidate[]
 ): { accountId: string; distance: number } | null {
+  if (!Array.isArray(newVectors) || newVectors.length === 0) return null;
+  const newCentroid = newVectors.length >= 2 ? computeFaceCentroid128(newVectors, 5) : newVectors[0];
+  const minRequiredMatches = Math.min(2, newVectors.length);
   let closest: { accountId: string; distance: number } | null = null;
+
   for (const other of otherAccountCandidates) {
-    for (const storedVec of other.vectors) {
-      for (const newVec of newVectors) {
+    if (!other.vectors || other.vectors.length === 0) continue;
+
+    let closestPairDist = Infinity;
+    let matchedNewCount = 0;
+
+    for (const newVec of newVectors) {
+      let bestForThisNew = Infinity;
+      for (const storedVec of other.vectors) {
         const dist = euclideanDistance128(newVec, storedVec);
-        if (dist < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) {
-          if (!closest || dist < closest.distance) {
-            closest = { accountId: other.accountId, distance: Math.round(dist * 10000) / 10000 };
-          }
-        }
+        if (dist < bestForThisNew) bestForThisNew = dist;
+        if (dist < closestPairDist) closestPairDist = dist;
       }
+      if (bestForThisNew < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) {
+        matchedNewCount += 1;
+      }
+    }
+
+    if (closestPairDist >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) continue;
+    if (matchedNewCount < minRequiredMatches) continue;
+
+    if (other.vectors.length >= 2 && newCentroid.length === FACE_DIM) {
+      const otherCentroid = computeHuberFaceCentroid128(other.vectors, 5);
+      const centroidDist =
+        otherCentroid.length === FACE_DIM
+          ? euclideanDistance128(newCentroid, otherCentroid)
+          : closestPairDist;
+      if (centroidDist >= FACE_MATCH_THRESHOLD_SECONDARY && closestPairDist >= 0.42) {
+        continue;
+      }
+    }
+
+    if (!closest || closestPairDist < closest.distance) {
+      closest = { accountId: other.accountId, distance: Math.round(closestPairDist * 10000) / 10000 };
     }
   }
   return closest;
@@ -341,7 +558,8 @@ export function validateEnrollmentVectors(
     return {
       valid: false,
       reasonCode: 'FACE_ALREADY_REGISTERED',
-      error: 'Khuôn mặt này đã được liên kết với một tài khoản khác trên hệ thống.'
+      error:
+        'Khuôn mặt này đã được liên kết với một tài khoản khác đang hoạt động. Nếu bạn từng quét thử trên tài khoản khác (như tài khoản Admin hoặc tài khoản cũ), hãy vào tài khoản đó xóa dữ liệu khuôn mặt rồi thử lại.'
     };
   }
 
@@ -449,12 +667,280 @@ export function verifyFaceVectorPair(
   };
 }
 
+function euclideanToConfidencePct(dist: number): number {
+  if (!Number.isFinite(dist)) return 0;
+  // Ánh xạ trực quan từ khoảng cách L2 ResNet-34 (0.20 -> ~99%, 0.45 -> ~82%, 0.65 -> ~45%)
+  const pct = Math.round(Math.max(0, Math.min(99, (1 - Math.max(0, dist - 0.16) / 0.90) * 100)));
+  return pct;
+}
+
 /**
- * Cache ứng viên trong bộ nhớ ngắn hạn (60s) theo tenant để tiết kiệm compute/egress gói miễn phí Neon.
- * Luôn vô hiệu hóa ngay khi đăng ký/xóa khuôn mặt.
+ * Xác thực đa khung 2 tầng (Quality-Weighted Multi-Probe + Hybrid Euclidean/Cosine + Anti-Poisoning Session Anchor):
+ * - Tier-1 (`livenessMode: 'passive'`): yêu cầu đa dạng vector + chỉ số thụ động đạt chuẩn + ngưỡng siêu chặt (`<= 0.42`, `centroid <= 0.435`, `cos >= 0.90`).
+ *   Nếu đúng người nhưng ở mức biên / nghi ngờ ảnh phẳng → trả `requireBlink: true` (để API trả HTTP 428 + `nextChallenge`, KHÔNG trừ lượt sai).
+ * - Tier-2 (`livenessMode: 'blink'`): áp dụng ngưỡng chuẩn KTTT (`<= 0.45 / 0.48`, `margin >= 0.05` cho 1:N).
+ * - Bất biến chống đầu độc: khớp qua `sessionAnchor` vẫn bắt buộc vượt cổng tâm cụm gốc bất biến (`<= 0.465 && cos >= 0.89`).
+ */
+export function verifyFaceMultiProbe(
+  rawProbes: unknown,
+  candidates: FaceCandidate[],
+  options: {
+    requireSeparation?: boolean;
+    livenessMode?: 'passive' | 'blink';
+    liveness?: FacePassiveLivenessInput | null;
+    sessionAnchors?: Map<string, FaceSessionAnchorEntry> | null;
+    nowMs?: number;
+  } = {}
+): FaceVerificationResult {
+  if (!Array.isArray(rawProbes) || rawProbes.length < 1 || rawProbes.length > 4) {
+    return { valid: false, reasonCode: 'INVALID_VECTORS', error: 'Dữ liệu khuôn mặt không hợp lệ.' };
+  }
+
+  const normalizedProbes: number[][] = [];
+  for (const item of rawProbes) {
+    if (!isValidFaceVector128(item)) {
+      return { valid: false, reasonCode: 'INVALID_VECTORS', error: 'Dữ liệu khuôn mặt không hợp lệ.' };
+    }
+    normalizedProbes.push(normalizeFaceVectorL2(item, 0));
+  }
+
+  const livenessMode = options.livenessMode === 'passive' ? 'passive' : 'blink';
+  const requireSeparation = options.requireSeparation !== false;
+  const nowMs = options.nowMs ?? Date.now();
+
+  if (normalizedProbes.length >= 2) {
+    const diversity = verifyTemporalProbeDiversity(normalizedProbes);
+    if (!diversity.ok) {
+      if (livenessMode === 'passive') {
+        return {
+          valid: false,
+          requireBlink: true,
+          reasonCode: diversity.reasonCode === 'STATIC_FRAME_DETECTED' ? 'PASSIVE_STATIC_NEED_BLINK' : 'PASSIVE_UNSTABLE_NEED_BLINK',
+          error: 'Vui lòng nháy mắt 1 lần để xác nhận người thật.'
+        };
+      }
+      return {
+        valid: false,
+        reasonCode: diversity.reasonCode || 'STATIC_FRAME_DETECTED',
+        error:
+          diversity.reasonCode === 'FACE_CHANGED_DURING_LIVENESS'
+            ? 'Khuôn mặt thay đổi quá nhiều khi nháy mắt. Vui lòng giữ nguyên vị trí và thử lại.'
+            : 'Phát hiện khung hình tĩnh hoặc bất thường. Vui lòng quét trực tiếp trước camera.'
+      };
+    }
+  } else if (livenessMode === 'passive') {
+    return {
+      valid: false,
+      requireBlink: true,
+      reasonCode: 'PASSIVE_NEED_MULTI_FRAME',
+      error: 'Vui lòng nháy mắt 1 lần để xác nhận người thật.'
+    };
+  }
+
+  const passiveCheck = livenessMode === 'passive' ? validatePassiveLivenessPayload(options.liveness) : { ok: true };
+  const { fusedWeighted, uniformMean, probeList } = buildMultiProbeVectors(normalizedProbes);
+  const queryVectors = probeList.length >= 2 ? [fusedWeighted, uniformMean, ...probeList] : probeList;
+
+  const scored = candidates
+    .map((candidate) => {
+      if (!candidate.vectors || candidate.vectors.length === 0) return null;
+      const centroid =
+        candidate.vectors.length >= 2
+          ? computeHuberFaceCentroid128(candidate.vectors, 0)
+          : normalizeFaceVectorL2(candidate.vectors[0], 0);
+
+      let minDist = Infinity;
+      let maxCosine = -1;
+      const pairDists: number[] = [];
+
+      for (const sample of candidate.vectors) {
+        let bestForSample = Infinity;
+        for (const qv of queryVectors) {
+          const d = euclideanDistance128(qv, sample);
+          const c = cosineSimilarity128(qv, sample);
+          if (d < bestForSample) bestForSample = d;
+          if (d < minDist) minDist = d;
+          if (c > maxCosine) maxCosine = c;
+        }
+        pairDists.push(bestForSample);
+      }
+
+      pairDists.sort((a, b) => a - b);
+      const top3 = pairDists.slice(0, 3);
+      const avgTop3Dist = top3.reduce((s, x) => s + x, 0) / top3.length;
+
+      let centroidDist = minDist;
+      let centroidCosine = maxCosine;
+      if (centroid.length === FACE_DIM) {
+        centroidDist = Math.min(
+          euclideanDistance128(fusedWeighted, centroid),
+          euclideanDistance128(uniformMean, centroid)
+        );
+        centroidCosine = Math.max(
+          cosineSimilarity128(fusedWeighted, centroid),
+          cosineSimilarity128(uniformMean, centroid)
+        );
+      }
+
+      let anchorDist = Infinity;
+      let anchorCosine = -1;
+      const anchorEntry = options.sessionAnchors?.get(candidate.accountId);
+      if (anchorEntry && anchorEntry.expiresAt > nowMs && Array.isArray(anchorEntry.vector) && anchorEntry.vector.length === FACE_DIM) {
+        anchorDist = Math.min(
+          euclideanDistance128(fusedWeighted, anchorEntry.vector),
+          euclideanDistance128(uniformMean, anchorEntry.vector)
+        );
+        anchorCosine = Math.max(
+          cosineSimilarity128(fusedWeighted, anchorEntry.vector),
+          cosineSimilarity128(uniformMean, anchorEntry.vector)
+        );
+      }
+
+      return {
+        accountId: candidate.accountId,
+        best: minDist,
+        avgTop3Dist,
+        centroidDist,
+        centroidCosine,
+        maxCosine,
+        anchorDist,
+        anchorCosine
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    .sort((a, b) => a.best - b.best || a.centroidDist - b.centroidDist);
+
+  const bestMatch = scored[0];
+  if (!bestMatch) {
+    return {
+      valid: false,
+      reasonCode: 'FACE_NOT_MATCHED',
+      error: 'Không nhận diện được khuôn mặt khớp với tài khoản đã đăng ký.'
+    };
+  }
+
+  const secondMatch = scored[1];
+  const hasSafeMargin =
+    !requireSeparation ||
+    !secondMatch ||
+    secondMatch.best - bestMatch.best >= FACE_CANDIDATE_SAFE_MARGIN;
+
+  // Kiểm tra cổng khớp gốc & cổng mỏ neo phiên (chống đầu độc: luôn phải vượt cổng tâm cụm gốc bất biến)
+  const rootAnchorSafe =
+    bestMatch.centroidDist <= FACE_SESSION_ANCHOR_ROOT_CENTROID_MAX &&
+    bestMatch.centroidCosine >= FACE_SESSION_ANCHOR_ROOT_COSINE_MIN;
+
+  const anchorFastPass =
+    rootAnchorSafe &&
+    bestMatch.anchorDist <= FACE_SESSION_ANCHOR_MATCH_DIST_MAX &&
+    bestMatch.anchorCosine >= FACE_SESSION_ANCHOR_MATCH_COSINE_MIN &&
+    bestMatch.maxCosine >= FACE_FASTPASS_COSINE_MIN;
+
+  const fastPassBiometricOk =
+    (bestMatch.best <= FACE_FASTPASS_THRESHOLD_PRIMARY &&
+      bestMatch.avgTop3Dist <= FACE_FASTPASS_AVG_TOP3_MAX &&
+      bestMatch.centroidDist <= FACE_FASTPASS_CENTROID_MAX &&
+      bestMatch.maxCosine >= FACE_FASTPASS_COSINE_MIN) ||
+    anchorFastPass;
+
+  const standardBiometricOk =
+    (bestMatch.best <= FACE_MATCH_THRESHOLD_PRIMARY &&
+      bestMatch.centroidDist <= FACE_MATCH_THRESHOLD_SECONDARY &&
+      bestMatch.maxCosine >= FACE_TIER2_COSINE_MIN) ||
+    (rootAnchorSafe &&
+      bestMatch.anchorDist <= FACE_SESSION_ANCHOR_MATCH_DIST_MAX &&
+      bestMatch.anchorCosine >= FACE_SESSION_ANCHOR_MATCH_COSINE_MIN);
+
+  if (livenessMode === 'passive') {
+    if (passiveCheck.ok && fastPassBiometricOk && hasSafeMargin) {
+      const canSaveAnchor =
+        bestMatch.centroidDist <= FACE_SESSION_ANCHOR_SAVE_CENTROID_MAX &&
+        bestMatch.maxCosine >= FACE_SESSION_ANCHOR_SAVE_COSINE_MIN;
+      return {
+        valid: true,
+        fastPass: true,
+        accountId: bestMatch.accountId,
+        distance: Math.round(bestMatch.best * 10000) / 10000,
+        secondaryDistance: Math.round(bestMatch.avgTop3Dist * 10000) / 10000,
+        centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+        cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+        confidencePct: euclideanToConfidencePct(bestMatch.best),
+        canSaveAnchor,
+        anchorVector: canSaveAnchor ? normalizeFaceVectorL2(fusedWeighted, 5) : undefined
+      };
+    }
+
+    // Nếu khá gần người đã đăng ký (hoặc trượt cổng thụ động nhẹ) → hạ tầng mượt sang yêu cầu nháy mắt (HTTP 428)
+    if (bestMatch.best <= FACE_MATCH_THRESHOLD_SECONDARY + 0.04) {
+      return {
+        valid: false,
+        requireBlink: true,
+        distance: Math.round(bestMatch.best * 10000) / 10000,
+        centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+        cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+        reasonCode: passiveCheck.ok ? 'BORDERLINE_NEED_BLINK' : (passiveCheck.reasonCode || 'PASSIVE_NEED_BLINK'),
+        error: 'Vui lòng nháy mắt 1 lần để xác nhận người thật.'
+      };
+    }
+
+    return {
+      valid: false,
+      distance: Math.round(bestMatch.best * 10000) / 10000,
+      centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+      cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+      reasonCode: 'FACE_NOT_MATCHED',
+      error: 'Không nhận diện được khuôn mặt khớp với tài khoản đã đăng ký.'
+    };
+  }
+
+  // Tier-2 Blink mode
+  if (!standardBiometricOk) {
+    return {
+      valid: false,
+      distance: Math.round(bestMatch.best * 10000) / 10000,
+      centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+      cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+      reasonCode: 'FACE_NOT_MATCHED',
+      error: 'Không nhận diện được khuôn mặt khớp với tài khoản đã đăng ký.'
+    };
+  }
+
+  if (!hasSafeMargin) {
+    return {
+      valid: false,
+      distance: Math.round(bestMatch.best * 10000) / 10000,
+      centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+      cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+      reasonCode: 'AMBIGUOUS_MATCH',
+      error: 'Độ tương đồng giữa nhiều khuôn mặt quá gần. Vui lòng nhập tên đăng nhập rồi quét lại.'
+    };
+  }
+
+  const canSaveAnchor =
+    bestMatch.centroidDist <= FACE_SESSION_ANCHOR_SAVE_CENTROID_MAX &&
+    bestMatch.maxCosine >= FACE_SESSION_ANCHOR_SAVE_COSINE_MIN;
+
+  return {
+    valid: true,
+    fastPass: false,
+    accountId: bestMatch.accountId,
+    distance: Math.round(bestMatch.best * 10000) / 10000,
+    secondaryDistance: Math.round(bestMatch.avgTop3Dist * 10000) / 10000,
+    centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+    cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+    confidencePct: euclideanToConfidencePct(bestMatch.best),
+    canSaveAnchor,
+    anchorVector: canSaveAnchor ? normalizeFaceVectorL2(fusedWeighted, 5) : undefined
+  };
+}
+
+/**
+ * Cache ứng viên & mỏ neo ánh sáng phiên (best-effort RAM cache theo tenant).
+ * Luôn vô hiệu hóa ngay khi đăng ký/xóa/khóa/hết hạn tài khoản.
  */
 const CANDIDATE_CACHE_TTL_MS = 60_000;
 const candidateCache = new Map<string, { expiresAt: number; candidates: FaceCandidate[] }>();
+const sessionAnchorCache = new Map<string, Map<string, FaceSessionAnchorEntry>>();
 
 export function getCachedFaceCandidates(tenantKey: string): FaceCandidate[] | null {
   const key = tenantKey || 'default';
@@ -469,7 +955,6 @@ export function getCachedFaceCandidates(tenantKey: string): FaceCandidate[] | nu
 
 export function setCachedFaceCandidates(tenantKey: string, candidates: FaceCandidate[]): void {
   const key = tenantKey || 'default';
-  // Chặn phình RAM isolate nếu có quá nhiều tenant
   if (candidateCache.size > 50) {
     const oldestKey = candidateCache.keys().next().value;
     if (oldestKey) candidateCache.delete(oldestKey);
@@ -480,12 +965,46 @@ export function setCachedFaceCandidates(tenantKey: string, candidates: FaceCandi
   });
 }
 
+export function getFaceSessionAnchors(tenantKey: string): Map<string, FaceSessionAnchorEntry> | null {
+  const key = tenantKey || 'default';
+  return sessionAnchorCache.get(key) || null;
+}
+
+export function setFaceSessionAnchor(tenantKey: string, accountId: string, vector: number[]): void {
+  if (!accountId || !Array.isArray(vector) || vector.length !== FACE_DIM) return;
+  const key = tenantKey || 'default';
+  let bucket = sessionAnchorCache.get(key);
+  if (!bucket) {
+    if (sessionAnchorCache.size > 50) {
+      const oldestKey = sessionAnchorCache.keys().next().value;
+      if (oldestKey) sessionAnchorCache.delete(oldestKey);
+    }
+    bucket = new Map();
+    sessionAnchorCache.set(key, bucket);
+  }
+  if (bucket.size > 500) {
+    const oldestAcc = bucket.keys().next().value;
+    if (oldestAcc) bucket.delete(oldestAcc);
+  }
+  bucket.set(String(accountId), {
+    vector: normalizeFaceVectorL2(vector, 5),
+    expiresAt: Date.now() + FACE_SESSION_ANCHOR_TTL_MS
+  });
+}
+
+export function deleteFaceSessionAnchor(tenantKey: string, accountId: string): void {
+  const key = tenantKey || 'default';
+  sessionAnchorCache.get(key)?.delete(String(accountId));
+}
+
 export function invalidateFaceCandidatesCache(tenantKey?: string): void {
   if (!tenantKey) {
     candidateCache.clear();
+    sessionAnchorCache.clear();
     return;
   }
   candidateCache.delete(tenantKey);
+  sessionAnchorCache.delete(tenantKey);
 }
 
 /**
@@ -567,6 +1086,7 @@ export async function ensureFaceAuthSchema(db: any, tenantKey?: string): Promise
 export function resetFaceAuthSchemaCache(): void {
   schemaReadyTenants.clear();
   candidateCache.clear();
+  sessionAnchorCache.clear();
 }
 
 export async function generateRandomChallengeBase64Url(bytesLen = 32): Promise<string> {

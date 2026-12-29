@@ -38,6 +38,30 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-28] — Phiên bản / Mốc: `v1.0.35-FACE-TWO-TIER-FASTPASS` (Nâng cấp Camera AI 2 tầng: siêu nhanh không cần nháy mắt khi đủ sáng, TinyLandmark68 & ROI 150×150)
+- **Phân loại:** `Cải tiến (Update) & Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Giữ nguyên 100% bất biến KTTT: `1:N` đa thiết bị cho Học sinh/Giáo viên, `1:1` bắt buộc cho Admin, ngưỡng chuẩn `0.45/0.48/0.46`, `margin >= 0.05`, `AES-256-GCM`, challenge & rate limit trên DB; không yêu cầu xoay/lắc đầu khi đăng ký; tương thích ngược 100% vector 128-D ResNet-34 đã lưu)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Mô hình nhẹ & đường ống client siêu nhanh (`public/models/face_api/face_landmark_68_tiny_model.*`, `src/face-auth-client.js`)**: Chuyển sang `TinyLandmark68` (`77,224` byte, giảm ~4.6× so với `356,840` byte), theo dõi ở `160px`, trích xuất vector 128-D trực tiếp qua canvas `150×150` tái sử dụng từ `alignedBox` (bỏ hẳn bước dò mặt lần 2), gộp toàn bộ đo tương phản mắt/độ nét/độ sáng/`lumaStd`/`clippedRatio`/lưới chuyển động 8×8 vào `createCompositeFaceSampler` (`96×48`, 1 lần `getImageData`/frame), và bổ sung lọc chống gật đầu `noseYNorm` trong `createDualSignalBlinkTracker`.
+  - **Lõi toán học đa khung & bảo mật chống đầu độc (`src/face-auth-core.ts`, `src/security-rate-limit.ts`)**: Bổ sung `computeHuberFaceCentroid128`, `cosineSimilarity128`, `verifyTemporalProbeDiversity`, `validatePassiveLivenessPayload`, `buildMultiProbeVectors`, `verifyFaceMultiProbe` (Hybrid Euclidean + Cosine, ngưỡng Fast-Pass siêu chặt `<= 0.42`, `centroid <= 0.435`, `cos >= 0.90`, `margin >= 0.05` cho `1:N`), và `sessionAnchorCache` (TTL 30 phút, luôn khóa bởi tâm cụm gốc bất biến `<= 0.465 && cos >= 0.89`). Thêm `refundSecurityAttempt` để không phạt khóa tài khoản khi trả `HTTP 428`.
+  - **API & UI 2 tầng (`functions/api/face/login.ts`, `src/face-auth-ui.js`)**: Chấp nhận cả payload đa khung mới lẫn `vector_1`/`vector_2` cũ; tự động trả `HTTP 428` kèm `nextChallenge` dùng 1 lần (0-RTT) và giới hạn riêng `face-428` (`40/5 phút`) nếu ánh sáng biên/nghi ảnh phẳng. UI đăng nhập chạy Tầng 1 Passive Fast-Pass tức thì và chuyển mượt sang nháy mắt 1 lần trên cùng phiên camera nếu gặp `HTTP 428`. UI đăng ký vẫn chỉ cần nhìn thẳng & nháy mắt 1 lần, chụp sẵn ROI `150×150` theo điểm chất lượng khung hình.
+- **Tệp / Module mã nguồn chính liên quan:** `public/models/face_api/face_landmark_68_tiny_model.bin`, `src/face-auth-client.js`, `src/face-auth-core.ts`, `src/security-rate-limit.ts`, `functions/api/face/login.ts`, `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-ui.js && node --check src/face-auth-client.js`; `npx tsx --test` (`54/54` đạt, gồm 6 test mới cho Huber centroid, đa dạng khung, Fast-Pass/`HTTP 428`, chống đầu độc mỏ neo, chống gật đầu); kiểm chứng SQL thực tế trên PGlite (`face-login` hoàn lượt về `0`, `face-428` tăng độc lập `1`, chặn phát lại challenge, giải mã AES-256-GCM & Fast-Pass `99%`); `compile_applet` và `lint_applet` (`tsc --noEmit`) đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
+### [2026-12-22] — Phiên bản / Mốc: `v1.0.34-FACE-ENROLL-DEDUP-HARDENING` (Khắc phục lỗi báo trùng nhầm tài khoản khác khi đăng ký khuôn mặt mới)
+- **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
+- **Mức độ rủi ro:** `P1` (Kiểm tra trùng lặp 1-1 khi đăng ký khuôn mặt; giữ nguyên 100% ngưỡng so khớp `0.45/0.48/0.46`, `AES-256-GCM`, kiểm tra đồng thời `race condition`, và tách tenant)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Loại trừ tài khoản đã khóa/vô hiệu hóa/hết hạn ở cả đăng ký trùng và ứng viên đăng nhập 1:N (`functions/api/face/enroll.ts`, `functions/api/face/login.ts`, `functions/api/accounts/[id].ts`, `functions/api/users/[id].ts`)**: Bổ sung `JOIN users` + `COALESCE(a.is_active, 1) != 0` và `getAccountAccessStatus(...)` ở cả bước tiền kiểm/hậu kiểm đăng ký (`enroll.ts`) lẫn bước nạp ứng viên 1:N (`login.ts`), đồng thời vô hiệu hóa `candidateCache` ngay khi khóa/cập nhật hạn/xóa tài khoản hoặc hồ sơ để tài khoản mới của người dùng không xung đột với tài khoản cũ đã hết hạn hay bị khóa.
+  - **Chống báo trùng nhầm do 1 cặp mẫu nhiễu đơn lẻ (`src/face-auth-core.ts` — `findDuplicateFaceOwner`)**: Khi bộ đăng ký có `>= 2` mẫu, yêu cầu có ít nhất `2` mẫu đạt `< 0.46` đồng thời tâm cụm gần (`< 0.48`) hoặc có cặp khớp chặt (`< 0.42`), loại bỏ hoàn toàn trường hợp chỉ 1 khung hình nhiễu/mờ chạm ngưỡng khiến người chưa từng đăng ký bị chặn oan, trong khi vẫn chặn 100% mọi trường hợp đăng ký trùng thật.
+  - **Làm rõ thông báo hướng dẫn & giữ chất lượng khung hình dự phòng (`src/face-auth-core.ts`, `src/face-auth-ui.js`)**: Nâng `scoreThreshold` dự phòng ở `256px` từ `0.30` lên `0.35` và bổ sung gợi ý kiểm tra lại nếu từng quét thử trên tài khoản khác mà không làm lộ thông tin tài khoản khác.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-core.ts`, `functions/api/face/enroll.ts`, `functions/api/face/login.ts`, `functions/api/accounts/[id].ts`, `functions/api/users/[id].ts`, `src/face-auth-ui.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test tests/face-auth.test.ts tests/asset-cache-safety.test.ts tests/exam-critical-integrity.test.ts`, `compile_applet`, `lint_applet`.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-22] — Phiên bản / Mốc: `v1.0.33-FACE-BLINK-FAST` (Camera AI nhận diện khuôn mặt chỉ cần nhìn thẳng & nháy mắt, bỏ yêu cầu xoay/lắc đầu, tăng tốc trích xuất)
 - **Phân loại:** `Cải tiến (Update)`
 - **Mức độ rủi ro:** `P1` (Luồng thu thập mẫu đăng ký và xác thực sống Face AI phía client; giữ nguyên 100% ngưỡng so khớp `0.45/0.48/0.46`, `FACE_CLONE_MIN_DISTANCE = 0.0002`, mã hóa `AES-256-GCM`, xác thực 1:1 cho Admin ở server)

@@ -6,8 +6,11 @@ import path from 'node:path';
 import {
   FACE_DIM,
   FACE_ENROLL_DUPLICATE_ACCOUNT_MAX,
+  FACE_FASTPASS_THRESHOLD_PRIMARY,
   FACE_MATCH_THRESHOLD_PRIMARY,
   computeFaceCentroid128,
+  computeHuberFaceCentroid128,
+  cosineSimilarity128,
   decodeStoredFaceVectors,
   encryptFacePayload,
   euclideanDistance128,
@@ -21,9 +24,12 @@ import {
   parseStoredFaceVectors,
   setCachedFaceCandidates,
   validateEnrollmentVectors,
-  verifyFaceVectorPair
+  verifyFaceMultiProbe,
+  verifyFaceVectorPair,
+  verifyTemporalProbeDiversity
 } from '../src/face-auth-core.ts';
 import {
+  FACE_DESCRIPTOR_ROI_SIZE,
   FACE_EXTRACT_INPUT_SIZE,
   FACE_TRACK_INPUT_SIZE,
   buildSafeFaceApiEnvPatch,
@@ -31,7 +37,8 @@ import {
   computeAdaptiveEarThresholds,
   createDualSignalBlinkTracker,
   getHeadPoseFrom68Landmarks,
-  percentileValue
+  percentileValue,
+  scoreFaceFrameQuality
 } from '../src/face-auth-client.js';
 
 function readRepoFile(relPath: string): string {
@@ -150,6 +157,32 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
   const shiftDist = euclideanDistance128(base, shifted);
   assert.ok(shiftDist > 0.38 && shiftDist < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected dist in (0.38, 0.46), got ${shiftDist}`);
   assert.equal(findDuplicateFaceOwner([base], [{ accountId: 'acc-other', role: 'user', vectors: [shifted] }])?.accountId, 'acc-other');
+
+  // Single noisy outlier pair < 0.46 out of 3 samples (while other samples & centroids stay distant) MUST NOT false-reject
+  const noisyOutlier = shifted; // ~0.455 from `base`
+  const personBConsistent1 = perturbVector(noisyOutlier, 0.06, 11);
+  const personBConsistent2 = perturbVector(noisyOutlier, 0.065, 12);
+  const dOut = euclideanDistance128(base, noisyOutlier);
+  const dB1 = euclideanDistance128(base, personBConsistent1);
+  const dB2 = euclideanDistance128(base, personBConsistent2);
+  assert.ok(dOut < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected outlier distance < ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dOut}`);
+  assert.ok(dB1 >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected sample 2 distance >= ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dB1}`);
+  assert.ok(dB2 >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected sample 3 distance >= ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dB2}`);
+  assert.equal(
+    findDuplicateFaceOwner(
+      [noisyOutlier, personBConsistent1, personBConsistent2],
+      [{ accountId: 'acc-base', role: 'user', vectors: [base, perturbVector(base, 0.01, 1), perturbVector(base, 0.015, 2)] }]
+    ),
+    null,
+    'single noisy sample < 0.46 must not cause false duplicate rejection when other samples & centroid differ'
+  );
+  assert.equal(
+    findDuplicateFaceOwner(
+      [s1, s2, s3],
+      [{ accountId: 'acc-other-3', role: 'user', vectors: [perturbVector(base, 0.01, 7), perturbVector(base, 0.015, 8), perturbVector(base, 0.02, 9)] }]
+    )?.accountId,
+    'acc-other-3'
+  );
 });
 
 test('verifyFaceVectorPair: verifies 5-layer checks, 1:N margin, and 1:1 bypass of margin', () => {
@@ -249,25 +282,38 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(sw.includes("cachedCt.includes('text/html')"), 'sw.js must evict poisoned text/html model cache entries');
   assert.ok(sw.includes("!netCt.includes('text/html')"), 'sw.js must refuse to cache text/html responses for /models/*');
 
-  // Login API enforces feature flag, single-use challenge, active-only 1:N candidates, and excludes privileged roles from 1:N
+  // Login API enforces feature flag, single-use challenge, active/non-expired 1:N candidates, two-tier Fast-Pass + HTTP 428 blink fallback with rate-limit refund, and excludes privileged roles from 1:N
   const loginFn = readRepoFile('functions/api/face/login.ts');
   assert.ok(loginFn.includes('readFaceFeatureEnabled'));
   assert.ok(loginFn.includes('isPrivilegedFaceRole'));
   assert.ok(loginFn.includes('used_at IS NULL'));
   assert.ok(loginFn.includes('getAccountAccessStatus'));
+  assert.ok(loginFn.includes('candidateAccess.allowed'));
   assert.ok(loginFn.includes('COALESCE(a.is_active, 1) != 0'));
   assert.ok(loginFn.includes('maxAttempts: 30'));
+  assert.ok(loginFn.includes('verifyFaceMultiProbe'));
+  assert.ok(loginFn.includes('refundSecurityAttempt'));
+  assert.ok(loginFn.includes('428'));
+  assert.ok(loginFn.includes('nextChallenge'));
+  assert.ok(loginFn.includes('face-428'));
+  assert.ok(loginFn.includes('setFaceSessionAnchor'));
 
   // Challenge API uses NAT-safe 1:N rate limit and probabilistic cleanup
   const challengeFn = readRepoFile('functions/api/face/challenge.ts');
   assert.ok(challengeFn.includes('__anon_1n__'));
   assert.ok(challengeFn.includes('Math.random() < 0.15'));
 
-  // Enroll API guarantees 1-to-1 bijection with pre-check + post-upsert concurrent race rollback
+  // Enroll API guarantees 1-to-1 bijection among active accounts with pre-check + post-upsert concurrent race rollback
   const enrollFn = readRepoFile('functions/api/face/enroll.ts');
   assert.ok(enrollFn.includes('findDuplicateFaceOwner'));
+  assert.ok(enrollFn.includes('getAccountAccessStatus'));
+  assert.ok(enrollFn.includes('COALESCE(a.is_active, 1) != 0'));
   assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
   assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
+
+  // Account & profile deactivation/deletion invalidates 1:N face candidate cache immediately
+  assert.ok(readRepoFile('functions/api/accounts/[id].ts').includes('invalidateFaceCandidatesCache'));
+  assert.ok(readRepoFile('functions/api/users/[id].ts').includes('invalidateFaceCandidatesCache'));
 
   // Express server re-signs /api/face/login tokens with auth_state, is_vip parity, and checks profile_active/profile_expiry_date
   assert.ok(serverTs.includes('auth_state: crypto.createHash'));
@@ -303,7 +349,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('startSpeculativePreBlink'));
   assert.ok(uiJs.includes('extractBusy'));
   assert.ok(uiJs.includes('challengeFetchedAtMs'));
-  assert.ok(uiJs.includes('Date.now() - challengeFetchedAtMs < 60_000'));
+  assert.ok(uiJs.includes('CHALLENGE_PREFETCH_TTL_MS = 60_000'));
+  assert.ok(uiJs.includes('Date.now() - challengeFetchedAtMs < CHALLENGE_PREFETCH_TTL_MS'));
   assert.ok(uiJs.includes('preBlinkCaptureId'));
   assert.ok(uiJs.includes('FACE_TRACK_INPUT_SIZE'));
   assert.ok(uiJs.includes('FACE_EXTRACT_INPUT_SIZE'));
@@ -314,6 +361,13 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('preSample1Promise'), 'Enroll must speculatively pre-extract Sample 1 while waiting for blink');
   assert.ok(uiJs.includes('preSample1CaptureId'), 'Enroll must invalidate stale pre-capture token on reset');
   assert.ok(uiJs.includes('Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần'), 'Enroll must prompt natural blink instead of head turn');
+  assert.ok(uiJs.includes('createCompositeFaceSampler'));
+  assert.ok(uiJs.includes('extractDescriptorFromAlignedBox'));
+  assert.ok(uiJs.includes('blitAlignedBoxToSquareCanvas'));
+  assert.ok(uiJs.includes('prefetchFaceLoginChallenge'));
+  assert.ok(uiJs.includes('scoreFaceFrameQuality'));
+  assert.ok(uiJs.includes('loginRes.status === 428'));
+  assert.ok(uiJs.includes('nextChallenge'));
   assert.equal(uiJs.includes('xoay mặt sang trái'), false, 'Enroll must not require turning head left');
   assert.equal(uiJs.includes('xoay mặt sang phải'), false, 'Enroll must not require turning head right');
   assert.equal(uiJs.includes('xoay nhẹ đầu'), false, 'Enroll error messages must not tell user to turn head');
@@ -321,7 +375,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 
-  // AI client uses pure @vladmandic/face-api (~6.8 MB), safe monkeyPatch, WebGL warmup, Dual-Resolution, and Cache API v3
+  // AI client uses pure @vladmandic/face-api (~6.4 MiB with TinyLandmark68), safe monkeyPatch, WebGL warmup, Direct 150x150 ROI blit, Composite 96x48 sampler, and Cache API v3
   const clientJs = readRepoFile('src/face-auth-client.js');
   assert.ok(clientJs.includes('faceApiModulePromise = null'));
   assert.ok(clientJs.includes('buildSafeFaceApiEnvPatch'));
@@ -334,7 +388,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes("headers.delete('content-encoding')"));
   assert.ok(clientJs.includes('triggerWarmup'));
   assert.ok(clientJs.includes('inputSize: FACE_TRACK_INPUT_SIZE'));
-  assert.ok(clientJs.includes('inputSize: FACE_EXTRACT_INPUT_SIZE'));
+  assert.ok(clientJs.includes('options.inputSize || FACE_EXTRACT_INPUT_SIZE'));
+  assert.ok(clientJs.includes('FACE_DESCRIPTOR_ROI_SIZE'));
+  assert.ok(clientJs.includes('faceLandmark68TinyNet'));
+  assert.ok(clientJs.includes('extractDescriptorFromAlignedBox'));
+  assert.ok(clientJs.includes('createCompositeFaceSampler'));
   assert.ok(clientJs.includes('analyzeFaceFrame'));
   assert.ok(clientJs.includes('createDualSignalBlinkTracker'));
   assert.ok(clientJs.includes('createEyeMotionAnalyzer'));
@@ -346,7 +404,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('isAndroidDevice'));
   assert.ok(clientJs.includes("set('WEBGL_PACK', false)"));
   assert.equal(clientJs.includes('@mediapipe/tasks-vision'), false, 'Client must drop MediaPipe runtime import');
-  assert.equal(FACE_TRACK_INPUT_SIZE, 128);
+  assert.equal(FACE_TRACK_INPUT_SIZE, 160);
+  assert.equal(FACE_DESCRIPTOR_ROI_SIZE, 150);
   assert.equal(FACE_EXTRACT_INPUT_SIZE, 192);
 
   // Backend uses AES-256-GCM payload vault with backward-compatible decoding across enroll, login & status
@@ -368,8 +427,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');
   assert.equal(mainJs.includes('@mediapipe/tasks-vision'), false, 'src/main.js must not statically import mediapipe');
 
-  // Verify every face-api manifest references an existing .bin asset under public/models/face_api
-  for (const name of ['tiny_face_detector_model', 'face_landmark_68_model', 'face_recognition_model']) {
+  // Verify every face-api manifest references an existing .bin asset under public/models/face_api (including TinyLandmark68)
+  for (const name of ['tiny_face_detector_model', 'face_landmark_68_tiny_model', 'face_landmark_68_model', 'face_recognition_model']) {
     const manifest = JSON.parse(readRepoFile(`public/models/face_api/${name}-weights_manifest.json`));
     for (const group of manifest) {
       for (const binFile of group.paths || []) {
@@ -568,3 +627,128 @@ test('computeFaceCentroid128 & AES-256-GCM vault: roundtrips securely, preserves
   assert.equal(legacyDecoded.length, 3);
   assert.ok(euclideanDistance128(legacyDecoded[2], v3) < 1e-4);
 });
+
+test('blueprint v1.0.35: degenerate vectors rejected & Huber centroid outperforms naive mean under outlier', () => {
+  assert.equal(isValidFaceVector128(new Array(FACE_DIM).fill(0)), false);
+  assert.equal(isValidFaceVector128(new Array(FACE_DIM).fill(Number.NaN)), false);
+
+  const core = makeUnitVector(31);
+  const c1 = perturbVector(core, 0.01, 1);
+  const c2 = perturbVector(core, 0.012, 2);
+  const c3 = perturbVector(core, 0.014, 3);
+  const outlier = makeUnitVector(77); // strong off-angle/noise sample
+
+  const naiveMean = computeFaceCentroid128([c1, c2, c3, outlier], 0);
+  const huberCentroid = computeHuberFaceCentroid128([c1, c2, c3, outlier], 0);
+  assert.ok(
+    euclideanDistance128(huberCentroid, core) < euclideanDistance128(naiveMean, core),
+    'Huber-weighted centroid must stay strictly closer to true inlier cluster than naive mean'
+  );
+  assert.ok(cosineSimilarity128(huberCentroid, core) > 0.99);
+});
+
+test('blueprint v1.0.35: verifyTemporalProbeDiversity accepts natural variation, rejects static clone & person swap', () => {
+  const base = makeUnitVector(55);
+  const nat2 = perturbVector(base, 0.012, 5);
+  const nat3 = perturbVector(base, 0.016, 6);
+  assert.equal(verifyTemporalProbeDiversity([base, nat2, nat3]).ok, true);
+
+  // Clone / frozen frame
+  const cloneCheck = verifyTemporalProbeDiversity([base, base]);
+  assert.equal(cloneCheck.ok, false);
+  assert.equal(cloneCheck.reasonCode, 'STATIC_FRAME_DETECTED');
+
+  // Mixed two different people
+  const stranger = makeUnitVector(123);
+  const swapCheck = verifyTemporalProbeDiversity([base, stranger]);
+  assert.equal(swapCheck.ok, false);
+  assert.equal(swapCheck.reasonCode, 'FACE_CHANGED_DURING_LIVENESS');
+});
+
+test('blueprint v1.0.35: verifyFaceMultiProbe Fast-Pass (Tier-1), HTTP 428 blink fallback, & anti-poisoning session anchor', () => {
+  const alice = makeUnitVector(61);
+  const aliceS2 = perturbVector(alice, 0.008, 2);
+  const aliceS3 = perturbVector(alice, 0.011, 3);
+  const bob = makeUnitVector(88);
+
+  const candidates = [
+    { accountId: 'acc-alice', role: 'user', vectors: [alice, aliceS2, aliceS3] },
+    { accountId: 'acc-bob', role: 'user', vectors: [bob] }
+  ];
+
+  const probe1 = perturbVector(alice, 0.010, 4);
+  const probe2 = perturbVector(alice, 0.013, 5);
+  const probe3 = perturbVector(alice, 0.015, 6);
+
+  const goodPassive = {
+    mode: 'passive' as const,
+    durationMs: 220,
+    avgMotion: 1.4,
+    lumaStd: 28,
+    clippedRatio: 0.02,
+    poseDelta: 0.004
+  };
+
+  // Tier-1 Fast-Pass succeeds cleanly when tight match & natural passive telemetry
+  const fast = verifyFaceMultiProbe([probe1, probe2, probe3], candidates, {
+    requireSeparation: true,
+    livenessMode: 'passive',
+    liveness: goodPassive
+  });
+  assert.equal(fast.valid, true);
+  assert.equal(fast.fastPass, true);
+  assert.equal(fast.accountId, 'acc-alice');
+  assert.ok((fast.distance ?? 1) <= FACE_FASTPASS_THRESHOLD_PRIMARY);
+  assert.equal(fast.canSaveAnchor, true);
+
+  // Flat printed photo (low lumaStd) triggers HTTP 428 requireBlink instead of instant login
+  const flatPhoto = verifyFaceMultiProbe([probe1, probe2, probe3], candidates, {
+    requireSeparation: true,
+    livenessMode: 'passive',
+    liveness: { ...goodPassive, lumaStd: 4.0 }
+  });
+  assert.equal(flatPhoto.valid, false);
+  assert.equal(flatPhoto.requireBlink, true);
+
+  // Borderline lighting (distance ~0.44, between 0.42 Fast-Pass and 0.45 Tier-2) -> HTTP 428 then Tier-2 succeeds
+  const border1 = normalizeFaceVectorL2(alice.map((x, i) => (i < 6 ? -x : x)), 0);
+  const border2 = perturbVector(border1, 0.010, 9);
+  const borderDist = euclideanDistance128(border1, alice);
+  assert.ok(borderDist > FACE_FASTPASS_THRESHOLD_PRIMARY && borderDist < 0.49, `expected borderline dist, got ${borderDist}`);
+
+  const tier1Border = verifyFaceMultiProbe([border1, border2], candidates, {
+    requireSeparation: true,
+    livenessMode: 'passive',
+    liveness: goodPassive
+  });
+  assert.equal(tier1Border.valid, false);
+  assert.equal(tier1Border.requireBlink, true);
+
+  // Anti-Poisoning: even if an impostor vector is somehow injected as Alice's sessionAnchor,
+  // impostor MUST still be rejected because root immutable centroid gate blocks it!
+  const impostor = makeUnitVector(177);
+  const imp2 = perturbVector(impostor, 0.01, 2);
+  const poisonedAnchors = new Map([
+    ['acc-alice', { vector: impostor, expiresAt: Date.now() + 60_000 }]
+  ]);
+  const poisonedAttempt = verifyFaceMultiProbe([impostor, imp2], candidates, {
+    requireSeparation: true,
+    livenessMode: 'blink',
+    sessionAnchors: poisonedAnchors
+  });
+  assert.equal(poisonedAttempt.valid, false);
+  assert.equal(poisonedAttempt.reasonCode, 'FACE_NOT_MATCHED');
+
+  // Quality scorer & nod-rejection filter behave cleanly
+  const sharpFront = scoreFaceFrameQuality({ score: 0.9, sharpness: 24, lumaStd: 40, clippedRatio: 0.01, yaw: 0.02, faceWidthRatio: 0.35 });
+  const blurryGlare = scoreFaceFrameQuality({ score: 0.5, sharpness: 4, lumaStd: 10, clippedRatio: 0.3, yaw: 0.28, faceWidthRatio: 0.16 });
+  assert.ok(sharpFront > blurryGlare);
+
+  const nodTracker = createDualSignalBlinkTracker();
+  nodTracker.update({ ear: 0.30, eyeContrast: 24, liveMotion: 1.5, noseYNorm: 0.50, nowMs: 100 });
+  nodTracker.update({ ear: 0.29, eyeContrast: 24, liveMotion: 1.5, noseYNorm: 0.50, nowMs: 160 });
+  const nodRes = nodTracker.update({ ear: 0.18, eyeContrast: 20, liveMotion: 2.0, noseYNorm: 0.62, nowMs: 220 });
+  assert.equal(nodRes.nodRejected, true);
+  assert.equal(nodRes.blinked, false);
+});
+

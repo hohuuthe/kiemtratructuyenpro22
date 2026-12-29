@@ -1,4 +1,5 @@
 import { consumeSecurityAttempt } from '../../../src/security-rate-limit';
+import { getAccountAccessStatus } from '../../../src/account-expiry';
 import {
   FACE_MODEL_VERSION,
   FaceCandidate,
@@ -129,26 +130,44 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       );
     }
 
-    // Kiểm tra chống trùng khuôn mặt với các tài khoản khác trong cùng tenant
+    // Kiểm tra chống trùng khuôn mặt với các tài khoản đang hoạt động khác trong cùng tenant
+    // (loại trừ tài khoản đã khóa/hết hạn để đồng nhất với luồng đăng nhập, tránh khóa oan tài khoản mới)
     const existingOthersRes = await db
       .prepare(
-        `SELECT fb.account_id, fb.vectors_json, a.role
+        `SELECT fb.account_id, fb.vectors_json, a.role,
+                a.id AS acc_id, a.password, a.is_active, a.expiry_date,
+                u.is_active AS profile_active, u.expiry_date AS profile_expiry_date
          FROM face_biometrics fb
          JOIN accounts a ON a.id = fb.account_id
-         WHERE fb.account_id != ?`
+         LEFT JOIN users u ON u.id = COALESCE(a.user_id, a.id)
+         WHERE fb.account_id != ?
+           AND COALESCE(a.is_active, 1) != 0`
       )
       .bind(String(user.id))
       .all();
 
     const otherCandidates: FaceCandidate[] = (
       await Promise.all(
-        (existingOthersRes?.results || []).map(async (row: any) => ({
-          accountId: String(row.account_id),
-          role: String(row.role || 'user'),
-          vectors: await decodeStoredFaceVectors(row.vectors_json, secret)
-        }))
+        (existingOthersRes?.results || []).map(async (row: any) => {
+          const access = getAccountAccessStatus({
+            id: row.acc_id || row.account_id,
+            password: row.password,
+            is_active: row.is_active,
+            expiry_date: row.expiry_date,
+            profile_active: row.profile_active,
+            profile_expiry_date: row.profile_expiry_date
+          });
+          if (!access.allowed) return null;
+          const vectors = await decodeStoredFaceVectors(row.vectors_json, secret);
+          if (vectors.length === 0) return null;
+          return {
+            accountId: String(row.account_id),
+            role: String(row.role || 'user'),
+            vectors
+          };
+        })
       )
-    ).filter((c: FaceCandidate) => c.vectors.length > 0);
+    ).filter((c: FaceCandidate | null): c is FaceCandidate => Boolean(c));
 
     const validation = validateEnrollmentVectors(rawVectors, otherCandidates);
     if (!validation.valid || !validation.vectors) {
@@ -212,16 +231,29 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     // giữ lại bản ghi sớm hơn theo (updated_at, account_id) và hoàn tác bản ghi thua cuộc.
     const postCheckRes = await db
       .prepare(
-        `SELECT fb.account_id, fb.vectors_json, fb.updated_at, a.role
+        `SELECT fb.account_id, fb.vectors_json, fb.updated_at, a.role,
+                a.id AS acc_id, a.password, a.is_active, a.expiry_date,
+                u.is_active AS profile_active, u.expiry_date AS profile_expiry_date
          FROM face_biometrics fb
          JOIN accounts a ON a.id = fb.account_id
-         WHERE fb.account_id != ?`
+         LEFT JOIN users u ON u.id = COALESCE(a.user_id, a.id)
+         WHERE fb.account_id != ?
+           AND COALESCE(a.is_active, 1) != 0`
       )
       .bind(String(user.id))
       .all();
 
     let concurrentWinner: any = null;
     for (const row of postCheckRes?.results || []) {
+      const access = getAccountAccessStatus({
+        id: row.acc_id || row.account_id,
+        password: row.password,
+        is_active: row.is_active,
+        expiry_date: row.expiry_date,
+        profile_active: row.profile_active,
+        profile_expiry_date: row.profile_expiry_date
+      });
+      if (!access.allowed) continue;
       const otherVecs = await decodeStoredFaceVectors(row.vectors_json, secret);
       if (otherVecs.length === 0) continue;
       const dup = findDuplicateFaceOwner(validation.vectors!, [

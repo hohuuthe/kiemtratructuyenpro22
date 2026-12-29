@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.33-FACE-BLINK-FAST` (Cải tiến Camera AI đăng ký & đăng nhập khuôn mặt: bỏ hoàn toàn bước xoay/lắc đầu sang trái/phải khi đăng ký — chỉ cần nhìn thẳng và nháy mắt 1 lần, tách sẵn vector mẫu 1 song song lúc chờ nháy mắt, làm nóng sẵn shader WebGL cả 128px & 192px kèm dự phòng timeout CPU cho tracking và giữ tiến độ nháy mắt ổn định hơn) |
+| **Phiên bản hồ sơ** | `v1.0.35-FACE-TWO-TIER-FASTPASS` (Nâng cấp Camera AI nhận diện khuôn mặt tốc độ cao: chuyển sang `face_landmark_68_tiny_model` 76 KB, trích xuất trực tiếp `150×150` GPU ROI Blit bỏ dò mặt lần 2, `Composite 96×48` 1 GPU readback/frame, lọc chống gật đầu `noseYNorm`, tâm cụm Huber, xác thực 2 tầng Passive Fast-Pass 0-blink + dự phòng `HTTP 428` kèm `nextChallenge` 0-RTT & hoàn lượt sai, mỏ neo ánh sáng phiên chống đầu độc) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |

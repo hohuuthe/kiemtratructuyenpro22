@@ -86,3 +86,19 @@ export async function clearSecurityAttempts(db:any, scope:string, keyHash:string
     await db.prepare('DELETE FROM _security_rate_limits WHERE scope=? AND key_hash=?').bind(scope,keyHash).run();
   } catch {}
 }
+
+export async function refundSecurityAttempt(db: any, scope: string, keyHash: string) {
+  try {
+    await db.prepare(`
+      UPDATE _security_rate_limits
+      SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END,
+          blocked_until = CASE
+            WHEN blocked_until IS NOT NULL AND count <= 1 THEN NULL
+            ELSE blocked_until
+          END,
+          updated_at = ?
+      WHERE scope = ? AND key_hash = ?
+    `).bind(new Date().toISOString(), scope, keyHash).run();
+  } catch {}
+}
+
