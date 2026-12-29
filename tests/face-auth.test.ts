@@ -391,6 +391,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('options.inputSize || FACE_EXTRACT_INPUT_SIZE'));
   assert.ok(clientJs.includes('FACE_DESCRIPTOR_ROI_SIZE'));
   assert.ok(clientJs.includes('faceLandmark68TinyNet'));
+  assert.ok(
+    clientJs.indexOf("best.landmarks?.align?.(null, { useDlibAlignment: true })") <
+      clientJs.indexOf('best.alignedRect;'),
+    'alignDlib() MUST run before best.alignedRect (alignMinBbox) to match stored ResNet-34 vectors'
+  );
   assert.ok(clientJs.includes('extractDescriptorFromAlignedBox'));
   assert.ok(clientJs.includes('createCompositeFaceSampler'));
   assert.ok(clientJs.includes('analyzeFaceFrame'));
@@ -423,6 +428,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(mainJs.includes('login-mode-tab-face'));
   assert.ok(mainJs.includes('window.switchLoginAuthMode'));
   assert.ok(mainJs.includes('preloadFaceModels?.({ includeMediaPipe: true })'));
+  assert.ok(mainJs.includes('prefetchFaceLoginChallenge?.(curUsername)'));
   assert.ok(mainJs.includes('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?'));
   assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');
   assert.equal(mainJs.includes('@mediapipe/tasks-vision'), false, 'src/main.js must not statically import mediapipe');
@@ -723,6 +729,20 @@ test('blueprint v1.0.35: verifyFaceMultiProbe Fast-Pass (Tier-1), HTTP 428 blink
   });
   assert.equal(tier1Border.valid, false);
   assert.equal(tier1Border.requireBlink, true);
+
+  // Two near-identical candidates in 1:N MUST return AMBIGUOUS_MATCH immediately (no useless blink step-up)
+  const twinCandidates = [
+    { accountId: 'acc-alice', role: 'user', vectors: [alice, aliceS2, aliceS3] },
+    { accountId: 'acc-twin', role: 'user', vectors: [perturbVector(alice, 0.009, 7)] }
+  ];
+  const ambigPassive = verifyFaceMultiProbe([probe1, probe2, probe3], twinCandidates, {
+    requireSeparation: true,
+    livenessMode: 'passive',
+    liveness: goodPassive
+  });
+  assert.equal(ambigPassive.valid, false);
+  assert.equal(ambigPassive.requireBlink, undefined);
+  assert.equal(ambigPassive.reasonCode, 'AMBIGUOUS_MATCH');
 
   // Anti-Poisoning: even if an impostor vector is somehow injected as Alice's sessionAnchor,
   // impostor MUST still be rejected because root immutable centroid gate blocks it!

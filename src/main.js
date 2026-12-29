@@ -2692,6 +2692,8 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
             }
             if (isFace && Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1) {
                 import('./face-auth-client.js').then((m) => m.preloadFaceModels?.({ includeMediaPipe: true })).catch(() => {});
+                const curUsername = String(document.getElementById('login-username')?.value || '').trim();
+                import('./face-auth-ui.js').then((m) => m.prefetchFaceLoginChallenge?.(curUsername)).catch(() => {});
             }
         };
 

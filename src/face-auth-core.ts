@@ -852,6 +852,17 @@ export function verifyFaceMultiProbe(
       bestMatch.anchorCosine >= FACE_SESSION_ANCHOR_MATCH_COSINE_MIN);
 
   if (livenessMode === 'passive') {
+    if (passiveCheck.ok && fastPassBiometricOk && !hasSafeMargin) {
+      return {
+        valid: false,
+        distance: Math.round(bestMatch.best * 10000) / 10000,
+        centroidDistance: Math.round(bestMatch.centroidDist * 10000) / 10000,
+        cosine: Math.round(bestMatch.maxCosine * 10000) / 10000,
+        reasonCode: 'AMBIGUOUS_MATCH',
+        error: 'Độ tương đồng giữa nhiều khuôn mặt quá gần. Vui lòng nhập tên đăng nhập rồi quét lại.'
+      };
+    }
+
     if (passiveCheck.ok && fastPassBiometricOk && hasSafeMargin) {
       const canSaveAnchor =
         bestMatch.centroidDist <= FACE_SESSION_ANCHOR_SAVE_CENTROID_MAX &&

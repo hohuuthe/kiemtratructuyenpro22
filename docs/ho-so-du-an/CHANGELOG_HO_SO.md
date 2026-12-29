@@ -38,6 +38,18 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-28] — Phiên bản / Mốc: `v1.0.36-FACE-AUDIT-ALIGNDLIB-FIX` (Rà soát chuyên sâu độ chính xác & tốc độ sau nâng cấp Camera AI)
+- **Phân loại:** `Sửa lỗi (Fix) & Tối ưu tốc độ (Perf)`
+- **Mức độ rủi ro:** `P1` (Trực tiếp bảo vệ độ tương thích vector ResNet-34 128-D với toàn bộ khuôn mặt đã đăng ký trước đây)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Sửa lỗi căn chỉnh vùng mặt (`src/face-auth-client.js`)**: Trong `@vladmandic/face-api`, `best.alignedRect` của `withFaceLandmarks()` mặc định là `alignMinBbox(0.2)`, còn `withFaceDescriptor()` lại dùng `alignDlib()` (`useDlibAlignment: true`). Đảo thứ tự ưu tiên gọi `best.landmarks.align(null, { useDlibAlignment: true })` trước để vùng cắt `150×150` khớp chính xác với dữ liệu khuôn mặt đã lưu.
+  - **Tối ưu tốc độ & độ nhạy (`src/main.js`, `src/face-auth-ui.js`)**: Nối `prefetchFaceLoginChallenge(curUsername)` khi người dùng chuyển sang tab khuôn mặt để tiết kiệm 1 vòng mạng; xử lý ngay cú nháy mắt tự nhiên trong pha đầu (không bắt nháy lần 2); và tính `clippedRatio` theo 3 khung gần nhất ở cả bước kiểm tra sẵn sàng và bước gửi lên server để 1 khung chói thoáng qua khi camera tự cân sáng không chặn Fast-Pass suốt `2.2s`.
+  - **Trả kết quả rõ ràng hơn (`src/face-auth-core.ts`)**: Ở Tầng 1 `passive`, nếu 2 ứng viên `1:N` quá sát nhau (`< 0.05`), trả `AMBIGUOUS_MATCH` ngay thay vì bắt người dùng nháy mắt vô ích rồi mới báo trùng.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-core.ts`, `src/face-auth-ui.js`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-ui.js src/face-auth-client.js src/main.js`; `npx tsx --test` (`54/54` đạt, gồm regression guard cho thứ tự `alignDlib()`, `prefetchFaceLoginChallenge`, và `AMBIGUOUS_MATCH` Tầng 1); `compile_applet` và `lint_applet` (`tsc --noEmit`) đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-28] — Phiên bản / Mốc: `v1.0.35-FACE-TWO-TIER-FASTPASS` (Nâng cấp Camera AI 2 tầng: siêu nhanh không cần nháy mắt khi đủ sáng, TinyLandmark68 & ROI 150×150)
 - **Phân loại:** `Cải tiến (Update) & Bảo mật (Security)`
 - **Mức độ rủi ro:** `P1` (Giữ nguyên 100% bất biến KTTT: `1:N` đa thiết bị cho Học sinh/Giáo viên, `1:1` bắt buộc cho Admin, ngưỡng chuẩn `0.45/0.48/0.46`, `margin >= 0.05`, `AES-256-GCM`, challenge & rate limit trên DB; không yêu cầu xoay/lắc đầu khi đăng ký; tương thích ngược 100% vector 128-D ResNet-34 đã lưu)

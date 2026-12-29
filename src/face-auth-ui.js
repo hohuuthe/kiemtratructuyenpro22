@@ -1026,7 +1026,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
         );
         const avgMotion = avgArray(passiveMotion);
         const lumaStd = avgArray(passiveLumaStd);
-        const clippedRatio = maxArray(passiveClipped);
+        const clippedRatio = maxArray(passiveClipped.slice(-3));
         const poseDelta = Math.max(
           Number.isFinite(maxNoseX - minNoseX) ? maxNoseX - minNoseX : 0,
           Number.isFinite(maxNoseY - minNoseY) ? maxNoseY - minNoseY : 0
@@ -1288,13 +1288,25 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
 
                     // Vẫn nuôi bộ theo dõi chớp mắt song song để nếu người dùng tự chớp sớm thì dùng được ngay
                     const ear = getAverageEarFromLandmarks(det.landmarks);
-                    blinkTracker.update({
+                    const passiveBlinkRes = blinkTracker.update({
                       ear,
                       eyeContrast: stats.eyeContrast,
                       liveMotion: stats.liveMotion,
                       noseYNorm: stats.noseYNorm,
                       nowMs
                     });
+
+                    // Nếu người dùng đã tự chớp mắt ngay trong pha đầu (khi đã có mẫu trước nháy mắt), xác thực ngay không bắt chớp lại!
+                    if (passiveBlinkRes.blinked && (passiveProbes.length > 0 || hasCanvas1)) {
+                      if (captureFaceCropSquare(videoEl, det.box, canvas2, FACE_CROP_SIZE)) {
+                        hasPostRoi = Boolean(
+                          det.alignedBox &&
+                          blitAlignedBoxToSquareCanvas(videoEl, det.alignedBox, postRoiCanvas, FACE_DESCRIPTOR_ROI_SIZE)
+                        );
+                        await finishWithVectors();
+                        return;
+                      }
+                    }
 
                     // Trích xuất trực tiếp ROI 150×150 không cần dò mặt lần 2
                     if (
@@ -1325,14 +1337,15 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
                         : 0;
                     const avgMotion = avgArray(passiveMotion);
                     const avgLumaStd = avgArray(passiveLumaStd);
-                    const maxClipped = maxArray(passiveClipped);
+                    // Dùng 3 khung gần nhất cho clippedRatio để 1 khung auto-exposure chói thoáng qua không khóa Fast-Pass suốt 2.2s
+                    const recentClipped = maxArray(passiveClipped.slice(-3));
                     const passiveReady =
                       passiveProbes.length >= 2 &&
                       probeSpan >= PASSIVE_MIN_SPAN_MS &&
                       (passiveProbes.length >= 3 || probeSpan >= PASSIVE_TARGET_SPAN_MS) &&
                       avgMotion >= 0.22 &&
                       avgLumaStd >= 9.0 &&
-                      maxClipped <= 0.20;
+                      recentClipped <= 0.20;
 
                     if (passiveReady) {
                       await submitPassiveAttempt();

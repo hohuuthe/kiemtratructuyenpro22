@@ -1175,7 +1175,12 @@ export async function analyzeFaceFrame(input, { withDescriptor = false, inputSiz
       const best = all[0];
       let alignedBox = best.detection?.box || null;
       try {
-        const aligned = best.alignedRect || best.landmarks?.align?.(null, { useDlibAlignment: true });
+        // QUAN TRỌNG: best.alignedRect của withFaceLandmarks() mặc định là alignMinBbox(0.2),
+        // còn withFaceDescriptor() bắt buộc dùng alignDlib() (useDlibAlignment: true).
+        // Phải gọi align(..., { useDlibAlignment: true }) TRƯỚC để vector khớp 100% dữ liệu đã đăng ký!
+        const aligned =
+          best.landmarks?.align?.(null, { useDlibAlignment: true }) ||
+          best.alignedRect;
         if (aligned?.box && aligned.box.width > 0 && aligned.box.height > 0) {
           alignedBox = aligned.box;
         }
