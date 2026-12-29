@@ -5,6 +5,7 @@ import {
   checkIsAdmin
 } from '../exam/utils';
 import { normalizeVietnamExpiryForStorage } from '../../../src/account-expiry';
+import { invalidateFaceCandidatesCache } from '../../../src/face-auth-core';
 
 const MAX_BULK_EXPIRY = 500;
 
@@ -101,6 +102,7 @@ export async function onRequestPost(context: any) {
       }, 500);
     }
 
+    invalidateFaceCandidatesCache(String(db?.connectionUrl || 'default'));
     const changed = Number(update?.meta?.changes);
     return json({
       data: {

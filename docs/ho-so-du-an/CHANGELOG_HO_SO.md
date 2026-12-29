@@ -38,6 +38,17 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-28] — Phiên bản / Mốc: `v1.0.37-FACE-BULK-CACHE-SYNC` (Rà soát chéo cuối cùng: đồng bộ xóa bộ đệm khuôn mặt khi gia hạn/khóa hàng loạt)
+- **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
+- **Mức độ rủi ro:** `P2` (Đảm bảo trạng thái khóa/hết hạn/gia hạn hàng loạt có hiệu lực ngay trên luồng đăng nhập khuôn mặt, không trễ tối đa 60 giây)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Bổ sung xóa bộ đệm ứng viên & neo phiên (`functions/api/accounts/bulk-expiry.ts`, `functions/api/users/bulk-expiry.ts`)**: Trước đây chỉ các endpoint đơn lẻ (`accounts/[id].ts`, `users/[id].ts`, `remove.ts`) gọi `invalidateFaceCandidatesCache(...)`. Sau rà soát, hai endpoint gia hạn/khóa hàng loạt đã gọi cùng hàm với đúng tenant cache key (`String(db?.connectionUrl || 'default')`) ngay sau khi cập nhật CSDL thành công.
+  - **Kiểm tra chéo giữ nguyên sạch**: Xác minh kích thước file `.bin` lượng tử hóa (`tiny_face_detector_model.bin`, `face_landmark_68_tiny_model.bin`, `face_recognition_model.bin`) khớp manifest, `public/_headers` giữ cache immutable cho `/models/*`, `public/sw.js` giữ `kttt-face-models-v3` và chặn cache lỗi `text/html`, `server.ts` giữ nguyên mã `428`, `fastPass` và `confidencePct`.
+- **Tệp / Module mã nguồn chính liên quan:** `functions/api/accounts/bulk-expiry.ts`, `functions/api/users/bulk-expiry.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `npx tsx --test` (54/54 đạt, có assertion cho cả hai file `bulk-expiry.ts`); `compile_applet` và `lint_applet` (`tsc --noEmit`) đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-28] — Phiên bản / Mốc: `v1.0.36-FACE-AUDIT-ALIGNDLIB-FIX` (Rà soát chuyên sâu độ chính xác & tốc độ sau nâng cấp Camera AI)
 - **Phân loại:** `Sửa lỗi (Fix) & Tối ưu tốc độ (Perf)`
 - **Mức độ rủi ro:** `P1` (Trực tiếp bảo vệ độ tương thích vector ResNet-34 128-D với toàn bộ khuôn mặt đã đăng ký trước đây)

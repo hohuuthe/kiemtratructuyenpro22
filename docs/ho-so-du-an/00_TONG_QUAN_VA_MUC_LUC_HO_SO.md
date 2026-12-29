@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.36-FACE-AUDIT-ALIGNDLIB-FIX` (Rà soát chuyên sâu sau nâng cấp Face AI: sửa lỗi quan trọng `alignDlib()` phải gọi trước `best.alignedRect` để vector `150×150` khớp 100% dữ liệu `withFaceDescriptor()` cũ, nối `prefetchFaceLoginChallenge` khi chuyển tab khuôn mặt, nhận diện sớm cú nháy mắt tự nhiên trong pha đầu, dùng 3 khung gần nhất cho `clippedRatio` tránh 1 khung chói thoáng qua chặn Fast-Pass, và trả `AMBIGUOUS_MATCH` trực tiếp ở Tầng 1) |
+| **Phiên bản hồ sơ** | `v1.0.37-FACE-BULK-CACHE-SYNC` (Rà soát chéo toàn bộ cache/manifest/headers/adapter sau nâng cấp Face AI: bổ sung `invalidateFaceCandidatesCache` cho `accounts/bulk-expiry.ts` và `users/bulk-expiry.ts` để tài khoản gia hạn hoặc khóa hàng loạt đồng bộ ngay bộ đệm nhận diện và `sessionAnchorCache`) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |

@@ -311,9 +311,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
   assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
 
-  // Account & profile deactivation/deletion invalidates 1:N face candidate cache immediately
+  // Account & profile deactivation/deletion/bulk-expiry invalidates 1:N face candidate & session anchor cache immediately
   assert.ok(readRepoFile('functions/api/accounts/[id].ts').includes('invalidateFaceCandidatesCache'));
   assert.ok(readRepoFile('functions/api/users/[id].ts').includes('invalidateFaceCandidatesCache'));
+  assert.ok(readRepoFile('functions/api/accounts/bulk-expiry.ts').includes('invalidateFaceCandidatesCache'));
+  assert.ok(readRepoFile('functions/api/users/bulk-expiry.ts').includes('invalidateFaceCandidatesCache'));
 
   // Express server re-signs /api/face/login tokens with auth_state, is_vip parity, and checks profile_active/profile_expiry_date
   assert.ok(serverTs.includes('auth_state: crypto.createHash'));
