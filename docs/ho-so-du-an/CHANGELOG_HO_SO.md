@@ -38,6 +38,15 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.1-FACE-LOGIN-SILENT-TOAST` (Ẩn thông báo toast khi đăng nhập thành công)
+- **Phân loại:** `Cập nhật (Update)`
+- **Mức độ rủi ro:** `P3` (Thay đổi cosmetic giao diện, không ảnh hưởng logic xác thực)
+- **Tóm tắt thay đổi kỹ thuật:** Bỏ lời gọi `showToast('✅ Đăng nhập bằng khuôn mặt AI thành công!', 'success')` sau `handleSuccessfulLogin()` trong `window.startFaceAILogin` để đồng nhất với luồng đăng nhập bằng mật khẩu (vốn không hiện toast khi thành công). Các thông báo lỗi/cảnh báo khi đăng nhập thất bại được giữ nguyên.
+- **Tệp / Module mã nguồn chính liên quan:** `src/main.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/main.js` đạt (exit 0); `npx tsx --test tests/face-auth.test.ts` đạt **17/17 pass, 0 fail**; `compile_applet` **Build succeeded**; `lint_applet` (`tsc --noEmit`) **Linting completed successfully**.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-30] — Phiên bản / Mốc: `v1.0.40-FACE-DISCRIMINATION-HARDENING` (Tăng cường khả năng phân biệt khuôn mặt khi đăng ký, chống báo trùng nhầm giữa 2 người khác nhau)
 - **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
 - **Mức độ rủi ro:** `P0` (Quyết định chống trùng khuôn mặt phía server và độ chính xác căn chỉnh đặc trưng sinh trắc khi đăng ký)

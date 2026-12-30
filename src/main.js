@@ -2735,7 +2735,6 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                         }
                         applyUserSessionRoles(data);
                         await handleSuccessfulLogin();
-                        showToast('✅ Đăng nhập bằng khuôn mặt AI thành công!', 'success');
                     }
                 });
             } catch (err) {
