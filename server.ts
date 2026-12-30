@@ -6,6 +6,7 @@ import {isExamOwner,redactExamForPublic,examAccessChallenge,isProtectedExamForUs
 import {listDocumentLinks,listDocumentLinksPage,parseDocumentLinkPage,listDocumentStudentClasses,createDocumentLink,updateDocumentLink,deleteDocumentLink,DocumentLinkServiceError} from './src/document-links-service.js';
 import { accountSessionMaterial, legacyAccountSessionMaterialV1, isAccountEnabled, isUnexpiredAccountToken } from './src/security-session';
 import { getAccountAccessStatus, normalizeVietnamExpiryForStorage } from './src/account-expiry';
+import { attachAccountFeatureStatuses } from './src/account-feature-status';
 import { resolveTenantFromHostname, resolveTenantRoutingFromRequest } from './src/tenant-host-map';
 import crypto from 'crypto';
 import express from "express";
@@ -961,6 +962,8 @@ async function startServer() {
       const page=parseManagementPage('https://local.invalid'+req.originalUrl),q=accountsPageQuery(page);
       const count=await executeSqlQuery(q.countSQL,q.countArgs);
       const data=await executeSqlQuery(q.rowsSQL,q.rowsArgs);
+      const rows=data.results||[];
+      await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],rows,{sqlPrefix:'/* no-cache */ '});
       const total=Number(count.results?.[0]?.total||0);
       let facets:any=null;
       if(req.query.facets==='1') {
@@ -971,7 +974,7 @@ async function startServer() {
         }
         facets={audiences:sets[0],units:sets[1],classes:sets[2]};
       }
-      return res.json({data:data.results||[],total,page:page.page,limit:page.limit,has_more:page.page*page.limit<total,facets,error:null});
+      return res.json({data:rows,total,page:page.page,limit:page.limit,has_more:page.page*page.limit<total,facets,error:null});
     }catch(e){return res.status(500).json({error:'Không thể tải trang tài khoản.'});}
   });
   app.get('/api/results-page',async(req,res)=>{
@@ -1080,6 +1083,7 @@ async function startServer() {
         for(const tc of (tcRes.results||[])){const id=String(tc.teacher_id||'');(map[id]||(map[id]=[])).push(tc);}
         const users=(uRes.results||[]).map((u:any)=>({...u,assigned_classes:map[String(u.id)]||[]}));
         const accounts=aRes.results||[];
+        await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],accounts,{sqlPrefix:'/* no-cache */ '});
         return res.json({data:{role_scope:'admin',users,accounts,teachers:[],assigned_classes:[],counts:{users:users.length,accounts:accounts.length,teachers:0}},error:null});
       }
 
@@ -1148,12 +1152,14 @@ async function startServer() {
           accounts=aRes.results||[];
         }
         selfProfile.assigned_classes=assignments;
+        await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],accounts,{sqlPrefix:'/* no-cache */ '});
         const users=[selfProfile,...students.filter((u:any)=>String(u.id)!==String(selfProfile.id))];
         return res.json({data:{role_scope:'teacher',users,accounts,teachers:[],assigned_classes:assignments,counts:{users:users.length,accounts:accounts.length,teachers:0,students:students.length}},error:null});
       }
 
       const selfAccRes=await executeSqlQuery(accountProjection+' WHERE a.id=? OR a.user_id=? ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC LIMIT 1',[accountId,selfId,accountId]);
       const ownAccounts=selfAccRes.results||[];
+      await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],ownAccounts,{sqlPrefix:'/* no-cache */ '});
       const examRes=await executeSqlQuery(`
         SELECT ec.creator_id,ec.chedodethi,ec.target_lop,ec.lop,ec.target_donvi,ec.donvi,ec.access_control,
           COALESCE(up.donvi,uap.donvi,'') AS teacher_donvi,
@@ -1271,6 +1277,7 @@ async function startServer() {
           ORDER BY CASE WHEN a.id=? THEN 0 ELSE 1 END,a.created_at DESC,a.id DESC
           LIMIT 1`,[accountId,selfId,accountId]);
         rows=result.results||[];
+        await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],rows,{sqlPrefix:'/* no-cache */ '});
         total=rows.length;
         snapshot=rows.length?String(rows[0].id):'';
         return res.status(200).json({data:rows,total,limit,offset:0,has_more:false,snapshot,role_scope:'student',error:null});
@@ -1313,6 +1320,8 @@ async function startServer() {
           code:'PAGINATION_PAGE_INVALID'
         });
       }
+
+      await attachAccountFeatureStatuses(async(sql,params)=>(await executeSqlQuery(sql,params))?.results||[],rows,{sqlPrefix:'/* no-cache */ '});
 
       return res.status(200).json({
         data:rows,total,limit,offset,

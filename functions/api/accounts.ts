@@ -1,4 +1,5 @@
 import { normalizeVietnamExpiryForStorage } from '../../src/account-expiry';
+import { attachAccountFeatureStatusesD1 } from '../../src/account-feature-status';
 import { verifyAuthSession, getDynamicSecret, hashPasswordPBKDF2, verifyPassword, getDatabase, checkIsAdmin, checkIsTeacherOrAdmin } from './exam/utils';
 
 export async function onRequestGet(context: any) {
@@ -89,6 +90,7 @@ export async function onRequestGet(context: any) {
               LIMIT 1
             `).bind(accountId, selfId, accountId).first();
             rows = self ? [self] : [];
+            await attachAccountFeatureStatusesD1(db, rows);
             total = rows.length;
             snapshot = rows.length ? String(rows[0].id) : '';
             return new Response(JSON.stringify({
@@ -145,6 +147,8 @@ export async function onRequestGet(context: any) {
                 code: 'PAGINATION_PAGE_INVALID'
             }), { status: 500, headers: corsHeaders });
         }
+
+        await attachAccountFeatureStatusesD1(db, rows);
 
         return new Response(JSON.stringify({
             data: rows,

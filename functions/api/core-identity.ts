@@ -1,4 +1,5 @@
 import { verifyAuthSession, getDynamicSecret, checkIsAdmin, checkIsTeacherOrAdmin, getDatabase } from './exam/utils';
+import { attachAccountFeatureStatusesD1 } from '../../src/account-feature-status';
 
 interface Env {
   NEON_DATABASE_URL?: string;
@@ -100,6 +101,7 @@ async function adminPayload(db: any) {
   ]);
   const users = await attachAssignedClasses(db, (uRes.results || []) as any[]);
   const accounts = (aRes.results || []) as any[];
+  await attachAccountFeatureStatusesD1(db, accounts);
   return {
     role_scope: 'admin',
     users,
@@ -177,6 +179,7 @@ async function teacherPayload(db: any, user: any) {
   selfProfile.assigned_classes = assignments;
   const users = [selfProfile, ...students.filter((x:any)=>String(x.id)!==String(selfProfile.id))];
   const accounts = studentAccounts;
+  await attachAccountFeatureStatusesD1(db, accounts);
   return {
     role_scope:'teacher',
     users,
@@ -354,6 +357,7 @@ async function studentPayload(db: any, user: any) {
   const teachers = await studentTeachers(db, selfProfile);
   const users = [selfProfile];
   const accounts = selfAccount ? [selfAccount] : [];
+  await attachAccountFeatureStatusesD1(db, accounts);
 
   return {
     role_scope: 'student',

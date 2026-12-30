@@ -38,6 +38,21 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.2-ACCOUNTS-PUSH-FACE-COLUMNS` (Thêm cột Thông báo và Khuôn mặt AI trong bảng Quản lý tài khoản)
+- **Phân loại:** `Bổ sung (Feat)`
+- **Mức độ rủi ro:** `P2` (Mở rộng siêu dữ liệu chỉ đọc trên API danh sách tài khoản song song Edge/Node và cập nhật giao diện bảng/thẻ Quản lý tài khoản; giữ nguyên RBAC, tenant isolation và không lộ vector sinh trắc hay push endpoint)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - Tạo helper dùng chung `src/account-feature-status.ts` (`attachAccountFeatureStatuses` / `attachAccountFeatureStatusesD1`) truy vấn theo lô tối đa 250 ID:
+    - Trạng thái **Thông báo** (`push_enabled`, `push_device_count`, `push_web_count`, `push_fcm_count`, `push_last_updated_at`): tra cứu `push_subscriptions` theo cả `user_id` lẫn `account_id` (`row.id` là `account_id`, `row.user_id` là `user_id`), khử trùng theo `endpoint || id`, tuyệt đối không trả về `endpoint` hay `subscription_json`.
+    - Trạng thái **Khuôn mặt AI** (`face_enabled`, `face_updated_at`, `face_last_used_at`): tra cứu siêu dữ liệu `face_biometrics` chỉ theo `account_id = row.id`, tuyệt đối không `SELECT vectors_json`.
+    - Cô lập `try/catch` riêng cho từng bảng để các tenant chưa migrate một trong hai bảng vẫn tải danh sách tài khoản bình thường.
+  - Gắn helper vào cả hai runtime (`functions/api/accounts-page.ts`, `functions/api/accounts.ts`, `functions/api/core-identity.ts` và các route tương ứng trong `server.ts`).
+  - Cập nhật `public/components/tab-accounts.html` thêm 2 cột `Thông báo` và `Khuôn mặt AI` (tổng 10 cột) và cập nhật `renderAccounts()` trong `src/main.js` (cập nhật `colspan="10"`, tái sử dụng `renderUserPushBadge` cho cột Thông báo, thêm `renderAccountFaceBadge` cho cột Khuôn mặt AI, hiển thị cả trên thẻ di động).
+- **Tệp / Module mã nguồn chính liên quan:** `src/account-feature-status.ts`, `functions/api/accounts-page.ts`, `functions/api/accounts.ts`, `functions/api/core-identity.ts`, `server.ts`, `public/components/tab-accounts.html`, `src/main.js`, `tests/accounts-feature-columns.test.mjs`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/main.js` đạt; `npx tsx --test tests/accounts-feature-columns.test.mjs tests/users-push-status-and-columns.test.mjs tests/management-server-pagination.test.mjs tests/face-auth.test.ts` đạt **33/33 pass, 0 fail**; `compile_applet` & `lint_applet` chạy xác minh ngay sau đây.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.1-FACE-LOGIN-SILENT-TOAST` (Ẩn thông báo toast khi đăng nhập thành công)
 - **Phân loại:** `Cập nhật (Update)`
 - **Mức độ rủi ro:** `P3` (Thay đổi cosmetic giao diện, không ảnh hưởng logic xác thực)

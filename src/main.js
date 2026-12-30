@@ -22732,6 +22732,49 @@ CẤU TRÚC JSON:
         }
         window.fetchAllAccountsChunked = fetchAllAccountsChunked;
 
+        function isAccountFaceEnabled(acc) {
+            return Boolean(acc && (acc.face_enabled === true || acc.face_enabled === 1));
+        }
+
+        function formatAccountFeatureDate(rawValue) {
+            const raw = rawValue ? String(rawValue).trim() : '';
+            if (!raw) return '';
+            const dt = new Date(raw);
+            if (Number.isNaN(dt.getTime())) return '';
+            return dt.toLocaleString('vi-VN');
+        }
+
+        function renderAccountPushBadge(acc, linkedUser, compact = false) {
+            const hasAccountPushField = Boolean(acc && Object.prototype.hasOwnProperty.call(acc, 'push_enabled'));
+            const pushSource = hasAccountPushField ? acc : (linkedUser || acc);
+            return renderUserPushBadge(pushSource, compact);
+        }
+
+        function renderAccountFaceBadge(acc, compact = false) {
+            const enabled = isAccountFaceEnabled(acc);
+            if (enabled) {
+                const updatedText = formatAccountFeatureDate(acc?.face_updated_at);
+                const lastUsedText = formatAccountFeatureDate(acc?.face_last_used_at);
+                const detailParts = [
+                    'Đã bật đăng nhập bằng khuôn mặt AI',
+                    updatedText ? `Đăng ký/Cập nhật: ${updatedText}` : '',
+                    lastUsedText ? `Dùng gần nhất: ${lastUsedText}` : ''
+                ].filter(Boolean);
+                const titleAttr = escapeHTML(detailParts.join(' • '));
+                return `
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${compact ? 'text-[10px]' : 'text-[11px]'} font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap" title="${titleAttr}">
+                        Đã bật
+                    </span>
+                `;
+            }
+
+            return `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${compact ? 'text-[10px]' : 'text-[11px]'} font-semibold bg-gray-100 text-gray-500 border border-gray-200 whitespace-nowrap" title="Tài khoản chưa đăng ký nhận diện khuôn mặt AI">
+                    Chưa bật
+                </span>
+            `;
+        }
+
         async function renderAccounts() {
             const tbody = document.getElementById('accounts-table-body');
             const cardContainer = document.getElementById('accounts-card-container');
@@ -22783,7 +22826,7 @@ CẤU TRÚC JSON:
                         : (count > 0 
                             ? `⏳ Đang tải dữ liệu tài khoản theo từng đợt... (Đợt ${page}: Đã tải ${count.toLocaleString('vi-VN')} tài khoản)`
                             : `⏳ Đang tải danh sách tài khoản từ CSDL...`);
-                    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="text-center py-8 text-purple-600 font-medium">${msg}</td></tr>`;
+                    if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-purple-600 font-medium">${msg}</td></tr>`;
                     if (cardContainer) cardContainer.innerHTML = `<div class="text-center py-8 text-purple-600 font-medium">${msg}</div>`;
                     if (countDisplay) countDisplay.textContent = count > 0 ? `Đang tải: ${count.toLocaleString('vi-VN')}...` : 'Đang tải...';
                 };
@@ -22803,7 +22846,7 @@ CẤU TRÚC JSON:
                 } catch (e) {
                      console.error('Error on-demand verified pagination loading accounts:', e);
                      accountsLoaded = false;
-                     if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center py-8 text-red-500">❌ Không thể xác nhận đã tải đầy đủ tài khoản. Vui lòng thử lại.</td></tr>';
+                     if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center py-8 text-red-500">❌ Không thể xác nhận đã tải đầy đủ tài khoản. Vui lòng thử lại.</td></tr>';
                      if (cardContainer) cardContainer.innerHTML = '<div class="text-center py-8 text-red-500">❌ Không thể xác nhận đã tải đầy đủ tài khoản. Vui lòng thử lại.</div>';
                      showToast('Không thể tải đầy đủ tài khoản theo phân trang an toàn: ' + (e?.message || ''), 'error');
                      return;
@@ -22891,7 +22934,7 @@ CẤU TRÚC JSON:
             if (filteredAccounts.length === 0) {
                 const hasActiveFilter = Boolean(searchTerm || audienceFilter || unitFilter || classFilter);
                 const emptyMsg = hasActiveFilter ? 'Không tìm thấy tài khoản nào khớp với bộ lọc' : 'Chưa có tài khoản nào';
-                if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="text-center py-8 text-gray-500">${emptyMsg}</td></tr>`;
+                if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="text-center py-8 text-gray-500">${emptyMsg}</td></tr>`;
                 if (cardContainer) cardContainer.innerHTML = `<div class="text-center py-8 text-gray-500">${emptyMsg}</div>`;
                 renderAccountsPagination(0, window.accountsPageSize, 0, 1);
                 window.updateSelectedAccountsUI();
@@ -22987,6 +23030,12 @@ CẤU TRÚC JSON:
                             <span class="px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-bold border whitespace-nowrap shrink-0 inline-block ${statusClass}">${statusText}</span>
                         </td>
                         <td class="p-4 ${expiryClass} text-xs font-medium whitespace-nowrap">${expiryText}</td>
+                        <td class="p-3.5 text-center whitespace-nowrap">
+                            ${renderAccountPushBadge(acc, linkedUser, false)}
+                        </td>
+                        <td class="p-3.5 text-center whitespace-nowrap">
+                            ${renderAccountFaceBadge(acc, false)}
+                        </td>
                         <td class="p-4 text-center whitespace-nowrap">
                             <div class="flex items-center justify-center gap-1">
                                 <button type="button" onclick="window.editAccount('${acc.id}')" class="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg transition cursor-pointer" title="Sửa tài khoản / Đổi mật khẩu">
@@ -23099,7 +23148,19 @@ CẤU TRÚC JSON:
                                 ` : ''}
                             </div>
 
-                            <!-- Hàng 4: Ngày hết hạn -->
+                            <!-- Hàng 4: Trạng thái Thông báo & Khuôn mặt AI -->
+                            <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 bg-gray-50/70 rounded-xl border border-gray-200/70 text-[10px]">
+                                <div class="flex items-center gap-1.5">
+                                    <span class="font-semibold text-gray-600">Thông báo:</span>
+                                    ${renderAccountPushBadge(acc, linkedUser, true)}
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <span class="font-semibold text-gray-600">Khuôn mặt AI:</span>
+                                    ${renderAccountFaceBadge(acc, true)}
+                                </div>
+                            </div>
+
+                            <!-- Hàng 5: Ngày hết hạn -->
                             <div class="flex items-center justify-between text-[10px] text-gray-500 pt-1 border-t border-gray-100">
                                 <span>Hạn sử dụng: <strong class="${expiryClass}">${expiryText}</strong></span>
                                 <span class="text-gray-400">Tạo: ${acc.created_at ? new Date(acc.created_at).toLocaleDateString('vi-VN') : ''}</span>
