@@ -52,8 +52,10 @@ const PASSIVE_MIN_SPAN_MS = 105;
 const PASSIVE_TARGET_SPAN_MS = 180;
 const PASSIVE_MIN_PROBE_GAP_MS = 55;
 const CHALLENGE_PREFETCH_TTL_MS = 60_000;
-const ENROLL_PASSIVE_MIN_SPAN_MS = 180;
-const ENROLL_PASSIVE_MIN_PROBE_GAP_MS = 95;
+const ENROLL_TARGET_SAMPLES = 5;
+const ENROLL_PASSIVE_WINDOW_MAX_MS = 3_200;
+const ENROLL_PASSIVE_MIN_SPAN_MS = 450;
+const ENROLL_PASSIVE_MIN_PROBE_GAP_MS = 115;
 const ENROLL_PASSIVE_MIN_MOTION = 0.22;
 const ENROLL_PASSIVE_MIN_LUMA_STD = 9.0;
 const ENROLL_PASSIVE_MAX_CLIPPED = 0.20;
@@ -227,7 +229,7 @@ function createModalShell({ title, subtitle, mode }) {
         <div id="face-ai-progress-wrap" class="${mode === 'enroll' ? '' : 'hidden'} space-y-1.5">
           <div class="flex justify-between text-xs font-bold text-slate-600">
             <span>Tiến độ thu thập mẫu</span>
-            <span id="face-ai-progress-label">0 / 3</span>
+            <span id="face-ai-progress-label">0 / ${ENROLL_TARGET_SAMPLES}</span>
           </div>
           <div class="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
             <div id="face-ai-progress-bar" class="h-full bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
@@ -426,7 +428,7 @@ function maxArray(values) {
 /**
  * Mở hộp thoại ĐĂNG KÝ KHUÔN MẶT
  * - Dùng chung nền tảng tốc độ cao của đăng nhập (Direct 150×150 ROI Blit + Composite 96×48 Sampler + Prefetch Challenge).
- * - Tầng 1 Instant Passive Fast-Pass: trích xuất trực tiếp 3 mẫu siêu nét song song ngay khi nhìn thẳng (0s chờ pha 2, không bắt nháy mắt)
+ * - Tầng 1 Instant Passive Fast-Pass: trích xuất trực tiếp 5 mẫu siêu nét song song ngay khi nhìn thẳng (0s chờ pha 2, không bắt nháy mắt)
  *   khi ánh sáng, độ nét, độ tương phản 3D và vi chuyển động tự nhiên đạt chuẩn siêu chặt.
  * - Tầng 2 Blink Fallback tự động: giữ nguyên camera & mẫu đã lấy nếu điều kiện ánh sáng biên/nghi ảnh phẳng, chuyển mượt sang nháy mắt 1 lần
  *   (kèm trích xuất nền Mẫu 1 & Mẫu 2 ngay trong lúc chờ).
@@ -507,7 +509,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     scanning = true;
     startBtn.disabled = true;
     setError('');
-    if (progressLabel) progressLabel.textContent = '0 / 3';
+    if (progressLabel) progressLabel.textContent = `0 / ${ENROLL_TARGET_SAMPLES}`;
     if (progressBar) progressBar.style.width = '0%';
 
     try {
@@ -531,17 +533,9 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
       }
 
       // Lưu ảnh vuông crop & ROI 150×150 để dự phòng cho nhánh nháy mắt (Tầng 2).
-      const sampleCanvases = [
-        document.createElement('canvas'),
-        document.createElement('canvas'),
-        document.createElement('canvas')
-      ];
-      const roiCanvases = [
-        document.createElement('canvas'),
-        document.createElement('canvas'),
-        document.createElement('canvas')
-      ];
-      const sampleMeta = [null, null, null]; // { hasRoi, quality }
+      const sampleCanvases = Array.from({ length: ENROLL_TARGET_SAMPLES }, () => document.createElement('canvas'));
+      const roiCanvases = Array.from({ length: ENROLL_TARGET_SAMPLES }, () => document.createElement('canvas'));
+      const sampleMeta = Array(ENROLL_TARGET_SAMPLES).fill(null); // { hasRoi, quality }
       let enrollExtractBusy = false;
       let preSample1Promise = null;
       let preSample1CaptureId = 0;
@@ -560,9 +554,9 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         let finished = false;
         let faceLostFrames = 0;
         let sample1Ear = 0.25;
-        let sample2CapturedAtMs = 0;
-        let sample2VideoTime = -1;
-        let bestSample3Quality = -Infinity;
+        let lastTailCaptureMs = 0;
+        let lastTailVideoTime = -1;
+        let bestTailSampleQuality = -Infinity;
 
         // Dữ liệu Tầng 1 Passive Fast-Pass (siết ngưỡng cao hơn đăng nhập vì ghi mẫu chuẩn vĩnh viễn)
         let passiveStartMs = 0;
@@ -596,8 +590,8 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
         const updateProgress = (count) => {
           capturedCount = count;
-          if (progressLabel) progressLabel.textContent = `${count} / 3`;
-          if (progressBar) progressBar.style.width = `${Math.round((count / 3) * 100)}%`;
+          if (progressLabel) progressLabel.textContent = `${count} / ${ENROLL_TARGET_SAMPLES}`;
+          if (progressBar) progressBar.style.width = `${Math.round((count / ENROLL_TARGET_SAMPLES) * 100)}%`;
         };
 
         const resetPassiveState = () => {
@@ -620,12 +614,10 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
           preSample1Promise = null;
           preSample2CaptureId += 1;
           preSample2Promise = null;
-          sample2CapturedAtMs = 0;
-          sample2VideoTime = -1;
-          bestSample3Quality = -Infinity;
-          sampleMeta[0] = null;
-          sampleMeta[1] = null;
-          sampleMeta[2] = null;
+          lastTailCaptureMs = 0;
+          lastTailVideoTime = -1;
+          bestTailSampleQuality = -Infinity;
+          sampleMeta.fill(null);
           updateProgress(0);
         };
 
@@ -767,7 +759,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                         yaw: pose.yaw,
                         faceWidthRatio: pose.faceWidthRatio
                       });
-                      const slot = Math.min(capturedCount, 2);
+                      const slot = Math.min(capturedCount, ENROLL_TARGET_SAMPLES - 1);
 
                       if (enrollPhase === 'passive') {
                         if (!passiveStartMs) passiveStartMs = nowMs;
@@ -796,11 +788,12 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           );
                           sampleMeta[1] = { hasRoi, quality };
                           updateProgress(2);
-                          sample2CapturedAtMs = nowMs;
-                          sample2VideoTime = videoEl.currentTime;
+                          lastTailCaptureMs = nowMs;
+                          lastTailVideoTime = videoEl.currentTime;
+                          bestTailSampleQuality = -Infinity;
                           enrollPhase = 'blink';
                           startPreExtractSample2(det.box, det.alignedBox);
-                          setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
+                          setStatus(`Đã lấy mẫu 2/${ENROLL_TARGET_SAMPLES} — Giữ nguyên giây lát...`, 'Nhìn thẳng để hoàn tất các mẫu còn lại.', 'emerald');
                         } else {
                           // Trích xuất trực tiếp bằng 68 điểm mốc đầy đủ (fallback TinyLandmark68) trên khung hình sắc nét, thẳng đầu
                           const sharpFrontalFrame =
@@ -815,17 +808,17 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                               ? passiveProbes[passiveProbes.length - 1].ts - passiveProbes[0].ts
                               : 0;
                           const needsMoreSpan =
-                            passiveProbes.length >= 3 && currentProbeSpan < ENROLL_PASSIVE_MIN_SPAN_MS;
+                            passiveProbes.length >= ENROLL_TARGET_SAMPLES && currentProbeSpan < ENROLL_PASSIVE_MIN_SPAN_MS;
                           if (
                             sharpFrontalFrame &&
-                            (passiveProbes.length < 3 || needsMoreSpan) &&
+                            (passiveProbes.length < ENROLL_TARGET_SAMPLES || needsMoreSpan) &&
                             nowMs - lastPassiveExtractMs >= ENROLL_PASSIVE_MIN_PROBE_GAP_MS
                           ) {
                             lastPassiveExtractMs = nowMs;
                             const ext = await extractDescriptorWithFullLandmarks(videoEl, det.box, det.alignedBox).catch(() => null);
                             if (finished || isModalStale()) return;
                             if (ext?.descriptor) {
-                              const compareAgainst = needsMoreSpan ? passiveProbes.slice(0, 2) : passiveProbes;
+                              const compareAgainst = needsMoreSpan ? passiveProbes.slice(0, ENROLL_TARGET_SAMPLES - 1) : passiveProbes;
                               const tooSimilar = compareAgainst.some((p) => normalizedEuclidean(p.descriptor, ext.descriptor) < 0.0005);
                               const inconsistent = compareAgainst.some((p) => normalizedEuclidean(p.descriptor, ext.descriptor) > 0.42);
                               if (inconsistent) {
@@ -855,7 +848,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                                     ts: nowMs
                                   });
                                 }
-                                updateProgress(Math.min(2, passiveProbes.length));
+                                updateProgress(Math.min(ENROLL_TARGET_SAMPLES - 1, passiveProbes.length));
                               }
                             }
                           }
@@ -869,34 +862,34 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           const avgLumaStd = avgArray(passiveLumaStd);
                           const recentClipped = maxArray(passiveClipped.slice(-3));
                           const passiveReady =
-                            passiveProbes.length >= 3 &&
+                            passiveProbes.length >= ENROLL_TARGET_SAMPLES &&
                             probeSpan >= ENROLL_PASSIVE_MIN_SPAN_MS &&
                             avgMotion >= ENROLL_PASSIVE_MIN_MOTION &&
                             avgLumaStd >= ENROLL_PASSIVE_MIN_LUMA_STD &&
                             recentClipped <= ENROLL_PASSIVE_MAX_CLIPPED;
 
                           if (passiveReady) {
-                            fastPassVectors = passiveProbes.slice(0, 3).map((p) => p.descriptor);
-                            updateProgress(3);
+                            fastPassVectors = passiveProbes.slice(0, ENROLL_TARGET_SAMPLES).map((p) => p.descriptor);
+                            updateProgress(ENROLL_TARGET_SAMPLES);
                             finish();
                             return;
-                          } else if (elapsedPassive >= PASSIVE_WINDOW_MAX_MS) {
+                          } else if (elapsedPassive >= ENROLL_PASSIVE_WINDOW_MAX_MS) {
                             // Điều kiện ánh sáng biên / vi chuyển động thấp -> chuyển mượt sang nháy mắt 1 lần trên cùng stream camera
                             enrollPhase = 'blink';
                             blinkTracker.reset();
                             if (promoteBestPassiveAsSample1()) {
                               setStatus(
-                                'Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần',
+                                `Đã lấy mẫu 1/${ENROLL_TARGET_SAMPLES} — Hãy NHÁY MẮT 1 lần`,
                                 'Nhìn thẳng và chớp mắt tự nhiên (không cần lắc đầu).',
                                 'amber'
                               );
                             } else {
                               setStatus('Đang căn chỉnh khuôn mặt...', 'Nhìn thẳng vào camera trong giây lát.', 'emerald');
                             }
-                          } else if (passiveProbes.length >= 3) {
+                          } else if (passiveProbes.length >= ENROLL_TARGET_SAMPLES) {
                             setStatus('Đang xác thực người thật...', 'Nhìn thẳng hoặc chớp mắt tự nhiên để hoàn tất.', 'emerald');
                           } else {
-                            setStatus('Đang quét nhanh khuôn mặt...', 'Nhìn thẳng vào camera trong giây lát.', 'emerald');
+                            setStatus('Đang quét nhanh khuôn mặt...', `Nhìn thẳng vào camera trong giây lát (${passiveProbes.length}/${ENROLL_TARGET_SAMPLES}).`, 'emerald');
                           }
                         }
                       } else if (capturedCount === 0) {
@@ -918,7 +911,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           updateProgress(1);
                           startPreExtractSample1(det.box, det.alignedBox);
                           setStatus(
-                            'Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần',
+                            `Đã lấy mẫu 1/${ENROLL_TARGET_SAMPLES} — Hãy NHÁY MẮT 1 lần`,
                             'Nhìn thẳng và chớp mắt tự nhiên (không cần lắc đầu).',
                             'amber'
                           );
@@ -943,34 +936,46 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           );
                           sampleMeta[1] = { hasRoi, quality };
                           updateProgress(2);
-                          sample2CapturedAtMs = nowMs;
-                          sample2VideoTime = videoEl.currentTime;
+                          lastTailCaptureMs = nowMs;
+                          lastTailVideoTime = videoEl.currentTime;
+                          bestTailSampleQuality = -Infinity;
                           startPreExtractSample2(det.box, det.alignedBox);
-                          setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
+                          setStatus(`Đã lấy mẫu 2/${ENROLL_TARGET_SAMPLES} — Giữ nguyên giây lát...`, 'Nhìn thẳng để hoàn tất các mẫu còn lại.', 'emerald');
                         } else {
                           setStatus(
-                            'Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần',
+                            `Đã lấy mẫu 1/${ENROLL_TARGET_SAMPLES} — Hãy NHÁY MẮT 1 lần`,
                             'Nhìn thẳng và chớp mắt tự nhiên (không cần lắc đầu).',
                             'amber'
                           );
                         }
                       } else {
-                        const elapsedSinceSample2 = nowMs - sample2CapturedAtMs;
-                        const hasNewFrame = videoEl.currentTime !== sample2VideoTime || elapsedSinceSample2 >= 220;
-                        const eyesCleanlyOpen = ear >= Math.max(0.15, sample1Ear * 0.85) || elapsedSinceSample2 >= 450;
-                        if (quality >= bestSample3Quality || !sampleMeta[slot]) {
-                          bestSample3Quality = quality;
-                          captureFaceCropSquare(videoEl, det.box, sampleCanvases[2], FACE_CROP_SIZE);
+                        const elapsedSincePrev = nowMs - lastTailCaptureMs;
+                        const hasNewFrame = videoEl.currentTime !== lastTailVideoTime || elapsedSincePrev >= 220;
+                        const eyesCleanlyOpen = ear >= Math.max(0.15, sample1Ear * 0.85) || elapsedSincePrev >= 450;
+                        if (quality >= bestTailSampleQuality || !sampleMeta[slot]) {
+                          bestTailSampleQuality = quality;
+                          captureFaceCropSquare(videoEl, det.box, sampleCanvases[slot], FACE_CROP_SIZE);
                           const hasRoi = Boolean(
                             det.alignedBox &&
-                            blitAlignedBoxToSquareCanvas(videoEl, det.alignedBox, roiCanvases[2], FACE_DESCRIPTOR_ROI_SIZE)
+                            blitAlignedBoxToSquareCanvas(videoEl, det.alignedBox, roiCanvases[slot], FACE_DESCRIPTOR_ROI_SIZE)
                           );
-                          sampleMeta[2] = { hasRoi, quality };
+                          sampleMeta[slot] = { hasRoi, quality };
                         }
-                        if (elapsedSinceSample2 >= 140 && hasNewFrame && eyesCleanlyOpen && sampleMeta[2]) {
-                          updateProgress(3);
-                          finish();
-                          return;
+                        if (elapsedSincePrev >= 120 && hasNewFrame && eyesCleanlyOpen && sampleMeta[slot]) {
+                          const nextCount = slot + 1;
+                          updateProgress(nextCount);
+                          if (nextCount >= ENROLL_TARGET_SAMPLES) {
+                            finish();
+                            return;
+                          }
+                          bestTailSampleQuality = -Infinity;
+                          lastTailCaptureMs = nowMs;
+                          lastTailVideoTime = videoEl.currentTime;
+                          setStatus(
+                            `Đã lấy mẫu ${nextCount}/${ENROLL_TARGET_SAMPLES} — Giữ nguyên giây lát...`,
+                            'Nhìn thẳng để hoàn tất các mẫu còn lại.',
+                            'emerald'
+                          );
                         }
                       }
                     }
@@ -995,13 +1000,13 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
       if (isModalStale()) return;
 
-      // Pha 2: Nếu Fast-Pass Tầng 1 đã đủ 3 vector chuẩn sắc nét -> gửi ngay (0ms chờ)!
+      // Pha 2: Nếu Fast-Pass Tầng 1 đã đủ ENROLL_TARGET_SAMPLES vector chuẩn sắc nét -> gửi ngay (0ms chờ)!
       // Ngược lại (Tầng 2 nháy mắt): tái sử dụng Mẫu 1/2 đã trích xuất nền, chỉ fallback cho mẫu còn thiếu.
       let capturedVectors = [];
-      if (Array.isArray(fastPassVectors) && fastPassVectors.length === 3) {
+      if (Array.isArray(fastPassVectors) && fastPassVectors.length === ENROLL_TARGET_SAMPLES) {
         capturedVectors = fastPassVectors;
       } else {
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < ENROLL_TARGET_SAMPLES; i++) {
           if (isModalStale()) return;
           const pendingPreExtract =
             i === 0 ? preSample1Promise : i === 1 ? preSample2Promise : null;
@@ -1012,7 +1017,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
           }
 
           if (!extracted) {
-            setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3...`);
+            setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/${ENROLL_TARGET_SAMPLES}...`);
             setStatus('Đang xử lý khuôn mặt AI...', 'Vui lòng chờ giây lát.');
             await new Promise((r) => setTimeout(r, 10));
             if (isModalStale()) return;
@@ -1020,7 +1025,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
           const onFallback = () => {
             if (!isModalStale()) {
-              setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
+              setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/${ENROLL_TARGET_SAMPLES} (tối ưu)...`);
             }
           };
           let triedStandardFull = false;
@@ -1063,7 +1068,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             });
           }
           if (!extracted) {
-            throw new Error(`Mẫu ${i + 1}/3 chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
+            throw new Error(`Mẫu ${i + 1}/${ENROLL_TARGET_SAMPLES} chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
           }
           const tooSimilarToPrev = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) < 0.0005);
           const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);

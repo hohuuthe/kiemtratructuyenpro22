@@ -256,6 +256,44 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
     )?.accountId,
     'acc-other-3'
   );
+
+  // 5-sample enrollment is accepted and requires majority (3/5) matching samples to flag duplicate
+  const s4 = perturbVector(base, 0.014, 3);
+  const s5 = perturbVector(base, 0.016, 4);
+  const ok5 = validateEnrollmentVectors([s1, s2, s3, s4, s5], []);
+  assert.equal(ok5.valid, true);
+  assert.equal(ok5.vectors?.length, 5);
+
+  const sample355 = (() => {
+    const cos = 1 - (0.355 * 0.355) / 2;
+    const sin = Math.sqrt(1 - cos * cos);
+    return normalizeFaceVectorL2(base.map((x, i) => cos * x + sin * pureOrtho[i]), 5);
+  })();
+  // Only 2/5 samples dip below 0.34 while 3/5 stay at ~0.355 -> must NOT falsely reject under majority (3/5) rule
+  const twoOutOfFiveClose = [
+    s1,
+    s2,
+    sample355,
+    perturbVector(sample355, 0.005, 51),
+    perturbVector(sample355, 0.006, 52)
+  ];
+  assert.equal(
+    findDuplicateFaceOwner(
+      twoOutOfFiveClose,
+      [{ accountId: 'acc-other-5-majority', role: 'user', vectors: [base, perturbVector(base, 0.008, 1), perturbVector(base, 0.01, 2)] }]
+    ),
+    null,
+    'only 2/5 close samples must not trigger duplicate rejection under 3/5 majority rule'
+  );
+
+  // Genuine 5-sample same-person duplicate MUST still be blocked
+  assert.equal(
+    findDuplicateFaceOwner(
+      [s1, s2, s3, s4, s5],
+      [{ accountId: 'acc-other-5-clone', role: 'user', vectors: [samePersonShift, perturbVector(samePersonShift, 0.01, 8), perturbVector(samePersonShift, 0.012, 9)] }]
+    )?.accountId,
+    'acc-other-5-clone'
+  );
 });
 
 test('verifyFaceVectorPair: verifies 5-layer checks, 1:N margin, and 1:1 bypass of margin', () => {
@@ -439,7 +477,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('sampleCanvases'), 'Enroll must capture frames before running sequential ResNet-34');
   assert.ok(uiJs.includes('preSample1Promise'), 'Enroll must speculatively pre-extract Sample 1 while waiting for blink');
   assert.ok(uiJs.includes('preSample1CaptureId'), 'Enroll must invalidate stale pre-capture token on reset');
-  assert.ok(uiJs.includes('Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần'), 'Enroll must prompt natural blink instead of head turn');
+  assert.ok(uiJs.includes('Đã lấy mẫu 1/${ENROLL_TARGET_SAMPLES} — Hãy NHÁY MẮT 1 lần'), 'Enroll must prompt natural blink instead of head turn');
   assert.ok(uiJs.includes('createCompositeFaceSampler'));
   assert.ok(uiJs.includes('extractDescriptorFromAlignedBox'));
   assert.ok(uiJs.includes('blitAlignedBoxToSquareCanvas'));
@@ -472,17 +510,24 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('openFrontCamera(videoEl, runToken)'));
   const passiveGapMatch = uiJs.match(/const PASSIVE_MIN_PROBE_GAP_MS\s*=\s*(\d+)/);
   const passiveSpanMatch = uiJs.match(/const PASSIVE_MIN_SPAN_MS\s*=\s*(\d+)/);
+  const enrollTargetMatch = uiJs.match(/const ENROLL_TARGET_SAMPLES\s*=\s*(\d+)/);
   const enrollGapMatch = uiJs.match(/const ENROLL_PASSIVE_MIN_PROBE_GAP_MS\s*=\s*(\d+)/);
   const enrollSpanMatch = uiJs.match(/const ENROLL_PASSIVE_MIN_SPAN_MS\s*=\s*(\d+)/);
   assert.ok(passiveGapMatch && passiveSpanMatch && Number(passiveGapMatch[1]) * 2 >= Number(passiveSpanMatch[1]), 'Login passive gap must allow 3 probes to reach min span at any FPS');
-  assert.ok(enrollGapMatch && enrollSpanMatch && Number(enrollGapMatch[1]) * 2 >= Number(enrollSpanMatch[1]), 'Enroll passive gap must allow 3 probes to reach min span at any FPS');
+  assert.ok(enrollTargetMatch && Number(enrollTargetMatch[1]) === 5, 'Enroll target sample count must be 5');
+  assert.ok(
+    enrollGapMatch &&
+      enrollSpanMatch &&
+      Number(enrollGapMatch[1]) * (Number(enrollTargetMatch[1]) - 1) >= Number(enrollSpanMatch[1]),
+    'Enroll passive gap must allow 5 evenly spaced probes to reach min span without extra extraction'
+  );
   assert.ok(uiJs.includes('scoreFaceFrameQuality'));
   assert.ok(uiJs.includes('loginRes.status === 428'));
   assert.ok(uiJs.includes('nextChallenge'));
   assert.equal(uiJs.includes('xoay mặt sang trái'), false, 'Enroll must not require turning head left');
   assert.equal(uiJs.includes('xoay mặt sang phải'), false, 'Enroll must not require turning head right');
   assert.equal(uiJs.includes('xoay nhẹ đầu'), false, 'Enroll error messages must not tell user to turn head');
-  assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/3...'), 'Enroll must show live per-sample analysis progress');
+  assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/${ENROLL_TARGET_SAMPLES}...'), 'Enroll must show live per-sample analysis progress');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
 

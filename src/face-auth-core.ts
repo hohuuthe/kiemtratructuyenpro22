@@ -484,7 +484,11 @@ export function findDuplicateFaceOwner(
   if (!Array.isArray(newVectors) || newVectors.length === 0) return null;
   const newCentroid =
     newVectors.length >= 2 ? computeHuberFaceCentroid128(newVectors, 5) : normalizeFaceVectorL2(newVectors[0], 5);
-  const minRequiredMatches = Math.min(2, newVectors.length);
+  // 1->1, 2->2, 3->2 (giữ tương thích cũ), 4->3, 5->3 (đa số nghiêm ngặt để 2 mẫu nhiễu không gây báo trùng oan)
+  const minRequiredMatches =
+    newVectors.length >= 4
+      ? Math.ceil(newVectors.length * 0.6)
+      : Math.min(2, newVectors.length);
   const maxAllowedBestDist = FACE_ENROLL_DUPLICATE_ACCOUNT_MAX + FACE_ENROLL_DUPLICATE_MAX_BEST_SPREAD;
   let closest: {
     accountId: string;

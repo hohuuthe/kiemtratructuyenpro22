@@ -38,6 +38,17 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-30] — Phiên bản / Mốc: `v1.0.41-FACE-ENROLL-5-SAMPLES` (Nâng số mẫu đăng ký khuôn mặt AI từ 3 lên 5 mẫu)
+- **Phân loại:** `Cập nhật (Update)`
+- **Mức độ rủi ro:** `P0` (Điều chỉnh quy trình thu thập mẫu sinh trắc và ngưỡng đa số chống trùng phía server; giữ tương thích ngược hoàn toàn với tài khoản 3 mẫu cũ và giới hạn API `3..5`)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - `src/face-auth-ui.js`: Gom hằng số `ENROLL_TARGET_SAMPLES = 5`, mở rộng mảng `sampleCanvases` / `roiCanvases` / `sampleMeta`, thanh tiến độ `0 / 5`, luồng quét nhanh Fast-Pass (tăng `ENROLL_PASSIVE_MIN_SPAN_MS` từ `180ms` lên `450ms` và cửa sổ `ENROLL_PASSIVE_WINDOW_MAX_MS = 3200ms` để 5 mẫu có độ biến thiên tự nhiên mà không rớt sớm sang nháy mắt), tổng quát hóa vòng chụp đuôi cho các mẫu `3, 4, 5` trong nhánh dự phòng nháy mắt và vòng trích xuất Pha 2.
+  - `src/face-auth-core.ts`: Nâng `minRequiredMatches` trong `findDuplicateFaceOwner` theo tỷ lệ đa số nghiêm ngặt (`Math.ceil(len * 0.6)` khi `len >= 4`, tức **3/5** mẫu khớp chặt), giữ nguyên **2/3** cho dữ liệu 3 mẫu cũ.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`, `src/face-auth-core.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-ui.js`, `npx tsx --test tests/face-auth.test.ts`, `compile_applet` & `lint_applet` chạy xác minh ngay sau đây.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.3-FACE-ENROLL-REMOVE-CONSENT-CHECKBOX` (Bỏ ô tích "Tôi đồng ý lưu vector" trong form đăng ký khuôn mặt AI)
 - **Phân loại:** `Cập nhật (Update)`
 - **Mức độ rủi ro:** `P3` (Điều chỉnh UI form đăng ký khuôn mặt AI; giữ nguyên payload `consent: true` và ràng buộc `consent_at` phía server)

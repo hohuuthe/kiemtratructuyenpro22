@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.40.2-ACCOUNTS-PUSH-FACE-COLUMNS` (Thêm 2 cột trạng thái `Thông báo` và `Khuôn mặt AI` vào bảng & thẻ Quản lý tài khoản, đồng bộ cả Edge `functions/api/*` lẫn Express `server.ts`, tra cứu siêu dữ liệu không lộ vector/endpoint và fallback an toàn khi tenant chưa migrate bảng) |
+| **Phiên bản hồ sơ** | `v1.0.41-FACE-ENROLL-5-SAMPLES` (Nâng số mẫu đăng ký khuôn mặt AI từ 3 lên 5 mẫu trên cả luồng quét nhanh Fast-Pass lẫn nhánh dự phòng nháy mắt, giãn khoảng cách lấy mẫu `115ms` / tổng tối thiểu `450ms` không dư lượt trích xuất, và nâng ngưỡng chống trùng phía server lên đa số nghiêm ngặt `3/5` mẫu) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |
