@@ -2177,7 +2177,7 @@ Trả về kết quả dưới dạng JSON Array, mỗi phần tử tương ứn
             }
             if (Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1 || currentUser?.role === 'admin') {
                 void window.refreshMyFaceStatus?.();
-                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.({ includeMediaPipe: true })).catch(() => {});
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
             }
         }
 
@@ -2691,7 +2691,7 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                     : 'py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer text-gray-600 hover:text-indigo-700';
             }
             if (isFace && Number(appSettings?.faceLoginEnabled || appSettings?.face_login_enabled || 0) === 1) {
-                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.({ includeMediaPipe: true })).catch(() => {});
+                import('./face-auth-client.js').then((m) => m.preloadFaceModels?.()).catch(() => {});
                 const curUsername = String(document.getElementById('login-username')?.value || '').trim();
                 import('./face-auth-ui.js').then((m) => m.prefetchFaceLoginChallenge?.(curUsername)).catch(() => {});
             }
@@ -2769,6 +2769,9 @@ if (err && err.message && err.message.includes("is not valid JSON")) {
                         ? 'Chưa đăng ký (Admin dùng 1:1 với tên đăng nhập).'
                         : 'Chưa đăng ký khuôn mặt.';
                     removeBtn?.classList.add('hidden');
+                    if (!document.getElementById('face-ai-modal-overlay')) {
+                        import('./face-auth-ui.js').then((m) => m.prefetchFaceEnrollChallenge?.(token)).catch(() => {});
+                    }
                 }
             } catch {
                 statusEl.textContent = 'Không kiểm tra được trạng thái.';

@@ -47,10 +47,19 @@ const MIN_BRIGHTNESS_LUMA = 28;
 const PASSIVE_WINDOW_MAX_MS = 2_200;
 const PASSIVE_MIN_SPAN_MS = 105;
 const PASSIVE_TARGET_SPAN_MS = 180;
-const PASSIVE_MIN_PROBE_GAP_MS = 45;
+const PASSIVE_MIN_PROBE_GAP_MS = 55;
 const CHALLENGE_PREFETCH_TTL_MS = 60_000;
+const ENROLL_PASSIVE_MIN_SPAN_MS = 180;
+const ENROLL_PASSIVE_MIN_PROBE_GAP_MS = 95;
+const ENROLL_PASSIVE_MIN_MOTION = 0.22;
+const ENROLL_PASSIVE_MIN_LUMA_STD = 9.0;
+const ENROLL_PASSIVE_MAX_CLIPPED = 0.20;
+const ENROLL_PASSIVE_MAX_YAW = 0.24;
+const ENROLL_PASSIVE_MIN_SCORE = 0.52;
+const ENROLL_MAX_PASSIVE_OUTLIER_STREAK = 3;
 
 let prefetchedLoginChallenge = null; // { username, fetchedAtMs, promise }
+let prefetchedEnrollChallenge = null; // { token, fetchedAtMs, promise }
 let activeVisibilityHandler = null;
 let activeKeydownHandler = null;
 let previousBodyOverflow = null;
@@ -89,6 +98,49 @@ function consumePrefetchedLoginChallenge(username = '') {
     Date.now() - entry.fetchedAtMs < CHALLENGE_PREFETCH_TTL_MS
   ) {
     return entry.promise;
+  }
+  return null;
+}
+
+/**
+ * Chủ động tải trước challenge đăng ký khi người dùng chưa đăng ký mở mục Tài khoản để giảm 1 RTT.
+ */
+export function prefetchFaceEnrollChallenge(token = '') {
+  if (typeof fetch !== 'function') return;
+  const trimmed = String(token || '').trim();
+  if (!trimmed) return;
+  const now = Date.now();
+  if (
+    prefetchedEnrollChallenge &&
+    prefetchedEnrollChallenge.token === trimmed &&
+    now - prefetchedEnrollChallenge.fetchedAtMs < CHALLENGE_PREFETCH_TTL_MS
+  ) {
+    return;
+  }
+  const promise = fetch('/api/face/challenge', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + trimmed
+    },
+    body: JSON.stringify({ purpose: 'enroll' })
+  })
+    .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
+    .catch(() => null);
+  prefetchedEnrollChallenge = { token: trimmed, fetchedAtMs: now, promise };
+}
+
+function consumePrefetchedEnrollChallenge(token = '') {
+  const trimmed = String(token || '').trim();
+  if (!prefetchedEnrollChallenge) return null;
+  const entry = prefetchedEnrollChallenge;
+  prefetchedEnrollChallenge = null;
+  if (
+    trimmed &&
+    entry.token === trimmed &&
+    Date.now() - entry.fetchedAtMs < CHALLENGE_PREFETCH_TTL_MS
+  ) {
+    return { promise: entry.promise, fetchedAtMs: entry.fetchedAtMs };
   }
   return null;
 }
@@ -305,7 +357,9 @@ function createModalShell({ title, subtitle, mode }) {
   return { overlay, setStatus, setError, setLoaderVisible, setLoaderProgress };
 }
 
-async function openFrontCamera(videoEl) {
+async function openFrontCamera(videoEl, expectedRunToken) {
+  const isCancelled = () =>
+    activeClosed || (expectedRunToken !== undefined && expectedRunToken !== activeRunToken);
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
       facingMode: 'user',
@@ -314,6 +368,10 @@ async function openFrontCamera(videoEl) {
     },
     audio: false
   });
+  if (isCancelled()) {
+    stopCameraStream(stream);
+    throw new Error('Đã hủy mở camera.');
+  }
   activeStream = stream;
   // Tương thích tuyệt đối Android Chrome, Capacitor WebView & iOS Safari
   videoEl.setAttribute('playsinline', '');
@@ -342,6 +400,12 @@ async function openFrontCamera(videoEl) {
     videoEl.onloadeddata = done;
   });
 
+  if (isCancelled()) {
+    stopCameraStream(stream);
+    if (activeStream === stream) activeStream = null;
+    throw new Error('Đã hủy mở camera.');
+  }
+
   await videoEl.play().catch(() => {});
   return stream;
 }
@@ -364,7 +428,11 @@ function maxArray(values) {
 
 /**
  * Mở hộp thoại ĐĂNG KÝ KHUÔN MẶT
- * (Chỉ cần nhìn thẳng & nháy mắt 1 lần — Direct 150×150 ROI Blit + Composite 96×48 Sampler)
+ * - Dùng chung nền tảng tốc độ cao của đăng nhập (Direct 150×150 ROI Blit + Composite 96×48 Sampler + Prefetch Challenge).
+ * - Tầng 1 Instant Passive Fast-Pass: trích xuất trực tiếp 3 mẫu siêu nét song song ngay khi nhìn thẳng (0s chờ pha 2, không bắt nháy mắt)
+ *   khi ánh sáng, độ nét, độ tương phản 3D và vi chuyển động tự nhiên đạt chuẩn siêu chặt.
+ * - Tầng 2 Blink Fallback tự động: giữ nguyên camera & mẫu đã lấy nếu điều kiện ánh sáng biên/nghi ảnh phẳng, chuyển mượt sang nháy mắt 1 lần
+ *   (kèm trích xuất nền Mẫu 1 & Mẫu 2 ngay trong lúc chờ).
  */
 export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
   if (!isCameraSupported()) {
@@ -377,9 +445,11 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
   const { overlay, setStatus, setError, setLoaderVisible, setLoaderProgress } = createModalShell({
     title: 'Đăng ký khuôn mặt AI',
-    subtitle: 'Nhìn thẳng & nháy mắt 1 lần • Không lưu ảnh thô',
+    subtitle: 'Nhìn thẳng để đăng ký nhanh • Không lưu ảnh thô',
     mode: 'enroll'
   });
+  const modalRunToken = activeRunToken;
+  const isModalStale = () => activeClosed || modalRunToken !== activeRunToken;
 
   const videoEl = overlay.querySelector('#face-ai-video');
   const consentCheckbox = overlay.querySelector('#face-ai-consent-checkbox');
@@ -398,33 +468,37 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
   setLoaderVisible(true, 'Đang tải: 0%');
   setStatus('Đang chuẩn bị camera & mô hình AI...', 'Chỉ tải 1 lần đầu trên thiết bị này.');
 
-  const challengeFetchedAtMs = Date.now();
-  let challengePromise = fetch('/api/face/challenge', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + token
-    },
-    body: JSON.stringify({ purpose: 'enroll' })
-  })
-    .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
-    .catch(() => null);
+  const prefetchedEnroll = consumePrefetchedEnrollChallenge(token);
+  const challengeFetchedAtMs = prefetchedEnroll ? prefetchedEnroll.fetchedAtMs : Date.now();
+  let challengePromise =
+    prefetchedEnroll?.promise ||
+    fetch('/api/face/challenge', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({ purpose: 'enroll' })
+    })
+      .then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }))
+      .catch(() => null);
 
   let scanning = false;
 
   try {
     await Promise.all([
-      openFrontCamera(videoEl),
+      openFrontCamera(videoEl, modalRunToken),
       loadFaceApi({
         onProgress: (info) => {
-          if (!activeClosed) setLoaderProgress(info);
+          if (!isModalStale()) setLoaderProgress(info);
         }
       })
     ]);
-    if (activeClosed) return;
+    if (isModalStale()) return;
     setLoaderVisible(false);
     setStatus('Sẵn sàng đăng ký', 'Tích chọn đồng ý bên dưới rồi bấm "Bắt đầu quét".');
   } catch (err) {
+    if (isModalStale()) return;
     setLoaderVisible(false);
     setError(formatFriendlyCameraError(err));
     setStatus('Không thể khởi động camera', 'Vui lòng kiểm tra quyền Camera trên thiết bị.', 'rose');
@@ -432,7 +506,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
   }
 
   startBtn?.addEventListener('click', async () => {
-    if (!consentCheckbox?.checked || scanning || activeClosed) return;
+    if (!consentCheckbox?.checked || scanning || isModalStale()) return;
     scanning = true;
     startBtn.disabled = true;
     consentCheckbox.disabled = true;
@@ -443,6 +517,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     try {
       const challengeIsFresh = Boolean(challengePromise && Date.now() - challengeFetchedAtMs < CHALLENGE_PREFETCH_TTL_MS);
       let challengePayload = challengeIsFresh ? await challengePromise : null;
+      if (isModalStale()) return;
       challengePromise = null;
       if (!challengePayload?.ok || !challengePayload?.json?.challenge) {
         const challengeRes = await fetch('/api/face/challenge', {
@@ -459,8 +534,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         throw new Error(challengePayload.json?.error || 'Không tạo được phiên đăng ký khuôn mặt.');
       }
 
-      // Pha 1: Nhìn thẳng + nháy mắt 1 lần (không yêu cầu xoay/lắc đầu).
-      // Lưu ảnh vuông crop để dự phòng + trích xuất trực tiếp từ alignedBox (150×150) nhanh hơn 2.5–3×.
+      // Lưu ảnh vuông crop & ROI 150×150 để dự phòng cho nhánh nháy mắt (Tầng 2).
       const sampleCanvases = [
         document.createElement('canvas'),
         document.createElement('canvas'),
@@ -475,10 +549,14 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
       let enrollExtractBusy = false;
       let preSample1Promise = null;
       let preSample1CaptureId = 0;
+      let preSample2Promise = null;
+      let preSample2CaptureId = 0;
+      let fastPassVectors = null;
 
       await new Promise((resolve, reject) => {
         const compositeSampler = createCompositeFaceSampler();
         const blinkTracker = createDualSignalBlinkTracker();
+        let enrollPhase = 'passive'; // 'passive' -> 'blink'
         let capturedCount = 0;
         let lastVideoTime = -1;
         let lastProcessedMs = 0;
@@ -489,6 +567,16 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         let sample2CapturedAtMs = 0;
         let sample2VideoTime = -1;
         let bestSample3Quality = -Infinity;
+
+        // Dữ liệu Tầng 1 Passive Fast-Pass (siết ngưỡng cao hơn đăng nhập vì ghi mẫu chuẩn vĩnh viễn)
+        let passiveStartMs = 0;
+        let passiveFrameCount = 0;
+        let passiveProbes = []; // [{ descriptor, quality, ts }]
+        let passiveMotion = [];
+        let passiveLumaStd = [];
+        let passiveClipped = [];
+        let passiveOutlierStreak = 0;
+        let lastPassiveExtractMs = 0;
 
         const finish = (err) => {
           if (finished) return;
@@ -516,11 +604,26 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
           if (progressBar) progressBar.style.width = `${Math.round((count / 3) * 100)}%`;
         };
 
+        const resetPassiveState = () => {
+          passiveStartMs = 0;
+          passiveFrameCount = 0;
+          passiveProbes = [];
+          passiveMotion = [];
+          passiveLumaStd = [];
+          passiveClipped = [];
+          passiveOutlierStreak = 0;
+          lastPassiveExtractMs = 0;
+          fastPassVectors = null;
+        };
+
         const resetEnrollCapture = () => {
           blinkTracker.reset();
           compositeSampler.reset();
+          resetPassiveState();
           preSample1CaptureId += 1;
           preSample1Promise = null;
+          preSample2CaptureId += 1;
+          preSample2Promise = null;
           sample2CapturedAtMs = 0;
           sample2VideoTime = -1;
           bestSample3Quality = -Infinity;
@@ -553,10 +656,46 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             });
         };
 
-        setStatus('Nhìn thẳng vào camera', 'Đưa khuôn mặt vào chính giữa khung tròn, đủ ánh sáng.', 'emerald');
+        const startPreExtractSample2 = (alignedBox) => {
+          if (preSample2Promise || enrollExtractBusy) return;
+          const myId = ++preSample2CaptureId;
+          enrollExtractBusy = true;
+          const fastTask = alignedBox
+            ? extractDescriptorFromAlignedBox(videoEl, alignedBox)
+            : Promise.resolve(null);
+          preSample2Promise = fastTask
+            .then((ext) => {
+              if (myId !== preSample2CaptureId) return null;
+              if (ext) return ext;
+              return extractFaceDescriptor128(sampleCanvases[1], {
+                inputSize: FACE_EXTRACT_INPUT_SIZE,
+                scoreThreshold: 0.38
+              });
+            })
+            .then((ext) => (myId === preSample2CaptureId ? ext : null))
+            .catch(() => null)
+            .finally(() => {
+              enrollExtractBusy = false;
+            });
+        };
+
+        const promoteBestPassiveAsSample1 = () => {
+          if (passiveProbes.length === 0) return false;
+          const best = [...passiveProbes].sort((a, b) => b.quality - a.quality)[0];
+          if (!best?.descriptor) return false;
+          preSample1CaptureId += 1;
+          preSample1Promise = Promise.resolve({ descriptor: best.descriptor });
+          if (!sampleMeta[0]) {
+            sampleMeta[0] = { hasRoi: false, quality: best.quality };
+          }
+          updateProgress(1);
+          return true;
+        };
+
+        setStatus('Nhìn thẳng vào camera', 'Đưa khuôn mặt vào chính giữa khung tròn để đăng ký nhanh.', 'emerald');
 
         const tick = async () => {
-          if (finished || activeClosed) {
+          if (finished || isModalStale()) {
             finish();
             return;
           }
@@ -581,7 +720,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                   inputSize: FACE_TRACK_INPUT_SIZE,
                   scoreThreshold: FACE_SCORE_THRESHOLD
                 });
-                if (finished || activeClosed) return;
+                if (finished || isModalStale()) return;
 
                 if (!det || det.count === 0) {
                   faceLostFrames += 1;
@@ -628,7 +767,135 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                       });
                       const slot = Math.min(capturedCount, 2);
 
-                      if (capturedCount === 0) {
+                      if (enrollPhase === 'passive') {
+                        if (!passiveStartMs) passiveStartMs = nowMs;
+                        passiveFrameCount += 1;
+                        // Bỏ khung đầu tiên (prevGrid chưa khởi tạo), vẫn ghi cả liveMotion === 0 để bắt ảnh tĩnh
+                        if (passiveFrameCount >= 2) passiveMotion.push(stats.liveMotion);
+                        passiveLumaStd.push(stats.lumaStd);
+                        passiveClipped.push(stats.clippedRatio);
+                        if (passiveProbes.length === 0) sample1Ear = ear;
+
+                        // Nuôi bộ theo dõi chớp mắt song song để chấp nhận ngay nếu người dùng tự chớp mắt sớm
+                        const passiveBlinkRes = blinkTracker.update({
+                          ear,
+                          eyeContrast: stats.eyeContrast,
+                          liveMotion: stats.liveMotion,
+                          noseYNorm: stats.noseYNorm,
+                          nowMs
+                        });
+
+                        if (passiveBlinkRes.blinked && passiveProbes.length >= 1) {
+                          promoteBestPassiveAsSample1();
+                          captureFaceCropSquare(videoEl, det.box, sampleCanvases[1], FACE_CROP_SIZE);
+                          const hasRoi = Boolean(
+                            det.alignedBox &&
+                            blitAlignedBoxToSquareCanvas(videoEl, det.alignedBox, roiCanvases[1], FACE_DESCRIPTOR_ROI_SIZE)
+                          );
+                          sampleMeta[1] = { hasRoi, quality };
+                          updateProgress(2);
+                          sample2CapturedAtMs = nowMs;
+                          sample2VideoTime = videoEl.currentTime;
+                          enrollPhase = 'blink';
+                          startPreExtractSample2(det.alignedBox);
+                          setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
+                        } else {
+                          // Trích xuất trực tiếp ROI 150×150 sắc nét & chính diện ngay trong lúc quét (không chờ pha 2)
+                          const sharpFrontalFrame =
+                            det.alignedBox &&
+                            Math.abs(pose.yaw) <= ENROLL_PASSIVE_MAX_YAW &&
+                            det.score >= ENROLL_PASSIVE_MIN_SCORE &&
+                            stats.clippedRatio <= ENROLL_PASSIVE_MAX_CLIPPED;
+                          const currentProbeSpan =
+                            passiveProbes.length >= 2
+                              ? passiveProbes[passiveProbes.length - 1].ts - passiveProbes[0].ts
+                              : 0;
+                          const needsMoreSpan =
+                            passiveProbes.length >= 3 && currentProbeSpan < ENROLL_PASSIVE_MIN_SPAN_MS;
+                          if (
+                            sharpFrontalFrame &&
+                            (passiveProbes.length < 3 || needsMoreSpan) &&
+                            nowMs - lastPassiveExtractMs >= ENROLL_PASSIVE_MIN_PROBE_GAP_MS
+                          ) {
+                            lastPassiveExtractMs = nowMs;
+                            const ext = await extractDescriptorFromAlignedBox(videoEl, det.alignedBox).catch(() => null);
+                            if (finished || isModalStale()) return;
+                            if (ext?.descriptor) {
+                              const compareAgainst = needsMoreSpan ? passiveProbes.slice(0, 2) : passiveProbes;
+                              const tooSimilar = compareAgainst.some((p) => normalizedEuclidean(p.descriptor, ext.descriptor) < 0.0005);
+                              const inconsistent = compareAgainst.some((p) => normalizedEuclidean(p.descriptor, ext.descriptor) > 0.42);
+                              if (inconsistent) {
+                                passiveOutlierStreak += 1;
+                                if (passiveOutlierStreak >= ENROLL_MAX_PASSIVE_OUTLIER_STREAK) {
+                                  resetEnrollCapture();
+                                }
+                              } else if (!tooSimilar) {
+                                passiveOutlierStreak = 0;
+                                if (passiveProbes.length === 0) {
+                                  captureFaceCropSquare(videoEl, det.box, sampleCanvases[0], FACE_CROP_SIZE);
+                                  const hasRoi = Boolean(
+                                    blitAlignedBoxToSquareCanvas(videoEl, det.alignedBox, roiCanvases[0], FACE_DESCRIPTOR_ROI_SIZE)
+                                  );
+                                  sampleMeta[0] = { hasRoi, quality };
+                                }
+                                if (needsMoreSpan) {
+                                  passiveProbes[passiveProbes.length - 1] = {
+                                    descriptor: ext.descriptor,
+                                    quality,
+                                    ts: nowMs
+                                  };
+                                } else {
+                                  passiveProbes.push({
+                                    descriptor: ext.descriptor,
+                                    quality,
+                                    ts: nowMs
+                                  });
+                                }
+                                updateProgress(Math.min(2, passiveProbes.length));
+                              }
+                            }
+                          }
+
+                          const elapsedPassive = passiveStartMs ? nowMs - passiveStartMs : 0;
+                          const probeSpan =
+                            passiveProbes.length >= 2
+                              ? passiveProbes[passiveProbes.length - 1].ts - passiveProbes[0].ts
+                              : 0;
+                          const avgMotion = avgArray(passiveMotion);
+                          const avgLumaStd = avgArray(passiveLumaStd);
+                          const recentClipped = maxArray(passiveClipped.slice(-3));
+                          const passiveReady =
+                            passiveProbes.length >= 3 &&
+                            probeSpan >= ENROLL_PASSIVE_MIN_SPAN_MS &&
+                            avgMotion >= ENROLL_PASSIVE_MIN_MOTION &&
+                            avgLumaStd >= ENROLL_PASSIVE_MIN_LUMA_STD &&
+                            recentClipped <= ENROLL_PASSIVE_MAX_CLIPPED;
+
+                          if (passiveReady) {
+                            fastPassVectors = passiveProbes.slice(0, 3).map((p) => p.descriptor);
+                            updateProgress(3);
+                            finish();
+                            return;
+                          } else if (elapsedPassive >= PASSIVE_WINDOW_MAX_MS) {
+                            // Điều kiện ánh sáng biên / vi chuyển động thấp -> chuyển mượt sang nháy mắt 1 lần trên cùng stream camera
+                            enrollPhase = 'blink';
+                            blinkTracker.reset();
+                            if (promoteBestPassiveAsSample1()) {
+                              setStatus(
+                                'Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần',
+                                'Nhìn thẳng và chớp mắt tự nhiên (không cần lắc đầu).',
+                                'amber'
+                              );
+                            } else {
+                              setStatus('Đang căn chỉnh khuôn mặt...', 'Nhìn thẳng vào camera trong giây lát.', 'emerald');
+                            }
+                          } else if (passiveProbes.length >= 3) {
+                            setStatus('Đang xác thực người thật...', 'Nhìn thẳng hoặc chớp mắt tự nhiên để hoàn tất.', 'emerald');
+                          } else {
+                            setStatus('Đang quét nhanh khuôn mặt...', 'Nhìn thẳng vào camera trong giây lát.', 'emerald');
+                          }
+                        }
+                      } else if (capturedCount === 0) {
                         const res = blinkTracker.update({
                           ear,
                           eyeContrast: stats.eyeContrast,
@@ -674,6 +941,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           updateProgress(2);
                           sample2CapturedAtMs = nowMs;
                           sample2VideoTime = videoEl.currentTime;
+                          startPreExtractSample2(det.alignedBox);
                           setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
                         } else {
                           setStatus(
@@ -713,7 +981,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             }
           }
 
-          if (!finished && !activeClosed) {
+          if (!finished && !isModalStale()) {
             activeRafId = requestAnimationFrame(tick);
           }
         };
@@ -721,62 +989,76 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         activeRafId = requestAnimationFrame(tick);
       });
 
-      if (activeClosed) return;
+      if (isModalStale()) return;
 
-      // Pha 2: Trích xuất ưu tiên từ ROI 150×150 sắc nét, fallback sang 192px/256px nếu cần
-      const capturedVectors = [];
-      for (let i = 0; i < 3; i++) {
-        if (activeClosed) return;
-        setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3...`);
-        setStatus('Đang xử lý khuôn mặt AI...', 'Vui lòng chờ giây lát.');
-        await new Promise((r) => setTimeout(r, 10));
-        if (activeClosed) return;
-        const onFallback = () => {
-          if (!activeClosed) {
-            setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
-          }
-        };
-        let extracted = i === 0 && preSample1Promise ? await preSample1Promise : null;
-        if (activeClosed) return;
-        if (!extracted && sampleMeta[i]?.hasRoi) {
-          extracted = await extractDescriptorFromAlignedBox(
-            roiCanvases[i],
-            { x: 0, y: 0, width: FACE_DESCRIPTOR_ROI_SIZE, height: FACE_DESCRIPTOR_ROI_SIZE },
-            { onFallback }
-          ).catch(() => null);
+      // Pha 2: Nếu Fast-Pass Tầng 1 đã đủ 3 vector chuẩn sắc nét -> gửi ngay (0ms chờ)!
+      // Ngược lại (Tầng 2 nháy mắt): tái sử dụng Mẫu 1/2 đã trích xuất nền, chỉ fallback cho mẫu còn thiếu.
+      let capturedVectors = [];
+      if (Array.isArray(fastPassVectors) && fastPassVectors.length === 3) {
+        capturedVectors = fastPassVectors;
+      } else {
+        for (let i = 0; i < 3; i++) {
+          if (isModalStale()) return;
+          const pendingPreExtract =
+            i === 0 ? preSample1Promise : i === 1 ? preSample2Promise : null;
+          let extracted = pendingPreExtract ? await pendingPreExtract : null;
+          if (isModalStale()) return;
           if (extracted && capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.42)) {
             extracted = null;
           }
+
+          if (!extracted) {
+            setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3...`);
+            setStatus('Đang xử lý khuôn mặt AI...', 'Vui lòng chờ giây lát.');
+            await new Promise((r) => setTimeout(r, 10));
+            if (isModalStale()) return;
+          }
+
+          const onFallback = () => {
+            if (!isModalStale()) {
+              setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
+            }
+          };
+          if (!extracted && sampleMeta[i]?.hasRoi) {
+            extracted = await extractDescriptorFromAlignedBox(
+              roiCanvases[i],
+              { x: 0, y: 0, width: FACE_DESCRIPTOR_ROI_SIZE, height: FACE_DESCRIPTOR_ROI_SIZE },
+              { onFallback }
+            ).catch(() => null);
+            if (extracted && capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.42)) {
+              extracted = null;
+            }
+          }
+          if (!extracted) {
+            extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+              inputSize: FACE_EXTRACT_INPUT_SIZE,
+              scoreThreshold: 0.38,
+              onFallback
+            });
+          }
+          if (!extracted) {
+            extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+              inputSize: 256,
+              scoreThreshold: 0.35,
+              onFallback
+            });
+          }
+          if (!extracted) {
+            throw new Error(`Mẫu ${i + 1}/3 chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
+          }
+          const tooSimilarToPrev = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) < 0.0005);
+          const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);
+          if (tooSimilarToPrev) {
+            throw new Error('Khung hình camera đang bị đứng hình. Vui lòng chớp mắt tự nhiên và giữ camera hoạt động bình thường rồi thử lại.');
+          }
+          if (differentPerson) {
+            throw new Error('Khuôn mặt không đồng nhất giữa các mẫu. Vui lòng đảm bảo chỉ có bạn trong khung hình.');
+          }
+          capturedVectors.push(extracted.descriptor);
         }
-        if (!extracted) {
-          extracted = await extractFaceDescriptor128(sampleCanvases[i], {
-            inputSize: FACE_EXTRACT_INPUT_SIZE,
-            scoreThreshold: 0.38,
-            onFallback
-          });
-        }
-        if (!extracted) {
-          extracted = await extractFaceDescriptor128(sampleCanvases[i], {
-            inputSize: 256,
-            scoreThreshold: 0.35,
-            onFallback
-          });
-        }
-        if (!extracted) {
-          throw new Error(`Mẫu ${i + 1}/3 chưa đủ rõ nét. Vui lòng giữ chắc điện thoại, đủ ánh sáng và thử lại.`);
-        }
-        const tooSimilarToPrev = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) < 0.0005);
-        const differentPerson = capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.50);
-        if (tooSimilarToPrev) {
-          throw new Error('Khung hình camera đang bị đứng hình. Vui lòng chớp mắt tự nhiên và giữ camera hoạt động bình thường rồi thử lại.');
-        }
-        if (differentPerson) {
-          throw new Error('Khuôn mặt không đồng nhất giữa các mẫu. Vui lòng đảm bảo chỉ có bạn trong khung hình.');
-        }
-        capturedVectors.push(extracted.descriptor);
       }
 
-      if (activeClosed) return;
+      if (isModalStale()) return;
       setLoaderVisible(true, 'Đang xác minh và lưu bảo mật...');
 
       const enrollRes = await fetch('/api/face/enroll', {
@@ -794,6 +1076,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         })
       });
       const enrollJson = await enrollRes.json().catch(() => ({}));
+      if (isModalStale()) return;
       if (!enrollRes.ok) {
         throw new Error(enrollJson.error || 'Không thể lưu dữ liệu khuôn mặt.');
       }
@@ -801,7 +1084,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
       cleanupActiveFaceModal();
       if (typeof onSuccess === 'function') onSuccess(enrollJson);
     } catch (err) {
-      if (activeClosed) return;
+      if (isModalStale()) return;
       setLoaderVisible(false);
       setError(err?.message || 'Đăng ký khuôn mặt thất bại.');
       setStatus('Chưa hoàn tất đăng ký', 'Bạn có thể điều chỉnh ánh sáng và thử lại.', 'rose');
@@ -871,7 +1154,7 @@ export async function openFaceLoginModal({ username = '', persistent = true, onS
           body: JSON.stringify({ purpose: 'login', username: trimmedUsername })
         }).then(async (r) => ({ ok: r.ok, json: await r.json().catch(() => ({})) }));
 
-      const cameraPromise = activeStream ? Promise.resolve(activeStream) : openFrontCamera(videoEl);
+      const cameraPromise = activeStream ? Promise.resolve(activeStream) : openFrontCamera(videoEl, runToken);
 
       const modelsPromise = loadFaceApi({
         onProgress: (info) => {

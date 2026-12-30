@@ -392,6 +392,31 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('extractDescriptorFromAlignedBox'));
   assert.ok(uiJs.includes('blitAlignedBoxToSquareCanvas'));
   assert.ok(uiJs.includes('prefetchFaceLoginChallenge'));
+  assert.ok(uiJs.includes('prefetchFaceEnrollChallenge'));
+  assert.ok(uiJs.includes('consumePrefetchedEnrollChallenge'));
+  assert.ok(uiJs.includes('prefetchedEnroll.fetchedAtMs'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_SPAN_MS'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_MOTION'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_LUMA_STD'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MAX_CLIPPED'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MAX_YAW'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_SCORE'));
+  assert.ok(uiJs.includes('fastPassVectors'));
+  assert.ok(uiJs.includes('preSample2Promise'));
+  assert.ok(uiJs.includes('preSample2CaptureId'));
+  assert.ok(uiJs.includes('startPreExtractSample2'));
+  assert.ok(uiJs.includes('if (passiveProbes.length === 0) sample1Ear = ear;'));
+  assert.ok(uiJs.includes('modalRunToken'));
+  assert.ok(uiJs.includes('isModalStale'));
+  assert.ok(uiJs.includes('needsMoreSpan'));
+  assert.ok(uiJs.includes('openFrontCamera(videoEl, modalRunToken)'));
+  assert.ok(uiJs.includes('openFrontCamera(videoEl, runToken)'));
+  const passiveGapMatch = uiJs.match(/const PASSIVE_MIN_PROBE_GAP_MS\s*=\s*(\d+)/);
+  const passiveSpanMatch = uiJs.match(/const PASSIVE_MIN_SPAN_MS\s*=\s*(\d+)/);
+  const enrollGapMatch = uiJs.match(/const ENROLL_PASSIVE_MIN_PROBE_GAP_MS\s*=\s*(\d+)/);
+  const enrollSpanMatch = uiJs.match(/const ENROLL_PASSIVE_MIN_SPAN_MS\s*=\s*(\d+)/);
+  assert.ok(passiveGapMatch && passiveSpanMatch && Number(passiveGapMatch[1]) * 2 >= Number(passiveSpanMatch[1]), 'Login passive gap must allow 3 probes to reach min span at any FPS');
+  assert.ok(enrollGapMatch && enrollSpanMatch && Number(enrollGapMatch[1]) * 2 >= Number(enrollSpanMatch[1]), 'Enroll passive gap must allow 3 probes to reach min span at any FPS');
   assert.ok(uiJs.includes('scoreFaceFrameQuality'));
   assert.ok(uiJs.includes('loginRes.status === 428'));
   assert.ok(uiJs.includes('nextChallenge'));
@@ -401,6 +426,12 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('Đang phân tích mẫu ${i + 1}/3...'), 'Enroll must show live per-sample analysis progress');
   assert.equal(uiJs.includes('${subtitle}'), false, 'subtitle must not be interpolated into innerHTML');
   assert.equal(uiJs.includes('${title}'), false, 'title must not be interpolated into innerHTML');
+
+  // Main shell prefetches enroll challenge only for unenrolled accounts when modal is not already open, and drops obsolete MediaPipe preload arg
+  const mainJsEnroll = readRepoFile('src/main.js');
+  assert.ok(mainJsEnroll.includes('prefetchFaceEnrollChallenge'));
+  assert.ok(mainJsEnroll.includes("!document.getElementById('face-ai-modal-overlay')"));
+  assert.equal(mainJsEnroll.includes('includeMediaPipe'), false, 'main.js must not pass obsolete includeMediaPipe flag');
 
   // AI client uses pure @vladmandic/face-api (~6.4 MiB with TinyLandmark68), safe monkeyPatch, WebGL warmup, Direct 150x150 ROI blit, Composite 96x48 sampler, and Cache API v3
   const clientJs = readRepoFile('src/face-auth-client.js');
@@ -455,7 +486,7 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(mainJs.includes('login-mode-tab-password'));
   assert.ok(mainJs.includes('login-mode-tab-face'));
   assert.ok(mainJs.includes('window.switchLoginAuthMode'));
-  assert.ok(mainJs.includes('preloadFaceModels?.({ includeMediaPipe: true })'));
+  assert.ok(mainJs.includes('preloadFaceModels?.()'));
   assert.ok(mainJs.includes('prefetchFaceLoginChallenge?.(curUsername)'));
   assert.ok(mainJs.includes('Bạn có chắc chắn muốn xóa dữ liệu khuôn mặt AI khỏi tài khoản?'));
   assert.equal(mainJs.includes('@vladmandic/face-api'), false, 'src/main.js must not statically import face-api');

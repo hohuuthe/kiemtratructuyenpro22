@@ -38,6 +38,23 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-29] — Phiên bản / Mốc: `v1.0.39-FACE-ENROLL-FASTPASS` (Tăng tốc đăng ký/cài đặt khuôn mặt AI ngang tầm đăng nhập)
+- **Phân loại:** `Cập nhật (Update) & Hiệu năng (Perf)`
+- **Mức độ rủi ro:** `P1` (Nâng cấp luồng thu thập mẫu client trên nền tảng bảo mật server giữ nguyên 100%)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Tái sử dụng nền tảng tốc độ cao của đăng nhập cho đăng ký (`src/face-auth-ui.js`)**: Bổ sung `prefetchFaceEnrollChallenge(token)` / `consumePrefetchedEnrollChallenge(token)` (TTL 60s trong bộ nhớ RAM, khớp chính xác `token` hiện tại, không lưu ổ đĩa/log).
+  - **Đăng ký 2 tầng ngay trên cùng stream camera**:
+    - **Tầng 1 Instant Passive Fast-Pass**: Trong lúc nhìn thẳng, trích xuất trực tiếp `150×150` `alignDlib()` ROI (`ENROLL_PASSIVE_MIN_PROBE_GAP_MS = 95`, `ENROLL_PASSIVE_MIN_SPAN_MS = 180` — đảm bảo `2 × 95 = 190ms >= 180ms` kèm cơ chế `needsMoreSpan` tự làm mới mẫu cuối để **không bao giờ kẹt `probeSpan` trên camera 30/60/120fps**), kiểm tra đồng nhất nội bộ `0.0005 <= dist <= 0.42` ngay khi từng mẫu về (reset sau 3 khung lệch liên tiếp), bắt buộc đủ 3 mẫu và đạt chuẩn chống giả mạo thực tế trên camera điện thoại (`avgMotion >= 0.22`, `avgLumaStd >= 9.0`, `recentClipped <= 0.20`, `|yaw| <= 0.24`, `det.score >= 0.52`). Đạt chuẩn thì gửi ngay `/api/face/enroll` với **0ms chờ pha 2** (bỏ vòng lặp tuần tự và `setTimeout(10)`). Thanh tiến độ giữ tối đa `2/3` trong lúc chờ đủ điều kiện liveness và chỉ nhảy lên `3/3` khi hoàn tất.
+    - **Đồng bộ toán học `PASSIVE_MIN_PROBE_GAP_MS = 55` cho Đăng nhập** (`2 × 55 = 110ms >= 105ms`) để tránh kẹt trên màn hình/camera 60–120fps.
+    - **Chống rò rỉ camera & xung đột phiên modal (`src/face-auth-ui.js`)**: `openFrontCamera(videoEl, expectedRunToken)` tự gọi `stopCameraStream(stream)` ngay nếu người dùng đóng/hủy modal trong lúc hộp thoại xin quyền camera đang mở; `openFaceEnrollModal` dùng `modalRunToken` / `isModalStale()` đồng bộ với đăng nhập để promise cũ không bao giờ ghi đè hoặc đóng nhầm modal mới mở lại.
+    - **Nhận nháy mắt sớm & Tầng 2 Blink Fallback liền mạch**: Nuôi `blinkTracker` song song ở pha đầu; giữ cố định `sample1Ear` khi mắt đang mở (`passiveProbes.length === 0`) để không bị ghi đè bởi khung nhắm mắt; nếu người dùng tự chớp mắt sớm khi đã có mẫu thì giữ luôn mẫu 1 và chốt mẫu 2. Nếu quá `PASSIVE_WINDOW_MAX_MS` (`2.2s`) chưa đạt chuẩn ánh sáng/vi chuyển động, chuyển mượt sang nháy mắt 1 lần trên cùng stream camera (giữ lại mẫu nét nhất làm Mẫu 1) kèm **trích xuất nền cả Mẫu 1 & Mẫu 2** (`preSample1Promise`, `preSample2Promise`) và fallback tự động sang ảnh crop nếu mẫu trích xuất nền lệch `> 0.42`.
+  - **Dọn tham số lỗi thời & bảo toàn TTL challenge prefetch (`src/face-auth-ui.js`, `src/main.js`)**: `consumePrefetchedEnrollChallenge` trả kèm `fetchedAtMs` gốc để tránh gửi challenge quá hạn (401) khi người dùng mở Tài khoản lâu rồi mới bấm Quét; xóa tham số cũ `{ includeMediaPipe: true }` khỏi `preloadFaceModels()`; chỉ gọi `prefetchFaceEnrollChallenge(token)` trong `refreshMyFaceStatus` khi tài khoản **chưa đăng ký** và modal camera **chưa mở**.
+  - **Giữ nguyên toàn bộ bất biến bảo mật**: Checkbox đồng ý bắt buộc trước khi quét, challenge `enroll` dùng 1 lần phía server, kiểm tra `validateEnrollmentVectors`, chống trùng `0.39 / 0.38 / 0.925` kèm rollback race condition, AES-256-GCM, cô lập tenant và không yêu cầu xoay/lắc đầu.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`, `src/main.js`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-client.js src/face-auth-ui.js src/main.js`; `npx tsx --test` (55/55 đạt, có kiểm chứng toán học `2 × gap >= span` cho cả đăng nhập & đăng ký, `modalRunToken`, `needsMoreSpan`, `openFrontCamera` cleanup, `prefetchedEnroll.fetchedAtMs`, giữ `sample1Ear`, guard không prefetch khi modal đã mở); `compile_applet` và `lint_applet` (`tsc --noEmit`) đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-29] — Phiên bản / Mốc: `v1.0.38-FACE-ALIGNDLIB-RECT-AND-DEDUP-FIX` (Khắc phục triệt để lỗi báo trùng oan tài khoản khác khi đăng ký khuôn mặt mới)
 - **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
 - **Mức độ rủi ro:** `P0` (Trực tiếp sửa gốc rễ độ chính xác trích xuất vector ResNet-34 và chống chặn oan người dùng mới mà không làm yếu bảo mật 1:N)

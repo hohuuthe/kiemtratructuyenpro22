@@ -11,7 +11,7 @@
 | **Mã định danh ứng dụng** | Web/Pages: `kiemtratructuyenpro` — Android Package: `vn.edu.kiemtratructuyen.android` |
 | **Tên miền mặc định** | `https://testpro.id.vn` |
 | **Tác giả / Chủ sở hữu ban đầu** | Hồ Hữu Thế (`0935 078 895` — tài khoản seed quản trị viên mặc định `adminhht`) |
-| **Phiên bản hồ sơ** | `v1.0.38-FACE-ALIGNDLIB-RECT-AND-DEDUP-FIX` (Sửa triệt để lỗi báo trùng oan khi đăng ký khuôn mặt chưa từng lưu: sửa lỗi `alignDlib()` trả `Rect` không có `.box` khiến mọi vector trước đó bị cắt bằng `detection.box` thô chưa căn chỉnh, hiệu chỉnh ngưỡng chống trùng đa điều kiện Huber Centroid + Cosine + Median về `0.39 / 0.38 / 0.925` bỏ đường tắt `closestPairDist < 0.42`, và ghi log khoảng cách ẩn danh PII trong `face_auth_logs`) |
+| **Phiên bản hồ sơ** | `v1.0.39-FACE-ENROLL-FASTPASS` (Nâng cấp tốc độ đăng ký/cài đặt khuôn mặt AI ngang tầm đăng nhập trên cùng nền tảng lõi: Prefetch challenge đăng ký chỉ khi tài khoản chưa đăng ký, trích xuất song song `150×150` `alignDlib()` ROI ngay trong lúc nhìn thẳng với Tầng 1 Instant Passive Fast-Pass đạt chuẩn chống giả mạo siêu chặt — 0ms chờ pha 2 — kèm chuyển mượt sang Tầng 2 nháy mắt 1 lần trên cùng stream camera có trích xuất nền cả Mẫu 1 & Mẫu 2, và dọn tham số cũ `includeMediaPipe`) |
 | **Ngôn ngữ hồ sơ** | Tiếng Việt (100% thuật ngữ chuyên ngành chuẩn hóa kèm định danh kỹ thuật gốc) |
 | **Tiêu chuẩn tham chiếu** | ISO/IEC/IEEE 29148 (SRS), arc42 (Architecture), C4 Model (System Context/Container/Component), OWASP ASVS (Security), ITIL v4 (Operations & Incident Runbook) |
 | **Mục đích sử dụng** | Lưu trữ dài hạn, tra cứu kiến trúc & cơ sở dữ liệu, xử lý sự cố Production (Runbook), và bàn giao trọn vẹn cho đội ngũ phát triển/vận hành kế nhiệm |
