@@ -38,6 +38,15 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.3-FACE-ENROLL-REMOVE-CONSENT-CHECKBOX` (Bỏ ô tích "Tôi đồng ý lưu vector" trong form đăng ký khuôn mặt AI)
+- **Phân loại:** `Cập nhật (Update)`
+- **Mức độ rủi ro:** `P3` (Điều chỉnh UI form đăng ký khuôn mặt AI; giữ nguyên payload `consent: true` và ràng buộc `consent_at` phía server)
+- **Tóm tắt thay đổi kỹ thuật:** Loại bỏ khối ô tích `#face-ai-consent-wrap` / `#face-ai-consent-checkbox` và logic khóa nút theo checkbox trong `src/face-auth-ui.js`. Nút **Bắt đầu quét** vẫn khóa khi đang tải camera/mô hình AI và tự mở ngay khi khởi tạo xong; payload gửi lên `/api/face/enroll` giữ nguyên `consent: true` để tương thích ngược API/CSDL.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-ui.js`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-ui.js`, `npx tsx --test tests/face-auth.test.ts`, `compile_applet` & `lint_applet` chạy xác minh ngay sau đây.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-30] — Phiên bản / Mốc: `v1.0.40.2-ACCOUNTS-PUSH-FACE-COLUMNS` (Thêm cột Thông báo và Khuôn mặt AI trong bảng Quản lý tài khoản)
 - **Phân loại:** `Bổ sung (Feat)`
 - **Mức độ rủi ro:** `P2` (Mở rộng siêu dữ liệu chỉ đọc trên API danh sách tài khoản song song Edge/Node và cập nhật giao diện bảng/thẻ Quản lý tài khoản; giữ nguyên RBAC, tenant isolation và không lộ vector sinh trắc hay push endpoint)

@@ -234,15 +234,6 @@ function createModalShell({ title, subtitle, mode }) {
           </div>
         </div>
 
-        ${mode === 'enroll' ? `
-        <label id="face-ai-consent-wrap" class="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
-          <input type="checkbox" id="face-ai-consent-checkbox" class="mt-0.5 w-4 h-4 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
-          <span class="text-xs text-slate-700 leading-relaxed">
-            Tôi đồng ý lưu <strong>vector số đặc trưng khuôn mặt</strong> (không lưu ảnh mặt thô) để đăng nhập trên các thiết bị khác. Tôi có thể xóa bất kỳ lúc nào.
-          </span>
-        </label>
-        ` : ''}
-
         <div id="face-ai-error-box" class="hidden rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-semibold text-rose-700 text-center"></div>
       </div>
       <div class="px-3.5 sm:px-5 py-3 bg-white border-t border-slate-100 flex gap-2.5 shrink-0">
@@ -458,7 +449,6 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
   const isModalStale = () => activeClosed || modalRunToken !== activeRunToken;
 
   const videoEl = overlay.querySelector('#face-ai-video');
-  const consentCheckbox = overlay.querySelector('#face-ai-consent-checkbox');
   const startBtn = overlay.querySelector('#face-ai-start-enroll-btn');
   const closeBtn = overlay.querySelector('#face-ai-close-btn');
   const cancelBtn = overlay.querySelector('#face-ai-cancel-btn');
@@ -467,9 +457,6 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
 
   closeBtn?.addEventListener('click', cleanupActiveFaceModal);
   cancelBtn?.addEventListener('click', cleanupActiveFaceModal);
-  consentCheckbox?.addEventListener('change', () => {
-    if (startBtn) startBtn.disabled = !consentCheckbox.checked;
-  });
 
   setLoaderVisible(true, 'Đang tải: 0%');
   setStatus('Đang chuẩn bị camera & mô hình AI...', 'Chỉ tải 1 lần đầu trên thiết bị này.');
@@ -505,7 +492,8 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
     ]);
     if (isModalStale()) return;
     setLoaderVisible(false);
-    setStatus('Sẵn sàng đăng ký', 'Tích chọn đồng ý bên dưới rồi bấm "Bắt đầu quét".');
+    if (startBtn) startBtn.disabled = false;
+    setStatus('Sẵn sàng đăng ký', 'Bấm "Bắt đầu quét" để thu thập khuôn mặt.');
   } catch (err) {
     if (isModalStale()) return;
     setLoaderVisible(false);
@@ -515,10 +503,9 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
   }
 
   startBtn?.addEventListener('click', async () => {
-    if (!consentCheckbox?.checked || scanning || isModalStale()) return;
+    if (scanning || isModalStale()) return;
     scanning = true;
     startBtn.disabled = true;
-    consentCheckbox.disabled = true;
     setError('');
     if (progressLabel) progressLabel.textContent = '0 / 3';
     if (progressBar) progressBar.style.width = '0%';
@@ -1121,7 +1108,6 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
       setError(err?.message || 'Đăng ký khuôn mặt thất bại.');
       setStatus('Chưa hoàn tất đăng ký', 'Bạn có thể điều chỉnh ánh sáng và thử lại.', 'rose');
       if (startBtn) startBtn.disabled = false;
-      if (consentCheckbox) consentCheckbox.disabled = false;
     } finally {
       scanning = false;
     }
