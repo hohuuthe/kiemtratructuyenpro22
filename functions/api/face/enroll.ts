@@ -173,7 +173,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (!validation.valid || !validation.vectors) {
       const reasonDetail =
         validation.reasonCode === 'FACE_ALREADY_REGISTERED'
-          ? `FACE_ALREADY_REGISTERED:c=${validation.duplicateCentroidDistance ?? 'na'}:m=${validation.duplicateMatchedCount ?? 'na'}/${Array.isArray(rawVectors) ? rawVectors.length : 0}`
+          ? `FACE_ALREADY_REGISTERED:c=${validation.duplicateCentroidDistance ?? 'na'}:cos=${validation.duplicateCosine ?? 'na'}:md=${validation.duplicateMedianDistance ?? 'na'}:m=${validation.duplicateMatchedCount ?? 'na'}/${Array.isArray(rawVectors) ? rawVectors.length : 0}`
           : validation.reasonCode || 'ENROLL_INVALID';
       await writeFaceAuditLog(db, {
         accountId: String(user.id),
@@ -249,7 +249,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       .all();
 
     let concurrentWinner: any = null;
-    let concurrentDupStats: { distance: number; centroidDistance: number; matchedCount: number } | null = null;
+    let concurrentDupStats: {
+      distance: number;
+      centroidDistance: number;
+      medianDistance: number;
+      cosine: number;
+      matchedCount: number;
+    } | null = null;
     for (const row of postCheckRes?.results || []) {
       const access = getAccountAccessStatus({
         id: row.acc_id || row.account_id,
@@ -303,7 +309,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         mode: 'enroll',
         distance: concurrentDupStats?.distance ?? null,
         success: false,
-        reason: `FACE_ALREADY_REGISTERED_RACE:c=${concurrentDupStats?.centroidDistance ?? 'na'}:m=${concurrentDupStats?.matchedCount ?? 'na'}/${validation.vectors!.length}`,
+        reason: `FACE_ALREADY_REGISTERED_RACE:c=${concurrentDupStats?.centroidDistance ?? 'na'}:cos=${concurrentDupStats?.cosine ?? 'na'}:md=${concurrentDupStats?.medianDistance ?? 'na'}:m=${concurrentDupStats?.matchedCount ?? 'na'}/${validation.vectors!.length}`,
         ipHash
       });
       return faceJson(

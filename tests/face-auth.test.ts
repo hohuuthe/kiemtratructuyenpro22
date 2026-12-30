@@ -8,6 +8,7 @@ import {
   FACE_ENROLL_DUPLICATE_ACCOUNT_MAX,
   FACE_ENROLL_DUPLICATE_CENTROID_MAX,
   FACE_ENROLL_DUPLICATE_COSINE_MIN,
+  FACE_ENROLL_DUPLICATE_MAX_BEST_SPREAD,
   FACE_FASTPASS_THRESHOLD_PRIMARY,
   FACE_MATCH_THRESHOLD_PRIMARY,
   computeFaceCentroid128,
@@ -142,10 +143,11 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
   assert.equal(inc.valid, false);
   assert.equal(inc.reasonCode, 'INCONSISTENT_SAMPLES');
 
-  // Calibrated L2-normalized duplicate thresholds (preventing false collisions in 0.39–0.46 Vietnamese cohort band)
-  assert.equal(FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, 0.39);
-  assert.equal(FACE_ENROLL_DUPLICATE_CENTROID_MAX, 0.38);
-  assert.equal(FACE_ENROLL_DUPLICATE_COSINE_MIN, 0.925);
+  // Calibrated L2-normalized duplicate thresholds (preventing false collisions in 0.34–0.46 Vietnamese cohort band)
+  assert.equal(FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, 0.34);
+  assert.equal(FACE_ENROLL_DUPLICATE_CENTROID_MAX, 0.33);
+  assert.equal(FACE_ENROLL_DUPLICATE_COSINE_MIN, 0.945);
+  assert.equal(FACE_ENROLL_DUPLICATE_MAX_BEST_SPREAD, 0.04);
 
   // Already registered on another account (true clone / same person even across lighting variation)
   const dupAcct = validateEnrollmentVectors([s1, s2, s3], [
@@ -155,13 +157,44 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
   assert.equal(dupAcct.reasonCode, 'FACE_ALREADY_REGISTERED');
   assert.equal(typeof dupAcct.duplicateDistance, 'number');
   assert.equal(typeof dupAcct.duplicateCentroidDistance, 'number');
+  assert.equal(typeof dupAcct.duplicateMedianDistance, 'number');
+  assert.equal(typeof dupAcct.duplicateCosine, 'number');
   assert.equal(typeof dupAcct.duplicateMatchedCount, 'number');
+  assert.ok((dupAcct.duplicateCosine ?? 0) >= FACE_ENROLL_DUPLICATE_COSINE_MIN);
 
-  // Craft a vector in the 0.39–0.46 borderline zone (previously falsely rejected by 0.46/0.48!)
-  // Unrelated faces in this band MUST be allowed during enrollment (1:N login stays safe via margin >= 0.05)
+  // Craft a vector in the 0.34–0.39 band (previously falsely rejected by v1.0.39's 0.39/0.38!)
+  // Construct exact blend on the unit sphere so distance is squarely ~0.365 (cos ~0.9334)
+  const ortho = makeUnitVector(314);
+  const dotBO = base.reduce((sum, x, i) => sum + x * ortho[i], 0);
+  const pureOrtho = normalizeFaceVectorL2(ortho.map((x, i) => x - dotBO * base[i]), 0);
+  const targetCos365 = 1 - (0.365 * 0.365) / 2;
+  const sin365 = Math.sqrt(1 - targetCos365 * targetCos365);
+  const unrelated365 = normalizeFaceVectorL2(base.map((x, i) => targetCos365 * x + sin365 * pureOrtho[i]), 5);
+  const dist365 = euclideanDistance128(base, unrelated365);
+  assert.ok(dist365 > FACE_ENROLL_DUPLICATE_ACCOUNT_MAX && dist365 < 0.39, `expected dist in (0.34, 0.39), got ${dist365}`);
+  assert.equal(
+    findDuplicateFaceOwner(
+      [unrelated365, perturbVector(unrelated365, 0.008, 15), perturbVector(unrelated365, 0.01, 16)],
+      [{ accountId: 'acc-other-365', role: 'user', vectors: [base, perturbVector(base, 0.008, 1), perturbVector(base, 0.01, 2)] }]
+    ),
+    null,
+    'unrelated faces in 0.34–0.39 band must not be falsely rejected as duplicates'
+  );
+
+  // Also ensure the legacy single-vector check rejects 0.365 (previously allowed < 0.38)
+  assert.equal(
+    findDuplicateFaceOwner(
+      [unrelated365, perturbVector(unrelated365, 0.008, 15), perturbVector(unrelated365, 0.01, 16)],
+      [{ accountId: 'acc-legacy-1', role: 'user', vectors: [base] }]
+    ),
+    null,
+    'single legacy stored vector must not falsely block unrelated face at ~0.365'
+  );
+
+  // Craft a vector in the 0.39–0.46 borderline zone as well
   const borderlineUnrelated = normalizeFaceVectorL2(base.map((x, i) => (i < 6 ? -x : x)), 5);
   const borderlineDist = euclideanDistance128(base, borderlineUnrelated);
-  assert.ok(borderlineDist > FACE_ENROLL_DUPLICATE_ACCOUNT_MAX && borderlineDist < 0.46, `expected dist in (0.39, 0.46), got ${borderlineDist}`);
+  assert.ok(borderlineDist > FACE_ENROLL_DUPLICATE_ACCOUNT_MAX && borderlineDist < 0.46, `expected dist in (0.34, 0.46), got ${borderlineDist}`);
   assert.equal(
     findDuplicateFaceOwner(
       [borderlineUnrelated, perturbVector(borderlineUnrelated, 0.01, 13), perturbVector(borderlineUnrelated, 0.012, 14)],
@@ -171,8 +204,8 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
     'unrelated faces in 0.39–0.46 must not be falsely rejected as duplicates'
   );
 
-  // Centroid bypass guard: even if 2 new samples dip below 0.39 against a single outlier stored sample,
-  // if Huber centroids stay > 0.38 apart, it MUST NOT falsely reject!
+  // Centroid bypass guard: even if 2 new samples dip below 0.34 against a single outlier stored sample,
+  // if Huber centroids stay > 0.33 apart, it MUST NOT falsely reject!
   const outlierA = normalizeFaceVectorL2(base.map((x, i) => (i < 4 ? -x : x)), 5);
   const dOutToBase = euclideanDistance128(base, outlierA);
   assert.ok(dOutToBase > 0.25 && dOutToBase < 0.45, `sanity: outlierA dist from base = ${dOutToBase}`);
@@ -198,11 +231,28 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
     'single lucky pair below threshold must never bypass Huber centroid separation check'
   );
 
-  // Genuine same-person duplicate across 3-sample accounts MUST still be blocked
+  // Worst-sample spread guard: if 2 new samples dip below 0.34 but the 3rd diverges past 0.38 (0.34 + 0.04),
+  // it MUST NOT falsely reject (protects against mixed/noisy frames causing collisions)
+  const targetCos395 = 1 - (0.395 * 0.395) / 2;
+  const sin395 = Math.sqrt(1 - targetCos395 * targetCos395);
+  const sampleFar395 = normalizeFaceVectorL2(base.map((x, i) => targetCos395 * x + sin395 * pureOrtho[i]), 5);
+  assert.equal(
+    findDuplicateFaceOwner(
+      [s1, s2, sampleFar395],
+      [{ accountId: 'acc-spread', role: 'user', vectors: [base, perturbVector(base, 0.008, 1), perturbVector(base, 0.01, 2)] }]
+    ),
+    null,
+    'candidate set whose worst sample exceeds maxBestDist (0.38) must not falsely trigger duplicate rejection'
+  );
+
+  // Genuine same-person duplicate across 3-sample accounts (including ~0.24 realistic lighting shift) MUST still be blocked
+  const targetCos24 = 1 - (0.24 * 0.24) / 2;
+  const sin24 = Math.sqrt(1 - targetCos24 * targetCos24);
+  const samePersonShift = normalizeFaceVectorL2(base.map((x, i) => targetCos24 * x + sin24 * pureOrtho[i]), 5);
   assert.equal(
     findDuplicateFaceOwner(
       [s1, s2, s3],
-      [{ accountId: 'acc-other-3', role: 'user', vectors: [perturbVector(base, 0.01, 7), perturbVector(base, 0.015, 8), perturbVector(base, 0.02, 9)] }]
+      [{ accountId: 'acc-other-3', role: 'user', vectors: [samePersonShift, perturbVector(samePersonShift, 0.01, 8), perturbVector(samePersonShift, 0.012, 9)] }]
     )?.accountId,
     'acc-other-3'
   );
@@ -334,6 +384,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
   assert.ok(enrollFn.includes('duplicateDistance'));
   assert.ok(enrollFn.includes('duplicateCentroidDistance'));
+  assert.ok(enrollFn.includes('duplicateCosine'));
+  assert.ok(enrollFn.includes('duplicateMedianDistance'));
   assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
 
   // Account & profile deactivation/deletion/bulk-expiry invalidates 1:N face candidate & session anchor cache immediately
@@ -400,7 +452,14 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_LUMA_STD'));
   assert.ok(uiJs.includes('ENROLL_PASSIVE_MAX_CLIPPED'));
   assert.ok(uiJs.includes('ENROLL_PASSIVE_MAX_YAW'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MAX_ROLL'));
+  assert.ok(uiJs.includes('ENROLL_MAX_ROLL'));
+  assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_SHARPNESS'));
   assert.ok(uiJs.includes('ENROLL_PASSIVE_MIN_SCORE'));
+  assert.ok(uiJs.includes('loadFullLandmark68Model'));
+  assert.ok(uiJs.includes('extractDescriptorWithFullLandmarks'));
+  assert.ok(uiJs.includes('isFullLandmark68Ready'));
+  assert.ok(uiJs.includes('useFullLandmarks: true'));
   assert.ok(uiJs.includes('fastPassVectors'));
   assert.ok(uiJs.includes('preSample2Promise'));
   assert.ok(uiJs.includes('preSample2CaptureId'));
@@ -449,6 +508,16 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('options.inputSize || FACE_EXTRACT_INPUT_SIZE'));
   assert.ok(clientJs.includes('FACE_DESCRIPTOR_ROI_SIZE'));
   assert.ok(clientJs.includes('faceLandmark68TinyNet'));
+  assert.ok(clientJs.includes('faceLandmark68Net'));
+  assert.ok(clientJs.includes('loadFullLandmark68Model'));
+  assert.ok(clientJs.includes('extractDescriptorWithFullLandmarks'));
+  assert.ok(clientJs.includes('isFullLandmark68Ready'));
+  assert.ok(clientJs.includes('isProgressTrackedBinary'));
+  assert.ok(clientJs.includes('rawLandmarks?.shiftBy?.(sx, sy)'), 'Full landmark alignment must shift back to full frame coordinates');
+  assert.equal(clientJs.includes('Math.max(detBox.width, detBox.height) * 1.45'), false, 'Full landmark crop must be tight detBox, not 1.45x padded');
+  const fullLandmarkBlock = clientJs.match(/export async function extractDescriptorWithFullLandmarks[\s\S]*?\n\}/)?.[0] || '';
+  assert.equal(fullLandmarkBlock.includes('runWithWebglCpuFallback'), false, 'Optional full landmark pass must not trigger permanent CPU fallback');
+  assert.ok(clientJs.includes('useFullLandmarks'));
   assert.ok(clientJs.includes('resolveAlignedFaceBox'));
   assert.ok(
     clientJs.indexOf("result?.landmarks?.align?.(null, { useDlibAlignment: true })") <
@@ -657,6 +726,20 @@ test('getHeadPoseFrom68Landmarks: computes yaw and framing safely for centered, 
   assert.ok(far);
   assert.equal(far.tooFar, true);
   assert.equal(far.centered, false);
+  assert.equal(far.roll, 0);
+
+  // Tilted eye line (~22 deg) must report non-zero roll angle accurately
+  const tiltedPositions = makePositions(320, 220, 420);
+  for (let i = 36; i <= 41; i++) tiltedPositions[i] = { x: 280, y: 200 };
+  for (let i = 42; i <= 47; i++) tiltedPositions[i] = { x: 360, y: 232 };
+  const tilted = getHeadPoseFrom68Landmarks(
+    { positions: tiltedPositions },
+    { x: 220, y: 120, width: 200, height: 240 },
+    640,
+    480
+  );
+  assert.ok(tilted);
+  assert.ok(tilted.roll > 0.35 && tilted.roll < 0.42, `expected roll ~0.38 rad, got ${tilted.roll}`);
 });
 
 test('computeFaceCentroid128 & AES-256-GCM vault: roundtrips securely, preserves legacy JSON, and fails closed', async () => {

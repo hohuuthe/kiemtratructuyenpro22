@@ -38,6 +38,29 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-30] — Phiên bản / Mốc: `v1.0.40-FACE-DISCRIMINATION-HARDENING` (Tăng cường khả năng phân biệt khuôn mặt khi đăng ký, chống báo trùng nhầm giữa 2 người khác nhau)
+- **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
+- **Mức độ rủi ro:** `P0` (Quyết định chống trùng khuôn mặt phía server và độ chính xác căn chỉnh đặc trưng sinh trắc khi đăng ký)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Nguyên nhân gốc đã xác định:**
+    1. Trên vector đơn vị chuẩn hóa L2 (`||v|| = 1`) của ResNet-34 (`dlib`), việc chia cho norm gốc (`~1.25–1.55`) nén khoảng cách Euclidean xuống ~20–35%, khiến hai người Việt Nam khác nhau vẫn có thể rơi vào vùng `d_unit ≈ 0.34–0.44`; ngưỡng cũ `0.39 / 0.38` còn để ngưỡng `cosine = 0.925` bị dư thừa về toán học (`0.38 <=> cos 0.9278`).
+    2. Trước đây cả khi đăng ký đều chỉ dùng `faceLandmark68TinyNet` (77 KB) nên sai lệch nhỏ ở mắt/miệng làm lệch khung cắt `alignDlib()`, thu hẹp khoảng cách giữa hai người khác nhau.
+    3. `alignDlib()` không xoay ảnh theo góc nghiêng đầu (`roll`) và đăng ký chưa có sàn độ nét (`sharpness`), nên khung hình nghiêng hoặc mờ đẩy vector về gần "khuôn mặt trung bình".
+    4. Các tài khoản cũ đăng ký trước mốc `v1.0.38` có thể chứa vector cắt từ khung chưa căn chỉnh chuẩn `alignDlib()`.
+  - **Giải pháp triển khai:**
+    - `src/face-auth-core.ts`: Hiệu chỉnh ngưỡng chống trùng sang `FACE_ENROLL_DUPLICATE_ACCOUNT_MAX = 0.34` (`cos ~0.9422`), `FACE_ENROLL_DUPLICATE_CENTROID_MAX = 0.33` (`cos ~0.9456`), `FACE_ENROLL_DUPLICATE_COSINE_MIN = 0.945` (hết dư thừa), thêm `FACE_ENROLL_DUPLICATE_MAX_BEST_SPREAD = 0.04` (biên mẫu xa nhất `<= 0.38`), siết kiểm tra bản ghi legacy 1-vector (`closestPairDist < 0.33 && centroidDist <= 0.33 && cos >= 0.945`), và trả thêm `duplicateCosine` / `duplicateMedianDistance`. Giữ nguyên bảo mật đăng nhập `1:N` (`margin >= 0.05` / `AMBIGUOUS_MATCH`).
+    - `src/face-auth-client.js`: Bổ sung `roll` (radian, tương thích ngược trả `0` khi thiếu điểm mắt) vào `getHeadPoseFrom68Landmarks`; thêm `loadFullLandmark68Model()` nạp lười `face_landmark_68_model.bin` (356,840 B khớp 100% manifest, lưu Cache API `kttt-face-models-v3`, tách khỏi thanh tiến độ tải đăng nhập qua `isProgressTrackedBinary`); thêm `extractDescriptorWithFullLandmarks()` cắt **đúng hộp khít `detBox`** (1:1 pixel, đúng chuẩn `extractFaces/Pd` của `@vladmandic/face-api`, không đệm `1.45×`), ánh xạ ngược về tọa độ khung gốc bằng `shiftBy(sx, sy)` (y hệt `Vd`), tách riêng khỏi `runWithWebglCpuFallback` để không làm hạ cấp cả phiên sang CPU nếu mô hình phụ lỗi tạm thời, và tự động fallback về `TinyLandmark68` nếu chưa tải xong/lỗi; hỗ trợ `useFullLandmarks` trong `analyzeFaceFrame`/`extractFaceDescriptor128` và dọn `faceLandmark68Net` trong `switchFaceApiToCpu`.
+    - `src/face-auth-ui.js`: Khởi tải `loadFullLandmark68Model()` sau khi `loadFaceApi()` hoàn tất trong `openFaceEnrollModal` (không tranh chấp WebGL, không tăng tải đăng nhập); bổ sung kiểm tra nghiêng đầu (`ENROLL_PASSIVE_MAX_ROLL = 0.18`, `ENROLL_MAX_ROLL = 0.24`, gợi ý *"Giữ thẳng đầu, không nghiêng"*) và sàn độ nét (`ENROLL_PASSIVE_MIN_SHARPNESS = 3.5`); chuyển trích xuất mẫu đăng ký sang `extractDescriptorWithFullLandmarks` và ưu tiên `useFullLandmarks: true` ở cả nhánh fallback pha 2 khi `isFullLandmark68Ready()` để cả 3 mẫu dùng chung cùng một bộ căn chỉnh.
+    - `functions/api/face/enroll.ts`: Ghi bổ sung `cos=` và `md=` zero-PII vào `face_auth_logs.reason` cho cả pre-check (`FACE_ALREADY_REGISTERED:...`) và race-check (`FACE_ALREADY_REGISTERED_RACE:...`).
+    - `tests/face-auth.test.ts`: Cập nhật và bổ sung kiểm thử vùng `0.34–0.39` & `0.39–0.46` không báo trùng nhầm, biên mẫu xa nhất (`maxBestDist > 0.38`), bản ghi legacy 1-vector không chặn oan tại `~0.365`, người trùng thật (`~0.24`) vẫn bị chặn, `roll` angle khi đầu nghiêng, và kiểm tra bất biến chặt cho `detBox` khít, `shiftBy(sx, sy)`, không kích hoạt fallback CPU toàn cục, và đồng bộ `useFullLandmarks` ở pha 2.
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-core.ts`, `src/face-auth-client.js`, `src/face-auth-ui.js`, `functions/api/face/enroll.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:**
+  - `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`: Cập nhật phiên bản hồ sơ `v1.0.40-FACE-DISCRIMINATION-HARDENING`.
+  - `CHANGELOG_HO_SO.md`: Bổ sung mục này.
+- **Lưu ý vận hành:** Với tài khoản cũ đã đăng ký trước bản `v1.0.38`, khuyến nghị xóa và đăng ký lại dữ liệu khuôn mặt để có bộ vector mới căn chỉnh chuẩn 68 điểm mốc đầy đủ.
+- **Bằng chứng kiểm chứng:** `node --check` JS đạt (exit 0); `npx tsx --test` (6 bộ test gồm `face-auth.test.ts`) đạt **55/55 pass, 0 fail**; `compile_applet` **Build succeeded**; `lint_applet` (`tsc --noEmit`) **Linting completed successfully**; `face_landmark_68_model.bin` khớp chính xác `356,840` byte với manifest. Chưa kiểm thử thực tế trên thiết bị điện thoại/dữ liệu Production sau deploy.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-29] — Phiên bản / Mốc: `v1.0.39-FACE-ENROLL-FASTPASS` (Tăng tốc đăng ký/cài đặt khuôn mặt AI ngang tầm đăng nhập)
 - **Phân loại:** `Cập nhật (Update) & Hiệu năng (Perf)`
 - **Mức độ rủi ro:** `P1` (Nâng cấp luồng thu thập mẫu client trên nền tảng bảo mật server giữ nguyên 100%)

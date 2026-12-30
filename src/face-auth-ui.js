@@ -24,12 +24,15 @@ import {
   detectFriendlyDeviceLabel,
   estimateBrightness,
   extractDescriptorFromAlignedBox,
+  extractDescriptorWithFullLandmarks,
   extractFaceDescriptor128,
   formatFriendlyCameraError,
   getAverageEarFromLandmarks,
   getHeadPoseFrom68Landmarks,
   isCameraSupported,
+  isFullLandmark68Ready,
   loadFaceApi,
+  loadFullLandmark68Model,
   normalizedEuclidean,
   scoreFaceFrameQuality,
   stopCameraStream
@@ -55,6 +58,9 @@ const ENROLL_PASSIVE_MIN_MOTION = 0.22;
 const ENROLL_PASSIVE_MIN_LUMA_STD = 9.0;
 const ENROLL_PASSIVE_MAX_CLIPPED = 0.20;
 const ENROLL_PASSIVE_MAX_YAW = 0.24;
+const ENROLL_PASSIVE_MAX_ROLL = 0.18;
+const ENROLL_MAX_ROLL = 0.24;
+const ENROLL_PASSIVE_MIN_SHARPNESS = 3.5;
 const ENROLL_PASSIVE_MIN_SCORE = 0.52;
 const ENROLL_MAX_PASSIVE_OUTLIER_STREAK = 3;
 
@@ -492,6 +498,9 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
         onProgress: (info) => {
           if (!isModalStale()) setLoaderProgress(info);
         }
+      }).then((api) => {
+        if (!isModalStale()) void loadFullLandmark68Model();
+        return api;
       })
     ]);
     if (isModalStale()) return;
@@ -633,20 +642,22 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
           updateProgress(0);
         };
 
-        const startPreExtractSample1 = (alignedBox) => {
+        const startPreExtractSample1 = (detBox, alignedBox) => {
           if (preSample1Promise || enrollExtractBusy) return;
           const myId = ++preSample1CaptureId;
           enrollExtractBusy = true;
-          const fastTask = alignedBox
-            ? extractDescriptorFromAlignedBox(videoEl, alignedBox)
-            : Promise.resolve(null);
+          const fastTask =
+            detBox || alignedBox
+              ? extractDescriptorWithFullLandmarks(videoEl, detBox, alignedBox)
+              : Promise.resolve(null);
           preSample1Promise = fastTask
             .then((ext) => {
               if (myId !== preSample1CaptureId) return null;
               if (ext) return ext;
               return extractFaceDescriptor128(sampleCanvases[0], {
                 inputSize: FACE_EXTRACT_INPUT_SIZE,
-                scoreThreshold: 0.38
+                scoreThreshold: 0.38,
+                useFullLandmarks: true
               });
             })
             .then((ext) => (myId === preSample1CaptureId ? ext : null))
@@ -656,20 +667,22 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             });
         };
 
-        const startPreExtractSample2 = (alignedBox) => {
+        const startPreExtractSample2 = (detBox, alignedBox) => {
           if (preSample2Promise || enrollExtractBusy) return;
           const myId = ++preSample2CaptureId;
           enrollExtractBusy = true;
-          const fastTask = alignedBox
-            ? extractDescriptorFromAlignedBox(videoEl, alignedBox)
-            : Promise.resolve(null);
+          const fastTask =
+            detBox || alignedBox
+              ? extractDescriptorWithFullLandmarks(videoEl, detBox, alignedBox)
+              : Promise.resolve(null);
           preSample2Promise = fastTask
             .then((ext) => {
               if (myId !== preSample2CaptureId) return null;
               if (ext) return ext;
               return extractFaceDescriptor128(sampleCanvases[1], {
                 inputSize: FACE_EXTRACT_INPUT_SIZE,
-                scoreThreshold: 0.38
+                scoreThreshold: 0.38,
+                useFullLandmarks: true
               });
             })
             .then((ext) => (myId === preSample2CaptureId ? ext : null))
@@ -748,6 +761,8 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                     setStatus('Đưa khuôn mặt vào chính giữa khung tròn', 'Nhìn thẳng vào camera, đủ ánh sáng.', 'amber');
                   } else if (Math.abs(pose.yaw) > 0.28) {
                     setStatus('Nhìn thẳng vào camera', 'Chỉ cần nhìn thẳng, không cần xoay đầu.', 'amber');
+                  } else if (Math.abs(pose.roll || 0) > ENROLL_MAX_ROLL) {
+                    setStatus('Giữ thẳng đầu, không nghiêng', 'Căn hai mắt ngang nhau để mẫu nhận diện chính xác nhất.', 'amber');
                   } else {
                     const stats = compositeSampler.measure(videoEl, det.box, det.landmarks);
                     const meanLuma = stats.meanLuma;
@@ -797,13 +812,15 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           sample2CapturedAtMs = nowMs;
                           sample2VideoTime = videoEl.currentTime;
                           enrollPhase = 'blink';
-                          startPreExtractSample2(det.alignedBox);
+                          startPreExtractSample2(det.box, det.alignedBox);
                           setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
                         } else {
-                          // Trích xuất trực tiếp ROI 150×150 sắc nét & chính diện ngay trong lúc quét (không chờ pha 2)
+                          // Trích xuất trực tiếp bằng 68 điểm mốc đầy đủ (fallback TinyLandmark68) trên khung hình sắc nét, thẳng đầu
                           const sharpFrontalFrame =
                             det.alignedBox &&
                             Math.abs(pose.yaw) <= ENROLL_PASSIVE_MAX_YAW &&
+                            Math.abs(pose.roll || 0) <= ENROLL_PASSIVE_MAX_ROLL &&
+                            stats.sharpness >= ENROLL_PASSIVE_MIN_SHARPNESS &&
                             det.score >= ENROLL_PASSIVE_MIN_SCORE &&
                             stats.clippedRatio <= ENROLL_PASSIVE_MAX_CLIPPED;
                           const currentProbeSpan =
@@ -818,7 +835,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                             nowMs - lastPassiveExtractMs >= ENROLL_PASSIVE_MIN_PROBE_GAP_MS
                           ) {
                             lastPassiveExtractMs = nowMs;
-                            const ext = await extractDescriptorFromAlignedBox(videoEl, det.alignedBox).catch(() => null);
+                            const ext = await extractDescriptorWithFullLandmarks(videoEl, det.box, det.alignedBox).catch(() => null);
                             if (finished || isModalStale()) return;
                             if (ext?.descriptor) {
                               const compareAgainst = needsMoreSpan ? passiveProbes.slice(0, 2) : passiveProbes;
@@ -912,7 +929,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           );
                           sampleMeta[0] = { hasRoi, quality };
                           updateProgress(1);
-                          startPreExtractSample1(det.alignedBox);
+                          startPreExtractSample1(det.box, det.alignedBox);
                           setStatus(
                             'Đã lấy mẫu 1/3 — Hãy NHÁY MẮT 1 lần',
                             'Nhìn thẳng và chớp mắt tự nhiên (không cần lắc đầu).',
@@ -941,7 +958,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
                           updateProgress(2);
                           sample2CapturedAtMs = nowMs;
                           sample2VideoTime = videoEl.currentTime;
-                          startPreExtractSample2(det.alignedBox);
+                          startPreExtractSample2(det.box, det.alignedBox);
                           setStatus('Đã lấy mẫu 2/3 — Giữ nguyên giây lát...', 'Nhìn thẳng để hoàn tất mẫu cuối cùng.', 'emerald');
                         } else {
                           setStatus(
@@ -1019,6 +1036,19 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
               setLoaderVisible(true, `Đang phân tích mẫu ${i + 1}/3 (tối ưu)...`);
             }
           };
+          let triedStandardFull = false;
+          if (!extracted && isFullLandmark68Ready()) {
+            triedStandardFull = true;
+            extracted = await extractFaceDescriptor128(sampleCanvases[i], {
+              inputSize: FACE_EXTRACT_INPUT_SIZE,
+              scoreThreshold: 0.38,
+              useFullLandmarks: true,
+              onFallback
+            }).catch(() => null);
+            if (extracted && capturedVectors.some((v) => normalizedEuclidean(v, extracted.descriptor) > 0.42)) {
+              extracted = null;
+            }
+          }
           if (!extracted && sampleMeta[i]?.hasRoi) {
             extracted = await extractDescriptorFromAlignedBox(
               roiCanvases[i],
@@ -1029,10 +1059,11 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
               extracted = null;
             }
           }
-          if (!extracted) {
+          if (!extracted && !triedStandardFull) {
             extracted = await extractFaceDescriptor128(sampleCanvases[i], {
               inputSize: FACE_EXTRACT_INPUT_SIZE,
               scoreThreshold: 0.38,
+              useFullLandmarks: true,
               onFallback
             });
           }
@@ -1040,6 +1071,7 @@ export async function openFaceEnrollModal({ getAuthToken, onSuccess }) {
             extracted = await extractFaceDescriptor128(sampleCanvases[i], {
               inputSize: 256,
               scoreThreshold: 0.35,
+              useFullLandmarks: true,
               onFallback
             });
           }

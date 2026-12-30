@@ -37,9 +37,12 @@ let faceApiDetectorPromise = null;
 let faceApiDetectorReady = false;
 let faceApiRecognitionPromise = null;
 let faceApiModelsReady = false;
+let faceApiFullLandmarkPromise = null;
+let faceApiFullLandmarkReady = false;
 let faceApiWarmupPromise = null;
 let faceApiForcedCpu = false;
 let sharedRoiCanvas = null;
+let sharedFullLandmarkCanvas = null;
 
 const EXTRACT_WEBGL_TIMEOUT_MS = 12_000;
 const EXTRACT_CPU_TIMEOUT_MS = 30_000;
@@ -87,6 +90,10 @@ function getModelTotalLoaded() {
 
 function isTrackedBinary(cacheKey) {
   return cacheKey.includes('/models/face_api/') && cacheKey.endsWith('.bin');
+}
+
+function isProgressTrackedBinary(cacheKey) {
+  return isTrackedBinary(cacheKey) && !cacheKey.endsWith('/face_landmark_68_model.bin');
 }
 
 function normalizeModelCacheKey(input) {
@@ -144,6 +151,7 @@ async function cachedModelFetch(input, init) {
 
   const cacheKey = normalizeModelCacheKey(input);
   const trackBytes = isTrackedBinary(cacheKey);
+  const trackProgress = isProgressTrackedBinary(cacheKey);
   const minValidBytes = cacheKey.endsWith('.bin') ? 1000 : 10;
   const cache = await openFaceModelsCache();
 
@@ -156,8 +164,10 @@ async function cachedModelFetch(input, init) {
         } else if (trackBytes) {
           const buf = await hit.arrayBuffer();
           if (buf.byteLength >= minValidBytes) {
-            loadedBytesByUrl.set(cacheKey, buf.byteLength);
-            emitCurrentProgress(true);
+            if (trackProgress) {
+              loadedBytesByUrl.set(cacheKey, buf.byteLength);
+              emitCurrentProgress(true);
+            }
             const cleanHeaders = new Headers(hit.headers);
             cleanHeaders.delete('content-encoding');
             cleanHeaders.set('Content-Length', String(buf.byteLength));
@@ -214,11 +224,13 @@ async function cachedModelFetch(input, init) {
     if (value && value.byteLength) {
       chunks.push(value);
       received += value.byteLength;
-      loadedBytesByUrl.set(cacheKey, received);
-      const now = performance.now();
-      if (now - lastEmitTs > 80) {
-        lastEmitTs = now;
-        emitCurrentProgress(false);
+      if (trackProgress) {
+        loadedBytesByUrl.set(cacheKey, received);
+        const now = performance.now();
+        if (now - lastEmitTs > 80) {
+          lastEmitTs = now;
+          emitCurrentProgress(false);
+        }
       }
     }
   }
@@ -246,7 +258,9 @@ async function cachedModelFetch(input, init) {
     } catch {}
   }
 
-  emitCurrentProgress(false);
+  if (trackProgress) {
+    emitCurrentProgress(false);
+  }
 
   return new Response(combined.buffer, {
     status: res.status,
@@ -496,6 +510,40 @@ export async function loadFullFaceLoginModels({ onProgress } = {}) {
 }
 
 /**
+ * Nạp lười mô hình 68 điểm mốc bản đầy đủ (`face_landmark_68_model.bin`, ~349 KB, đã có sẵn trên đĩa và lưu Cache API v3)
+ * CHỈ khi người dùng mở hộp thoại ĐĂNG KÝ để tăng độ chính xác căn chỉnh `alignDlib()` và tách bạch vector giữa 2 người khác nhau.
+ * Không ảnh hưởng dung lượng tải khi đăng nhập.
+ */
+export async function loadFullLandmark68Model() {
+  try {
+    const faceapi = await ensureFaceApiInstance();
+    if (!faceapi?.nets?.faceLandmark68Net) return null;
+    if (!faceApiFullLandmarkReady && !faceapi.nets.faceLandmark68Net.isLoaded) {
+      if (!faceApiFullLandmarkPromise) {
+        faceApiFullLandmarkPromise = faceapi.nets.faceLandmark68Net
+          .loadFromUri('/models/face_api')
+          .then(() => {
+            faceApiFullLandmarkReady = true;
+            return faceapi;
+          })
+          .catch(() => {
+            faceApiFullLandmarkPromise = null;
+            faceApiFullLandmarkReady = false;
+            return null;
+          });
+      }
+      return await faceApiFullLandmarkPromise;
+    }
+    faceApiFullLandmarkReady = true;
+    return faceapi;
+  } catch {
+    faceApiFullLandmarkPromise = null;
+    faceApiFullLandmarkReady = false;
+    return null;
+  }
+}
+
+/**
  * Tải trước âm thầm trong nền khi người dùng mở hộp thoại Đăng nhập hoặc Tài khoản.
  * Bỏ qua nếu máy bật Tiết kiệm dữ liệu (Save-Data) hoặc mạng quá chậm (2g).
  */
@@ -553,8 +601,23 @@ export function percentileValue(values, q = 0.72) {
   return sorted[idx];
 }
 
+function averageLandmarkPoint(points) {
+  if (!Array.isArray(points) || points.length === 0) return null;
+  let sx = 0;
+  let sy = 0;
+  let count = 0;
+  for (const p of points) {
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      sx += p.x;
+      sy += p.y;
+      count += 1;
+    }
+  }
+  return count > 0 ? { x: sx / count, y: sy / count } : null;
+}
+
 /**
- * Ước lượng góc mặt ngang (yaw), tỷ lệ kích thước, độ lệch mũi chuẩn hóa và căn giữa từ 68 điểm mốc.
+ * Ước lượng góc mặt ngang (yaw), góc nghiêng đầu (roll, radians), tỷ lệ kích thước, độ lệch mũi chuẩn hóa và căn giữa từ 68 điểm mốc.
  */
 export function getHeadPoseFrom68Landmarks(landmarks, box, frameW, frameH) {
   if (!landmarks || !box || !frameW || !frameH) return null;
@@ -569,6 +632,24 @@ export function getHeadPoseFrom68Landmarks(landmarks, box, frameW, frameH) {
   const midJawX = (leftJaw.x + rightJaw.x) / 2;
   const yaw = (noseTip.x - midJawX) / jawSpan;
 
+  let roll = 0;
+  let leftEyePts = null;
+  let rightEyePts = null;
+  try {
+    if (typeof landmarks.getLeftEye === 'function' && typeof landmarks.getRightEye === 'function') {
+      leftEyePts = landmarks.getLeftEye();
+      rightEyePts = landmarks.getRightEye();
+    } else if (positions.length >= 48) {
+      leftEyePts = positions.slice(36, 42);
+      rightEyePts = positions.slice(42, 48);
+    }
+  } catch {}
+  const leftEyeCenter = averageLandmarkPoint(leftEyePts);
+  const rightEyeCenter = averageLandmarkPoint(rightEyePts);
+  if (leftEyeCenter && rightEyeCenter && rightEyeCenter.x > leftEyeCenter.x + 1) {
+    roll = Math.atan2(rightEyeCenter.y - leftEyeCenter.y, rightEyeCenter.x - leftEyeCenter.x);
+  }
+
   const faceWidthRatio = box.width / frameW;
   const faceHeightRatio = box.height / frameH;
   const midX = (box.x + box.width / 2) / frameW;
@@ -578,7 +659,7 @@ export function getHeadPoseFrom68Landmarks(landmarks, box, frameW, frameH) {
   const tooFar = faceWidthRatio < 0.16 || faceHeightRatio < 0.18;
   const centered = !tooFar && midX >= 0.15 && midX <= 0.85 && midY >= 0.12 && midY <= 0.88;
 
-  return { yaw, faceWidthRatio, faceHeightRatio, midX, midY, noseXNorm, noseYNorm, centered, tooFar };
+  return { yaw, roll, faceWidthRatio, faceHeightRatio, midX, midY, noseXNorm, noseYNorm, centered, tooFar };
 }
 
 /**
@@ -1088,6 +1169,7 @@ async function switchFaceApiToCpu(faceapi) {
   for (const net of [
     faceapi?.nets?.tinyFaceDetector,
     faceapi?.nets?.faceLandmark68TinyNet,
+    faceapi?.nets?.faceLandmark68Net,
     faceapi?.nets?.faceRecognitionNet
   ]) {
     try {
@@ -1100,6 +1182,8 @@ async function switchFaceApiToCpu(faceapi) {
   faceApiDetectorReady = false;
   faceApiRecognitionPromise = null;
   faceApiModelsReady = false;
+  faceApiFullLandmarkPromise = null;
+  faceApiFullLandmarkReady = false;
   faceApiWarmupPromise = null;
 
   if (faceapi?.tf) {
@@ -1150,6 +1234,32 @@ async function runWithWebglCpuFallback(runOnce, options = {}) {
   return withTimeout(runOnce(faceapi), EXTRACT_CPU_TIMEOUT_MS, makeSlowMsg('cpu'));
 }
 
+function isValidRectBox(b) {
+  return Boolean(
+    b &&
+    Number.isFinite(b.x) &&
+    Number.isFinite(b.y) &&
+    Number.isFinite(b.width) &&
+    Number.isFinite(b.height) &&
+    b.width > 0 &&
+    b.height > 0
+  );
+}
+
+function isSaneAlignedRect(cand, ref) {
+  if (!isValidRectBox(cand)) return false;
+  if (!isValidRectBox(ref)) return true;
+  const wRatio = cand.width / ref.width;
+  const hRatio = cand.height / ref.height;
+  const cxDiff = Math.abs((cand.x + cand.width / 2) - (ref.x + ref.width / 2)) / ref.width;
+  const cyDiff = Math.abs((cand.y + cand.height / 2) - (ref.y + ref.height / 2)) / ref.height;
+  return wRatio >= 0.55 && wRatio <= 1.85 && hRatio >= 0.55 && hRatio <= 1.85 && cxDiff <= 0.45 && cyDiff <= 0.45;
+}
+
+export function isFullLandmark68Ready() {
+  return Boolean(faceApiFullLandmarkReady && !faceApiForcedCpu);
+}
+
 /**
  * Rút trích hộp căn chỉnh `alignDlib()` đúng với kiểu trả về thật của `@vladmandic/face-api`:
  * - `landmarks.align(null, { useDlibAlignment: true })` trả về `Rect` (kế thừa `Box`: có `.x/.y/.width/.height` trực tiếp, KHÔNG có `.box`!).
@@ -1158,39 +1268,19 @@ async function runWithWebglCpuFallback(runOnce, options = {}) {
  */
 export function resolveAlignedFaceBox(result) {
   const detBox = result?.detection?.box || null;
-  const isValidRect = (b) =>
-    Boolean(
-      b &&
-      Number.isFinite(b.x) &&
-      Number.isFinite(b.y) &&
-      Number.isFinite(b.width) &&
-      Number.isFinite(b.height) &&
-      b.width > 0 &&
-      b.height > 0
-    );
-  const isSaneAligned = (cand, ref) => {
-    if (!isValidRect(cand)) return false;
-    if (!isValidRect(ref)) return true;
-    const wRatio = cand.width / ref.width;
-    const hRatio = cand.height / ref.height;
-    const cxDiff = Math.abs((cand.x + cand.width / 2) - (ref.x + ref.width / 2)) / ref.width;
-    const cyDiff = Math.abs((cand.y + cand.height / 2) - (ref.y + ref.height / 2)) / ref.height;
-    return wRatio >= 0.55 && wRatio <= 1.85 && hRatio >= 0.55 && hRatio <= 1.85 && cxDiff <= 0.45 && cyDiff <= 0.45;
-  };
-
   try {
     const rawAligned = result?.landmarks?.align?.(null, { useDlibAlignment: true });
     const dlibBox = rawAligned?.box || rawAligned;
-    if (isSaneAligned(dlibBox, detBox)) {
+    if (isSaneAlignedRect(dlibBox, detBox)) {
       return dlibBox;
     }
   } catch {}
 
   const fallbackBox = result?.alignedRect?.box || detBox;
-  if (isSaneAligned(fallbackBox, detBox)) {
+  if (isSaneAlignedRect(fallbackBox, detBox)) {
     return fallbackBox;
   }
-  return isValidRect(detBox) ? detBox : null;
+  return isValidRectBox(detBox) ? detBox : null;
 }
 
 /**
@@ -1198,7 +1288,10 @@ export function resolveAlignedFaceBox(result) {
  * - `withDescriptor = false`: chạy TinyFaceDetector(160px) + TinyLandmark68 để theo dõi chớp mắt, đa mặt & trả `alignedBox`.
  * - `withDescriptor = true`: chạy TinyFaceDetector(192px) + TinyLandmark68 + ResNet-34 (chỉ dùng làm fallback).
  */
-export async function analyzeFaceFrame(input, { withDescriptor = false, inputSize, scoreThreshold, onFallback } = {}) {
+export async function analyzeFaceFrame(
+  input,
+  { withDescriptor = false, useFullLandmarks = false, inputSize, scoreThreshold, onFallback } = {}
+) {
   const size = inputSize || (withDescriptor ? FACE_EXTRACT_INPUT_SIZE : FACE_TRACK_INPUT_SIZE);
   const threshold = scoreThreshold ?? FACE_SCORE_THRESHOLD;
 
@@ -1227,7 +1320,8 @@ export async function analyzeFaceFrame(input, { withDescriptor = false, inputSiz
       };
     }
 
-    const det = await api.detectSingleFace(input, opts).withFaceLandmarks(true).withFaceDescriptor();
+    const useTinyLandmarks = !(useFullLandmarks && api?.nets?.faceLandmark68Net?.isLoaded);
+    const det = await api.detectSingleFace(input, opts).withFaceLandmarks(useTinyLandmarks).withFaceDescriptor();
     if (!det || !det.descriptor) {
       return { count: 0, descriptor: null, landmarks: null, box: null, alignedBox: null, score: 0 };
     }
@@ -1236,7 +1330,7 @@ export async function analyzeFaceFrame(input, { withDescriptor = false, inputSiz
       descriptor: Array.from(det.descriptor),
       landmarks: det.landmarks,
       box: det.detection?.box || null,
-      alignedBox: det.alignedRect?.box || det.detection?.box || null,
+      alignedBox: resolveAlignedFaceBox(det),
       score: det.detection?.score ?? 0
     };
   };
@@ -1282,6 +1376,76 @@ export async function extractDescriptorFromAlignedBox(source, alignedBox, option
   return { descriptor: desc, score: 1 };
 }
 
+/**
+ * Trích xuất vector 128-D độ chính xác cao phục vụ ĐĂNG KÝ:
+ * - Cắt đúng hộp khuôn mặt khít `detBox` (1:1 pixel, đúng chuẩn huấn luyện `extractFaces/Pd` của `@vladmandic/face-api`),
+ *   chạy `faceLandmark68Net` bản đầy đủ (~349 KB), ánh xạ ngược về tọa độ khung hình gốc qua `shiftBy(sx, sy)` (y hệt `Vd`),
+ *   tính lại `alignDlib()`, rồi blit từ khung hình gốc về `150×150` cho ResNet-34.
+ * - KHÔNG bọc `faceLandmark68Net` vào `runWithWebglCpuFallback` để tránh hạ cấp cả phiên sang CPU chậm nếu mô hình phụ lỗi tạm thời.
+ * - Tự động rơi về `extractDescriptorFromAlignedBox` nếu mô hình đầy đủ chưa tải xong, WebGL bận hoặc hộp căn chỉnh lệch.
+ */
+export async function extractDescriptorWithFullLandmarks(source, detBox, fallbackAlignedBox, options = {}) {
+  const vw = source?.videoWidth || source?.width || 0;
+  const vh = source?.videoHeight || source?.height || 0;
+  if (!source || !vw || !vh || typeof document === 'undefined') return null;
+
+  let chosenAlignedBox = fallbackAlignedBox || null;
+  let usedPrecisionLandmarks = false;
+
+  const canUseFullLandmark =
+    isValidRectBox(detBox) &&
+    detBox.width >= 48 &&
+    detBox.height >= 48 &&
+    faceApiFullLandmarkReady &&
+    !faceApiForcedCpu;
+
+  if (canUseFullLandmark) {
+    try {
+      // Cắt đúng hộp khít `detBox` kẹp biên (chuẩn `extractFaces` của @vladmandic/face-api, KHÔNG đệm 1.45×)
+      const sx = Math.max(0, Math.floor(detBox.x));
+      const sy = Math.max(0, Math.floor(detBox.y));
+      const ex = Math.min(vw, Math.ceil(detBox.x + detBox.width));
+      const ey = Math.min(vh, Math.ceil(detBox.y + detBox.height));
+      const sw = ex - sx;
+      const sh = ey - sy;
+
+      if (sw >= 48 && sh >= 48) {
+        const api = await loadFaceApi({ skipWarmup: true });
+        if (api?.nets?.faceLandmark68Net?.isLoaded && !isWebglContextLost(api)) {
+          if (!sharedFullLandmarkCanvas) {
+            sharedFullLandmarkCanvas = document.createElement('canvas');
+          }
+          if (sharedFullLandmarkCanvas.width !== sw) sharedFullLandmarkCanvas.width = sw;
+          if (sharedFullLandmarkCanvas.height !== sh) sharedFullLandmarkCanvas.height = sh;
+          const cCtx = sharedFullLandmarkCanvas.getContext('2d');
+          if (cCtx) {
+            cCtx.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+            const rawLandmarks = await withTimeout(
+              api.nets.faceLandmark68Net.detectLandmarks(sharedFullLandmarkCanvas),
+              4500,
+              'Full landmark timeout'
+            );
+            const fullFrameLandmarks = rawLandmarks?.shiftBy?.(sx, sy);
+            const rawAligned = fullFrameLandmarks?.align?.(null, { useDlibAlignment: true });
+            const alignedCandidate = rawAligned?.box || rawAligned;
+            if (isSaneAlignedRect(alignedCandidate, detBox)) {
+              chosenAlignedBox = alignedCandidate;
+              usedPrecisionLandmarks = true;
+            }
+          }
+        }
+      }
+    } catch {
+      // Giữ nguyên WebGL và rơi êm về fallbackAlignedBox của TinyLandmark68
+    }
+  }
+
+  if (!chosenAlignedBox) return null;
+  const extracted = await extractDescriptorFromAlignedBox(source, chosenAlignedBox, options);
+  if (!extracted) return null;
+  return usedPrecisionLandmarks ? { ...extracted, precisionLandmarks: true } : extracted;
+}
+
 export async function detectFaceLandmarksFast(input, options = {}) {
   const res = await analyzeFaceFrame(input, {
     withDescriptor: false,
@@ -1300,6 +1464,7 @@ export async function detectFaceLandmarksFast(input, options = {}) {
 export async function extractFaceDescriptor128(input, options = {}) {
   const res = await analyzeFaceFrame(input, {
     withDescriptor: true,
+    useFullLandmarks: Boolean(options.useFullLandmarks),
     inputSize: options.inputSize || FACE_EXTRACT_INPUT_SIZE,
     scoreThreshold: options.scoreThreshold ?? FACE_SCORE_THRESHOLD,
     onFallback: options.onFallback
