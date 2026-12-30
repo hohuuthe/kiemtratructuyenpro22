@@ -38,6 +38,18 @@
 
 ## 3. NHẬT KÝ LỊCH SỬ CẬP NHẬT HỒ SƠ (MỚI NHẤT Ở TRÊN)
 
+### [2026-12-29] — Phiên bản / Mốc: `v1.0.38-FACE-ALIGNDLIB-RECT-AND-DEDUP-FIX` (Khắc phục triệt để lỗi báo trùng oan tài khoản khác khi đăng ký khuôn mặt mới)
+- **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
+- **Mức độ rủi ro:** `P0` (Trực tiếp sửa gốc rễ độ chính xác trích xuất vector ResNet-34 và chống chặn oan người dùng mới mà không làm yếu bảo mật 1:N)
+- **Tóm tắt thay đổi kỹ thuật:**
+  - **Sửa lỗi nghiêm trọng `resolveAlignedFaceBox` (`src/face-auth-client.js`)**: Kiểm tra trực tiếp mã nguồn `@vladmandic/face-api` cho thấy `landmarks.align(null, { useDlibAlignment: true })` trả về `Rect` (kế thừa `Box` có `.x/.y/.width/.height` trực tiếp, **không có thuộc tính `.box`**). Điều kiện `if (aligned?.box ...)` trước đây luôn trả `false` khiến toàn bộ luồng trích xuất `150×150` âm thầm rơi về `detection.box` thô chưa căn chỉnh, làm co khoảng cách giữa 2 người khác nhau và lệch chuẩn với dữ liệu cũ. Đã bổ sung `resolveAlignedFaceBox` đọc đúng cả `Rect` lẫn `FaceDetection.box` kèm kiểm tra biên an toàn (`wRatio/hRatio` trong `[0.55, 1.85]`, lệch tâm `<= 0.45`) để loại bỏ khung lỗi của `TinyLandmark68`.
+  - **Hiệu chỉnh chống trùng đa điều kiện (`src/face-auth-core.ts`)**: Trên vector đơn vị L2 ResNet-34, ngưỡng cũ `0.46` (`cos ~0.894`) và `centroid < 0.48` (`cos ~0.885`) quá lỏng trong quần thể người Việt Nam (và còn có lỗ hổng `&& closestPairDist >= 0.42` khiến 1 cặp may rủi vượt qua kiểm tra tâm cụm). Hiệu chỉnh `FACE_ENROLL_DUPLICATE_ACCOUNT_MAX = 0.39`, `FACE_ENROLL_DUPLICATE_CENTROID_MAX = 0.38`, `FACE_ENROLL_DUPLICATE_COSINE_MIN = 0.925`; bắt buộc dùng **tâm cụm Huber** cho cả hai phía, kiểm tra **trung vị khoảng cách tốt nhất `< 0.39`**, **không cho phép bất kỳ đường tắt nào vượt rào tâm cụm**. Nếu có khuôn mặt nằm ở vùng biên `0.39–0.45`, đăng nhập `1:N` vẫn được bảo vệ bởi `margin >= 0.05` (`AMBIGUOUS_MATCH`).
+  - **Ghi log chẩn đoán không lộ PII (`functions/api/face/enroll.ts`)**: Ghi `distance` và mã lý do chứa khoảng cách tâm cụm/số mẫu khớp (`FACE_ALREADY_REGISTERED:c=...:m=...`) vào `face_auth_logs` ở cả tiền kiểm lẫn hậu kiểm race condition (không trả tên/ID tài khoản khác về client).
+- **Tệp / Module mã nguồn chính liên quan:** `src/face-auth-client.js`, `src/face-auth-core.ts`, `functions/api/face/enroll.ts`, `tests/face-auth.test.ts`
+- **Tập hồ sơ đã cập nhật đồng bộ:** `00_TONG_QUAN_VA_MUC_LUC_HO_SO.md`, `CHANGELOG_HO_SO.md`.
+- **Bằng chứng kiểm chứng:** `node --check src/face-auth-client.js src/face-auth-ui.js`; `npx tsx --test` (55/55 đạt, có regression test cho `resolveAlignedFaceBox` với `Rect` thật, vùng biên `0.39–0.46` và chống vượt rào tâm cụm); `compile_applet` và `lint_applet` (`tsc --noEmit`) đạt.
+- **Tác nhân thực hiện:** AI Coding Agent
+
 ### [2026-12-28] — Phiên bản / Mốc: `v1.0.37-FACE-BULK-CACHE-SYNC` (Rà soát chéo cuối cùng: đồng bộ xóa bộ đệm khuôn mặt khi gia hạn/khóa hàng loạt)
 - **Phân loại:** `Sửa lỗi (Fix) & Bảo mật (Security)`
 - **Mức độ rủi ro:** `P2` (Đảm bảo trạng thái khóa/hết hạn/gia hạn hàng loạt có hiệu lực ngay trên luồng đăng nhập khuôn mặt, không trễ tối đa 60 giây)

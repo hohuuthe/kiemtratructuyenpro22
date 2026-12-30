@@ -23,9 +23,13 @@ export const FACE_LIVENESS_SAME_PERSON_MAX = 0.46;
 export const FACE_CLONE_MIN_DISTANCE = 0.0002;
 export const FACE_CANDIDATE_SAFE_MARGIN = 0.05;
 export const FACE_ENROLL_SELF_CONSISTENCY_MAX = 0.50;
-// Đặt >= FACE_MATCH_THRESHOLD_PRIMARY (0.45) để mọi khuôn mặt đủ khả năng khớp tài khoản A khi đăng nhập
-// đều bị chặn không thể đăng ký trùng sang tài khoản B (kể cả khi đổi góc/ánh sáng nhẹ)
-export const FACE_ENROLL_DUPLICATE_ACCOUNT_MAX = 0.46;
+// Ngưỡng chống đăng ký trùng khuôn mặt trên vector đơn vị L2 (||v|| = 1) của ResNet-34:
+// - d_L2 = 0.39 <=> cosine ~0.924 (~raw dlib 0.49–0.52): chặn chặt đăng ký trùng thật (cùng người kể cả đổi ánh sáng/camera)
+//   nhưng loại bỏ vùng báo trùng nhầm rất lớn (0.39–0.46) giữa hai người Việt Nam khác nhau trên 1:N.
+// - Lưu ý bảo mật: nếu 1 khuôn mặt nằm trong vùng biên 0.39–0.45, luồng đăng nhập 1:N vẫn bị khóa bởi `margin >= 0.05` (AMBIGUOUS_MATCH).
+export const FACE_ENROLL_DUPLICATE_ACCOUNT_MAX = 0.39;
+export const FACE_ENROLL_DUPLICATE_CENTROID_MAX = 0.38;
+export const FACE_ENROLL_DUPLICATE_COSINE_MIN = 0.925;
 
 // Ngưỡng siêu chặt cho Tầng 1 Passive Fast-Pass (0-blink) — luôn khắt khe hơn ngưỡng chính 0.45
 export const FACE_FASTPASS_THRESHOLD_PRIMARY = 0.42;
@@ -90,6 +94,9 @@ export interface FaceEnrollmentValidationResult {
   vectors?: number[][];
   reasonCode?: string;
   error?: string;
+  duplicateDistance?: number;
+  duplicateCentroidDistance?: number;
+  duplicateMatchedCount?: number;
 }
 
 /**
@@ -448,25 +455,30 @@ export async function decodeStoredFaceVectors(raw: unknown, secret?: string): Pr
 
 /**
  * Tìm xem bộ vector mới có thực sự trùng với một tài khoản đang hoạt động khác không.
- * - Khi bộ mẫu mới có >= 2 vector (đăng ký chuẩn 3–5 mẫu), yêu cầu có ít nhất 2 mẫu khớp < 0.46
- *   VÀ (tâm cụm gần < 0.48 hoặc có cặp khớp rất chặt < 0.42), tránh 1 khung hình nhiễu/mờ đơn lẻ
- *   gây báo trùng nhầm với người chưa từng đăng ký.
- * - Giữ tương thích tuyệt đối khi truyền 1 vector (minRequired = 1).
+ * Sử dụng kiểm chứng đa điều kiện (Huber Centroid + Cosine + Median Best-Pair Distance):
+ * - Khi bộ mẫu mới có >= 2 vector (đăng ký chuẩn 3–5 mẫu), yêu cầu:
+ *   1) Ít nhất 2 mẫu đạt khoảng cách < `0.39` (`FACE_ENROLL_DUPLICATE_ACCOUNT_MAX`).
+ *   2) Trung vị khoảng cách tốt nhất của từng mẫu mới < `0.39` (chống 1 khung nhiễu kéo lệch).
+ *   3) Khoảng cách giữa 2 tâm cụm Huber <= `0.38` VÀ cosine >= `0.925` (KHÔNG cho phép 1 cặp đơn lẻ vượt rào tâm cụm).
+ * - Khi tài khoản cũ chỉ có 1 vector (dữ liệu legacy): yêu cầu khoảng cách cặp < `0.38` và cosine >= `0.925`.
+ * - Khi hàm được gọi với 1 vector đơn lẻ: kiểm tra trực tiếp < `0.39` và cosine >= `0.925`.
  */
 export function findDuplicateFaceOwner(
   newVectors: number[][],
   otherAccountCandidates: FaceCandidate[]
-): { accountId: string; distance: number } | null {
+): { accountId: string; distance: number; centroidDistance: number; matchedCount: number } | null {
   if (!Array.isArray(newVectors) || newVectors.length === 0) return null;
-  const newCentroid = newVectors.length >= 2 ? computeFaceCentroid128(newVectors, 5) : newVectors[0];
+  const newCentroid =
+    newVectors.length >= 2 ? computeHuberFaceCentroid128(newVectors, 5) : normalizeFaceVectorL2(newVectors[0], 5);
   const minRequiredMatches = Math.min(2, newVectors.length);
-  let closest: { accountId: string; distance: number } | null = null;
+  let closest: { accountId: string; distance: number; centroidDistance: number; matchedCount: number } | null = null;
 
   for (const other of otherAccountCandidates) {
     if (!other.vectors || other.vectors.length === 0) continue;
 
     let closestPairDist = Infinity;
     let matchedNewCount = 0;
+    const bestPerNew: number[] = [];
 
     for (const newVec of newVectors) {
       let bestForThisNew = Infinity;
@@ -475,6 +487,7 @@ export function findDuplicateFaceOwner(
         if (dist < bestForThisNew) bestForThisNew = dist;
         if (dist < closestPairDist) closestPairDist = dist;
       }
+      bestPerNew.push(bestForThisNew);
       if (bestForThisNew < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) {
         matchedNewCount += 1;
       }
@@ -483,19 +496,49 @@ export function findDuplicateFaceOwner(
     if (closestPairDist >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) continue;
     if (matchedNewCount < minRequiredMatches) continue;
 
-    if (other.vectors.length >= 2 && newCentroid.length === FACE_DIM) {
-      const otherCentroid = computeHuberFaceCentroid128(other.vectors, 5);
-      const centroidDist =
-        otherCentroid.length === FACE_DIM
-          ? euclideanDistance128(newCentroid, otherCentroid)
-          : closestPairDist;
-      if (centroidDist >= FACE_MATCH_THRESHOLD_SECONDARY && closestPairDist >= 0.42) {
+    const medianBestDist = medianValue(bestPerNew);
+    if (newVectors.length >= 2 && medianBestDist >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX) {
+      continue;
+    }
+
+    const otherCentroid =
+      other.vectors.length >= 2
+        ? computeHuberFaceCentroid128(other.vectors, 5)
+        : normalizeFaceVectorL2(other.vectors[0], 5);
+    const centroidDist =
+      newCentroid.length === FACE_DIM && otherCentroid.length === FACE_DIM
+        ? euclideanDistance128(newCentroid, otherCentroid)
+        : closestPairDist;
+    const centroidCos =
+      newCentroid.length === FACE_DIM && otherCentroid.length === FACE_DIM
+        ? cosineSimilarity128(newCentroid, otherCentroid)
+        : -1;
+
+    if (newVectors.length >= 2 && other.vectors.length >= 2) {
+      if (centroidDist > FACE_ENROLL_DUPLICATE_CENTROID_MAX || centroidCos < FACE_ENROLL_DUPLICATE_COSINE_MIN) {
+        continue;
+      }
+    } else if (other.vectors.length === 1 && newVectors.length >= 2) {
+      if (closestPairDist >= FACE_ENROLL_DUPLICATE_CENTROID_MAX || centroidDist > FACE_ENROLL_DUPLICATE_ACCOUNT_MAX || centroidCos < FACE_ENROLL_DUPLICATE_COSINE_MIN) {
+        continue;
+      }
+    } else {
+      if (centroidCos < FACE_ENROLL_DUPLICATE_COSINE_MIN) {
         continue;
       }
     }
 
-    if (!closest || closestPairDist < closest.distance) {
-      closest = { accountId: other.accountId, distance: Math.round(closestPairDist * 10000) / 10000 };
+    if (
+      !closest ||
+      centroidDist < closest.centroidDistance ||
+      (centroidDist === closest.centroidDistance && closestPairDist < closest.distance)
+    ) {
+      closest = {
+        accountId: other.accountId,
+        distance: Math.round(closestPairDist * 10000) / 10000,
+        centroidDistance: Math.round(centroidDist * 10000) / 10000,
+        matchedCount: matchedNewCount
+      };
     }
   }
   return closest;
@@ -506,7 +549,7 @@ export function findDuplicateFaceOwner(
  * - Mỗi vector hợp lệ và chuẩn hóa L2.
  * - Các mẫu phải là cùng 1 người (dist <= 0.50).
  * - Các mẫu không được là bản sao tĩnh của nhau.
- * - Chống đăng ký trùng khuôn mặt của tài khoản khác (dist < 0.46).
+ * - Chống đăng ký trùng khuôn mặt của tài khoản khác (tâm cụm Huber <= 0.38, cosine >= 0.925, trung vị cặp < 0.39).
  */
 export function validateEnrollmentVectors(
   rawVectors: unknown,
@@ -552,14 +595,17 @@ export function validateEnrollmentVectors(
     }
   }
 
-  // Chống đăng ký khuôn mặt trùng với tài khoản khác
+  // Chống đăng ký khuôn mặt trùng với tài khoản khác (tách bạch rõ bằng tâm cụm Huber + cosine + trung vị)
   const duplicateOwner = findDuplicateFaceOwner(normalized, otherAccountCandidates);
   if (duplicateOwner) {
     return {
       valid: false,
       reasonCode: 'FACE_ALREADY_REGISTERED',
+      duplicateDistance: duplicateOwner.distance,
+      duplicateCentroidDistance: duplicateOwner.centroidDistance,
+      duplicateMatchedCount: duplicateOwner.matchedCount,
       error:
-        'Khuôn mặt này đã được liên kết với một tài khoản khác đang hoạt động. Nếu bạn từng quét thử trên tài khoản khác (như tài khoản Admin hoặc tài khoản cũ), hãy vào tài khoản đó xóa dữ liệu khuôn mặt rồi thử lại.'
+        'Khuôn mặt này có độ tương đồng rất cao với một tài khoản khác đang hoạt động. Nếu bạn từng quét thử trên tài khoản khác (như tài khoản Admin hoặc tài khoản cũ), hãy vào tài khoản đó xóa dữ liệu khuôn mặt rồi thử lại.'
     };
   }
 

@@ -6,6 +6,8 @@ import path from 'node:path';
 import {
   FACE_DIM,
   FACE_ENROLL_DUPLICATE_ACCOUNT_MAX,
+  FACE_ENROLL_DUPLICATE_CENTROID_MAX,
+  FACE_ENROLL_DUPLICATE_COSINE_MIN,
   FACE_FASTPASS_THRESHOLD_PRIMARY,
   FACE_MATCH_THRESHOLD_PRIMARY,
   computeFaceCentroid128,
@@ -38,6 +40,7 @@ import {
   createDualSignalBlinkTracker,
   getHeadPoseFrom68Landmarks,
   percentileValue,
+  resolveAlignedFaceBox,
   scoreFaceFrameQuality
 } from '../src/face-auth-client.js';
 
@@ -139,43 +142,63 @@ test('validateEnrollmentVectors: accepts 3 consistent natural samples and reject
   assert.equal(inc.valid, false);
   assert.equal(inc.reasonCode, 'INCONSISTENT_SAMPLES');
 
-  // Bijection invariant: duplicate threshold MUST be >= login primary threshold
-  assert.ok(
-    FACE_ENROLL_DUPLICATE_ACCOUNT_MAX >= FACE_MATCH_THRESHOLD_PRIMARY,
-    `Duplicate threshold (${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}) must be >= primary login threshold (${FACE_MATCH_THRESHOLD_PRIMARY})`
-  );
+  // Calibrated L2-normalized duplicate thresholds (preventing false collisions in 0.39–0.46 Vietnamese cohort band)
+  assert.equal(FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, 0.39);
+  assert.equal(FACE_ENROLL_DUPLICATE_CENTROID_MAX, 0.38);
+  assert.equal(FACE_ENROLL_DUPLICATE_COSINE_MIN, 0.925);
 
-  // Already registered on another account (even when slightly shifted ~0.40 inside login threshold 0.45)
+  // Already registered on another account (true clone / same person even across lighting variation)
   const dupAcct = validateEnrollmentVectors([s1, s2, s3], [
     { accountId: 'acc-other', role: 'user', vectors: [perturbVector(base, 0.01, 7)] }
   ]);
   assert.equal(dupAcct.valid, false);
   assert.equal(dupAcct.reasonCode, 'FACE_ALREADY_REGISTERED');
+  assert.equal(typeof dupAcct.duplicateDistance, 'number');
+  assert.equal(typeof dupAcct.duplicateCentroidDistance, 'number');
+  assert.equal(typeof dupAcct.duplicateMatchedCount, 'number');
 
-  // Craft a vector strictly between 0.38 and 0.45 away from base and confirm findDuplicateFaceOwner catches it
-  const shifted = normalizeFaceVectorL2(base.map((x, i) => (i < 6 ? -x : x)), 5);
-  const shiftDist = euclideanDistance128(base, shifted);
-  assert.ok(shiftDist > 0.38 && shiftDist < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected dist in (0.38, 0.46), got ${shiftDist}`);
-  assert.equal(findDuplicateFaceOwner([base], [{ accountId: 'acc-other', role: 'user', vectors: [shifted] }])?.accountId, 'acc-other');
-
-  // Single noisy outlier pair < 0.46 out of 3 samples (while other samples & centroids stay distant) MUST NOT false-reject
-  const noisyOutlier = shifted; // ~0.455 from `base`
-  const personBConsistent1 = perturbVector(noisyOutlier, 0.06, 11);
-  const personBConsistent2 = perturbVector(noisyOutlier, 0.065, 12);
-  const dOut = euclideanDistance128(base, noisyOutlier);
-  const dB1 = euclideanDistance128(base, personBConsistent1);
-  const dB2 = euclideanDistance128(base, personBConsistent2);
-  assert.ok(dOut < FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected outlier distance < ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dOut}`);
-  assert.ok(dB1 >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected sample 2 distance >= ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dB1}`);
-  assert.ok(dB2 >= FACE_ENROLL_DUPLICATE_ACCOUNT_MAX, `expected sample 3 distance >= ${FACE_ENROLL_DUPLICATE_ACCOUNT_MAX}, got ${dB2}`);
+  // Craft a vector in the 0.39–0.46 borderline zone (previously falsely rejected by 0.46/0.48!)
+  // Unrelated faces in this band MUST be allowed during enrollment (1:N login stays safe via margin >= 0.05)
+  const borderlineUnrelated = normalizeFaceVectorL2(base.map((x, i) => (i < 6 ? -x : x)), 5);
+  const borderlineDist = euclideanDistance128(base, borderlineUnrelated);
+  assert.ok(borderlineDist > FACE_ENROLL_DUPLICATE_ACCOUNT_MAX && borderlineDist < 0.46, `expected dist in (0.39, 0.46), got ${borderlineDist}`);
   assert.equal(
     findDuplicateFaceOwner(
-      [noisyOutlier, personBConsistent1, personBConsistent2],
-      [{ accountId: 'acc-base', role: 'user', vectors: [base, perturbVector(base, 0.01, 1), perturbVector(base, 0.015, 2)] }]
+      [borderlineUnrelated, perturbVector(borderlineUnrelated, 0.01, 13), perturbVector(borderlineUnrelated, 0.012, 14)],
+      [{ accountId: 'acc-other', role: 'user', vectors: [base, perturbVector(base, 0.01, 1), perturbVector(base, 0.015, 2)] }]
     ),
     null,
-    'single noisy sample < 0.46 must not cause false duplicate rejection when other samples & centroid differ'
+    'unrelated faces in 0.39–0.46 must not be falsely rejected as duplicates'
   );
+
+  // Centroid bypass guard: even if 2 new samples dip below 0.39 against a single outlier stored sample,
+  // if Huber centroids stay > 0.38 apart, it MUST NOT falsely reject!
+  const outlierA = normalizeFaceVectorL2(base.map((x, i) => (i < 4 ? -x : x)), 5);
+  const dOutToBase = euclideanDistance128(base, outlierA);
+  assert.ok(dOutToBase > 0.25 && dOutToBase < 0.45, `sanity: outlierA dist from base = ${dOutToBase}`);
+  const personBCentroidFar = [
+    normalizeFaceVectorL2(outlierA.map((x, i) => (i >= 4 && i < 8 ? -x : x)), 5),
+    normalizeFaceVectorL2(outlierA.map((x, i) => (i >= 4 && i < 8 ? -x : x)), 5),
+    normalizeFaceVectorL2(outlierA.map((x, i) => (i >= 4 && i < 8 ? -x : x)), 5)
+  ];
+  const personBNoisy = [
+    perturbVector(personBCentroidFar[0], 0.008, 21),
+    perturbVector(personBCentroidFar[0], 0.01, 22),
+    perturbVector(personBCentroidFar[0], 0.012, 23)
+  ];
+  const realBaseGroup = [base, perturbVector(base, 0.008, 31), perturbVector(base, 0.01, 32)];
+  const centroidGap = euclideanDistance128(
+    computeHuberFaceCentroid128(personBNoisy, 5),
+    computeHuberFaceCentroid128(realBaseGroup, 5)
+  );
+  assert.ok(centroidGap > FACE_ENROLL_DUPLICATE_CENTROID_MAX, `expected centroid gap > ${FACE_ENROLL_DUPLICATE_CENTROID_MAX}, got ${centroidGap}`);
+  assert.equal(
+    findDuplicateFaceOwner(personBNoisy, [{ accountId: 'acc-base', role: 'user', vectors: [...realBaseGroup, outlierA] }]),
+    null,
+    'single lucky pair below threshold must never bypass Huber centroid separation check'
+  );
+
+  // Genuine same-person duplicate across 3-sample accounts MUST still be blocked
   assert.equal(
     findDuplicateFaceOwner(
       [s1, s2, s3],
@@ -309,6 +332,8 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(enrollFn.includes('getAccountAccessStatus'));
   assert.ok(enrollFn.includes('COALESCE(a.is_active, 1) != 0'));
   assert.ok(enrollFn.includes('FACE_ALREADY_REGISTERED_RACE'));
+  assert.ok(enrollFn.includes('duplicateDistance'));
+  assert.ok(enrollFn.includes('duplicateCentroidDistance'));
   assert.ok(enrollFn.includes('ON CONFLICT(account_id) DO UPDATE'));
 
   // Account & profile deactivation/deletion/bulk-expiry invalidates 1:N face candidate & session anchor cache immediately
@@ -393,10 +418,11 @@ test('structural guards: routing, server mounts, free-tier caching, security & l
   assert.ok(clientJs.includes('options.inputSize || FACE_EXTRACT_INPUT_SIZE'));
   assert.ok(clientJs.includes('FACE_DESCRIPTOR_ROI_SIZE'));
   assert.ok(clientJs.includes('faceLandmark68TinyNet'));
+  assert.ok(clientJs.includes('resolveAlignedFaceBox'));
   assert.ok(
-    clientJs.indexOf("best.landmarks?.align?.(null, { useDlibAlignment: true })") <
-      clientJs.indexOf('best.alignedRect;'),
-    'alignDlib() MUST run before best.alignedRect (alignMinBbox) to match stored ResNet-34 vectors'
+    clientJs.indexOf("result?.landmarks?.align?.(null, { useDlibAlignment: true })") <
+      clientJs.indexOf('result?.alignedRect?.box'),
+    'resolveAlignedFaceBox MUST unwrap alignDlib() Rect before alignedRect'
   );
   assert.ok(clientJs.includes('extractDescriptorFromAlignedBox'));
   assert.ok(clientJs.includes('createCompositeFaceSampler'));
@@ -774,3 +800,33 @@ test('blueprint v1.0.35: verifyFaceMultiProbe Fast-Pass (Tier-1), HTTP 428 blink
   assert.equal(nodRes.blinked, false);
 });
 
+test('resolveAlignedFaceBox: unwraps alignDlib() Rect directly (no .box), falls back safely on glitch boxes', () => {
+  const detBox = { x: 100, y: 120, width: 200, height: 220 };
+  const alignedRectBox = { x: 80, y: 95, width: 240, height: 260 };
+  // Real @vladmandic/face-api alignDlib() returns a Rect/Box directly (NO .box property!)
+  const dlibRect = { x: 96, y: 112, width: 208, height: 208 };
+
+  const pickedDlib = resolveAlignedFaceBox({
+    detection: { box: detBox },
+    alignedRect: { box: alignedRectBox },
+    landmarks: { align: () => dlibRect }
+  });
+  assert.deepEqual(pickedDlib, dlibRect);
+
+  // Also handles FaceDetection wrapper ({ box }) safely
+  const pickedWrapped = resolveAlignedFaceBox({
+    detection: { box: detBox },
+    alignedRect: { box: alignedRectBox },
+    landmarks: { align: () => ({ box: dlibRect }) }
+  });
+  assert.deepEqual(pickedWrapped, dlibRect);
+
+  // Tiny/shifted TinyLandmark68 glitch box MUST fall back to alignedRect.box instead of cropping garbage
+  const glitchTiny = { x: 10, y: 10, width: 32, height: 32 };
+  const pickedFallback = resolveAlignedFaceBox({
+    detection: { box: detBox },
+    alignedRect: { box: alignedRectBox },
+    landmarks: { align: () => glitchTiny }
+  });
+  assert.deepEqual(pickedFallback, alignedRectBox);
+});

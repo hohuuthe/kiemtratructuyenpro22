@@ -171,12 +171,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const validation = validateEnrollmentVectors(rawVectors, otherCandidates);
     if (!validation.valid || !validation.vectors) {
+      const reasonDetail =
+        validation.reasonCode === 'FACE_ALREADY_REGISTERED'
+          ? `FACE_ALREADY_REGISTERED:c=${validation.duplicateCentroidDistance ?? 'na'}:m=${validation.duplicateMatchedCount ?? 'na'}/${Array.isArray(rawVectors) ? rawVectors.length : 0}`
+          : validation.reasonCode || 'ENROLL_INVALID';
       await writeFaceAuditLog(db, {
         accountId: String(user.id),
         eventType: 'enroll',
         mode: 'enroll',
+        distance: validation.duplicateDistance ?? null,
         success: false,
-        reason: validation.reasonCode || 'ENROLL_INVALID',
+        reason: reasonDetail,
         ipHash
       });
       return faceJson(
@@ -244,6 +249,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       .all();
 
     let concurrentWinner: any = null;
+    let concurrentDupStats: { distance: number; centroidDistance: number; matchedCount: number } | null = null;
     for (const row of postCheckRes?.results || []) {
       const access = getAccountAccessStatus({
         id: row.acc_id || row.account_id,
@@ -265,6 +271,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const otherId = String(row.account_id);
       if (otherTs < nowIso || (otherTs === nowIso && otherId < myId)) {
         concurrentWinner = row;
+        concurrentDupStats = dup;
         break;
       }
     }
@@ -294,8 +301,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         accountId: String(user.id),
         eventType: 'enroll',
         mode: 'enroll',
+        distance: concurrentDupStats?.distance ?? null,
         success: false,
-        reason: 'FACE_ALREADY_REGISTERED_RACE',
+        reason: `FACE_ALREADY_REGISTERED_RACE:c=${concurrentDupStats?.centroidDistance ?? 'na'}:m=${concurrentDupStats?.matchedCount ?? 'na'}/${validation.vectors!.length}`,
         ipHash
       });
       return faceJson(

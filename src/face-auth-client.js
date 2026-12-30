@@ -1151,6 +1151,49 @@ async function runWithWebglCpuFallback(runOnce, options = {}) {
 }
 
 /**
+ * Rút trích hộp căn chỉnh `alignDlib()` đúng với kiểu trả về thật của `@vladmandic/face-api`:
+ * - `landmarks.align(null, { useDlibAlignment: true })` trả về `Rect` (kế thừa `Box`: có `.x/.y/.width/.height` trực tiếp, KHÔNG có `.box`!).
+ * - `alignedRect` là `FaceDetection` (có `.box`).
+ * Đồng thời kiểm tra hợp lý kích thước & tâm so với `detection.box` để chặn lỗi mốc mặt lệch trên khung hình mờ/ngược sáng.
+ */
+export function resolveAlignedFaceBox(result) {
+  const detBox = result?.detection?.box || null;
+  const isValidRect = (b) =>
+    Boolean(
+      b &&
+      Number.isFinite(b.x) &&
+      Number.isFinite(b.y) &&
+      Number.isFinite(b.width) &&
+      Number.isFinite(b.height) &&
+      b.width > 0 &&
+      b.height > 0
+    );
+  const isSaneAligned = (cand, ref) => {
+    if (!isValidRect(cand)) return false;
+    if (!isValidRect(ref)) return true;
+    const wRatio = cand.width / ref.width;
+    const hRatio = cand.height / ref.height;
+    const cxDiff = Math.abs((cand.x + cand.width / 2) - (ref.x + ref.width / 2)) / ref.width;
+    const cyDiff = Math.abs((cand.y + cand.height / 2) - (ref.y + ref.height / 2)) / ref.height;
+    return wRatio >= 0.55 && wRatio <= 1.85 && hRatio >= 0.55 && hRatio <= 1.85 && cxDiff <= 0.45 && cyDiff <= 0.45;
+  };
+
+  try {
+    const rawAligned = result?.landmarks?.align?.(null, { useDlibAlignment: true });
+    const dlibBox = rawAligned?.box || rawAligned;
+    if (isSaneAligned(dlibBox, detBox)) {
+      return dlibBox;
+    }
+  } catch {}
+
+  const fallbackBox = result?.alignedRect?.box || detBox;
+  if (isSaneAligned(fallbackBox, detBox)) {
+    return fallbackBox;
+  }
+  return isValidRect(detBox) ? detBox : null;
+}
+
+/**
  * Pipeline đa độ phân giải tốc độ cao:
  * - `withDescriptor = false`: chạy TinyFaceDetector(160px) + TinyLandmark68 để theo dõi chớp mắt, đa mặt & trả `alignedBox`.
  * - `withDescriptor = true`: chạy TinyFaceDetector(192px) + TinyLandmark68 + ResNet-34 (chỉ dùng làm fallback).
@@ -1173,18 +1216,7 @@ export async function analyzeFaceFrame(input, { withDescriptor = false, inputSiz
         return { count: all.length, detection: null, landmarks: null, box: null, alignedBox: null, score: 0 };
       }
       const best = all[0];
-      let alignedBox = best.detection?.box || null;
-      try {
-        // QUAN TRỌNG: best.alignedRect của withFaceLandmarks() mặc định là alignMinBbox(0.2),
-        // còn withFaceDescriptor() bắt buộc dùng alignDlib() (useDlibAlignment: true).
-        // Phải gọi align(..., { useDlibAlignment: true }) TRƯỚC để vector khớp 100% dữ liệu đã đăng ký!
-        const aligned =
-          best.landmarks?.align?.(null, { useDlibAlignment: true }) ||
-          best.alignedRect;
-        if (aligned?.box && aligned.box.width > 0 && aligned.box.height > 0) {
-          alignedBox = aligned.box;
-        }
-      } catch {}
+      const alignedBox = resolveAlignedFaceBox(best);
       return {
         count: 1,
         detection: best.detection,
